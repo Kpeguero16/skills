@@ -826,6 +826,21 @@ def write_ledger(path: Path, rows: list[dict]) -> None:
 
 PICK_FIELDS = ("listed", "item", "source", "est_lines")
 
+# The sources swarms-picks step 4 lists; stats group by the first word, so one spelling per kind.
+SOURCE_FORMS = [r"issue #\d+", r"old issue #\d+", r"meeting \d{4}-\d{2}-\d{2}", "bounty", "kye request",
+                "bug found by reading", "bug found by running", "deletion", "lint lead", r"sibling of #\d+",
+                "style rule", "speed"]
+SOURCE_ALIASES = re.compile(r"(?:kye(?:'s)?[ -]issue|kyegomez/swarms|issue)\s*#\s*(\d+)")
+
+
+def source_form(text) -> str:
+    """The source in its swarms-picks step 4 spelling, or an empty string when it has none."""
+    text = clean_cell(text).lower().rstrip(".")
+    alias = SOURCE_ALIASES.fullmatch(text)
+    if alias:
+        return f"issue #{alias.group(1)}"
+    return text if any(re.fullmatch(form, text) for form in SOURCE_FORMS) else ""
+
 
 def brief_key(brief) -> str:
     """A brief path in one comparable form; relative paths sit under the swarms clone."""
@@ -867,6 +882,8 @@ def ledger_upsert(rows: list[dict], **fields) -> dict:
     if row is None:
         row = {c: "" for c in LEDGER_COLUMNS}
         rows.append(row)
+    if fields.get("source"):
+        fields = dict(fields, source=source_form(fields["source"]) or fields["source"])
     for key, value in fields.items():
         value = clean_cell(value)  # whitespace-only counts as empty
         if value:
@@ -1023,6 +1040,11 @@ def ledger_sync(path: Path, since: dt.date | None) -> tuple[int, int]:
             if not row.get("reason") and (state == "closed" or p.get("reviewDecision") == "CHANGES_REQUESTED"):
                 row["reason"] = maintainer_reason(repo, p["number"]) or ("closed with no comment from Kye" if state == "closed" else "")
     updated += fold_by_brief(rows)
+    for row in rows:
+        form = source_form(row.get("source"))
+        if form and form != row.get("source"):
+            row["source"] = form
+            updated += 1
     updated += taken_by_others(rows, follow_from)
     rows.sort(key=lambda r: (r.get("listed", ""), r.get("opened", ""), r.get("pr", "")))
     write_ledger(path, rows)
@@ -2115,6 +2137,10 @@ def cmd_ledger(a):
         added, updated = ledger_sync(path, dt.date.fromisoformat(a.since) if a.since else None)
         print(f"{path}: {added} rows added, {updated} updated")
     elif a.action == "add":
+        if a.source and not source_form(a.source):
+            raise SystemExit(f"FAIL source {a.source!r} isn't one of the swarms-picks forms: "
+                             "issue #N, old issue #N, meeting YYYY-MM-DD, bounty, kye request, bug found by reading, "
+                             "bug found by running, deletion, lint lead, sibling of #N, style rule, speed")
         note = dropped_note(a.brief)
         if note and not a.pr:
             raise SystemExit(f"FAIL this item was dropped before, for the reason in {note}. "

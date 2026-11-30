@@ -459,6 +459,20 @@ class Ledger(unittest.TestCase):
         self.assertIn("Listed but never opened: 0.", stats)
         self.assertIn("Taken by others first: 1, a median 19.1 hours after the issue opened.", stats)
 
+    def test_sources_take_one_spelling_per_kind(self):
+        cases = {"Kye issue #3780": "issue #3780", "kye-issue #3794": "issue #3794", "Kye's issue #3549": "issue #3549",
+                 "kyegomez/swarms#3786": "issue #3786", "issue #3787": "issue #3787", "Speed": "speed",
+                 "sibling of #3497": "sibling of #3497", "meeting 2026-11-25": "meeting 2026-11-25",
+                 "Kye at the 2026-11-25 daily call": "", "fuzz": "", "issue #3347 follow-up from #3356": ""}
+        self.assertEqual({k: swarms.source_form(k) for k in cases}, cases)
+        rows = []
+        swarms.ledger_upsert(rows, item="x", source="Kye issue #5")
+        self.assertEqual(rows[0]["source"], "issue #5")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
+            with self.assertRaises(SystemExit) as stop:
+                swarms.main(["ledger", "add", "--item", "x", "--source", "fuzz"])
+            self.assertIn("isn't one of the swarms-picks forms", str(stop.exception))
+
     def test_infer_source(self):
         self.assertEqual(swarms.infer_source("Closes #3157.\n\nDeletes it."), "issue #3157")
         self.assertEqual(swarms.infer_source("No issue."), "")
