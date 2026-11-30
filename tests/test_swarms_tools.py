@@ -518,6 +518,23 @@ class FakeGh:
         raise AssertionError(f"unexpected gh call {args}")
 
 
+class Category(unittest.TestCase):
+    def test_the_body_starts_with_the_category_of_the_title_type(self):
+        cases = [
+            ("[FIX][a][b]", "Category: bug\n\nCloses #1.", ""),
+            ("[REFACTOR][a][b]", "\ufeffCategory: tech-debt\r\nCloses #1.", ""),
+            ("[PERF][a][b]", "Category: bug\n\nCloses #1.", "must start with 'Category: performance'"),
+            ("[FEAT][a][b]", "Closes #1.\n\nCategory: enhancement", "must start with 'Category: enhancement'"),
+            ("Fix a", "Category: bug", "has no category"),
+        ]
+        for title, body, want in cases:
+            got = swarms.category_problem(title, body)
+            if want:
+                self.assertIn(want, got, title)
+            else:
+                self.assertEqual(got, "", title)
+
+
 class PublishFlow(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -525,8 +542,8 @@ class PublishFlow(unittest.TestCase):
         self.task.mkdir()
         files = {
             "pr_title.txt": "[FEAT][X.arun][Add an awaitable entry point]\n",
-            "pr_body.md": "Closes #1.\n\nDocs: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
-            "pr_body_relabel.md": "Closes #1.\n\nDocs PR: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
+            "pr_body.md": "Category: enhancement\n\nCloses #1.\n\nDocs: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
+            "pr_body_relabel.md": "Category: enhancement\n\nCloses #1.\n\nDocs PR: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
             "docs_title.txt": "[DOCS][X.arun][Document it (tracks swarms #{{framework.number}})]\n",
             "docs_body.md": "Tracks {{framework.url}} for kyegomez/swarms#1.\n\n🤖 Generated with Claude Code\n",
         }

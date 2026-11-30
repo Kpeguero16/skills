@@ -194,6 +194,20 @@ def pr_type(title: str) -> str:
     return m.group(1).upper() if m else ""
 
 
+# Kye's #3841 table; without triage rights the label goes in the body's first line.
+CATEGORY = {"FIX": "bug", "FEAT": "enhancement", "PERF": "performance", "REFACTOR": "tech-debt",
+            "CHORE": "tech-debt", "DOCS": "documentation", "TEST": "tests"}
+
+
+def category_problem(title: str, body: str) -> str:
+    """What's wrong with a swarms PR body's Category line, or an empty string when it's right."""
+    want = CATEGORY.get(pr_type(title))
+    if not want:
+        return f"the title's type {pr_type(title) or '(none)'} has no category in #3841's table"
+    first = (body or "").lstrip("\ufeff").split("\n", 1)[0].strip()
+    return "" if first == f"Category: {want}" else f"must start with 'Category: {want}' (#3841), not {first[:40]!r}"
+
+
 def size_bucket(lines: int) -> str:
     for limit, name in SIZE_BUCKETS:
         if limit is None or lines < limit:
@@ -1597,8 +1611,12 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
         repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
         fork = f"{owner}/{repo.split('/')[1]}"
         tag = f"[{pr['id']}]"
+        title = (task / pr["title"]).read_text(encoding="utf-8") if (task / pr["title"]).exists() else ""
         for name in texts(pr):
             text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
+            problem = category_problem(title, text) if repo == SWARMS and name != pr["title"] else ""
+            if problem:
+                say("FAIL", f"{tag} {name} {problem}")
             holes = sorted(set(PLACEHOLDER.findall(text)))
             if holes:
                 say("FAIL", f"{tag} {name} still has placeholders: {' '.join(holes)}")
