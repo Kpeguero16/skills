@@ -6,8 +6,7 @@
 - `gh pr merge` on swarms or swarms docs. Kye merges.
 - `gh pr create` and `gh issue create` on those repos. They go out through `swarms.py publish` and `open-issue`.
 - python, pytest or uv inside a swarms tree, except running `swarms.py` (or `$T`), whose `run` keeps
-  telemetry off and the model keys blank. On Windows, where Claude Code has no sandbox, this is the only
-  enforcement.
+  telemetry off and the model keys blank.
 - `git push` from a swarms worktree whose commits fail `swarms.py test-budget` or `style`. A guarded push
   sends `HEAD`, the commits the checks saw. A comment `# budget-override: <reason>` at the end of the push
   skips the checks, for a full stop run that will explain the failure in the approval question.

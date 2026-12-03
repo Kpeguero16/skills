@@ -88,18 +88,15 @@ class Guard(unittest.TestCase):
         fragment = install.json.loads(install.FRAGMENT.read_text(encoding="utf-8"))
         mine = {"model": "opus", "permissions": {"deny": ["Bash(rm -rf /)"]},
                 "hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "lint"}]}]}}
-        once = install.merge(mine, fragment, "win32")
-        self.assertEqual(install.merge(once, fragment, "win32"), once)
+        once = install.merge(mine, fragment)
+        self.assertEqual(install.merge(once, fragment), once)
         self.assertEqual(once["model"], "opus")
         self.assertEqual(once["permissions"]["deny"][0], "Bash(rm -rf /)")
         self.assertEqual(len(once["hooks"]["PreToolUse"]), 2)
-        self.assertNotIn("sandbox", once)
         mine["hooks"]["PreToolUse"][0]["hooks"].append({"type": "command", "command": "other/guard.py"})
-        mine["sandbox"] = {"network": {"allowLocalBinding": True, "allowedDomains": ["x.dev"]}}
-        mac = install.merge(install.merge(mine, fragment, "darwin"), fragment, "darwin")
-        self.assertEqual(len(mac["hooks"]["PreToolUse"][0]["hooks"]), 2)
-        self.assertTrue(mac["sandbox"]["enabled"] and mac["sandbox"]["network"]["allowLocalBinding"])
-        self.assertEqual(mac["sandbox"]["network"]["allowedDomains"][:2], ["x.dev", "github.com"])
+        twice = install.merge(install.merge(mine, fragment), fragment)
+        self.assertEqual(len(twice["hooks"]["PreToolUse"][0]["hooks"]), 2)
+        self.assertNotIn("sandbox", twice)
 
     def test_push_runs_the_checks_unless_overridden(self):
         # This repo has no upstream/master, so test-budget fails, which is enough to see the gate run.

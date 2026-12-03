@@ -37,7 +37,6 @@ python3 scripts/install_claude.py             # write them, with a .bak copy
 - Deny rules block `git stash` and reading `.env` files and `~/.ssh`.
 - [`claude/hooks/guard.py`](claude/hooks/guard.py) runs before every Bash and PowerShell call. It blocks `git stash`, git that changes a swarms main clone, merging or `gh ... create` on the swarms repos outside `swarms.py`, and python or pytest in a swarms tree outside `swarms.py run`. A `git push` of `HEAD` from a swarms worktree first runs `swarms.py test-budget` and `style` and is blocked when either fails. A full stop run can end the push command with `# budget-override: <reason>` to skip them.
 - `autoMode` tells the auto-mode classifier which repos, folders and hosts are trusted, and what to never do. It applies only in auto mode, not in full access.
-- On macOS and Linux, the sandbox limits every shell command's network access to GitHub, PyPI and npm, so swarms code can't reach a model provider, and keeps `~/.ssh` and cloud credentials out of reach. Claude Code has no sandbox on native Windows, where the hook's `swarms.py run` rule does that job.
 
 Codex runs none of this, so AGENTS.md still states each rule.
 
