@@ -882,12 +882,12 @@ def ledger_upsert(rows: list[dict], **fields) -> dict:
     if row is None:
         row = {c: "" for c in LEDGER_COLUMNS}
         rows.append(row)
-    if fields.get("source"):
-        fields = dict(fields, source=source_form(fields["source"]) or fields["source"])
     for key, value in fields.items():
         value = clean_cell(value)  # whitespace-only counts as empty
         if value:
             row[key] = value
+    if row.get("source"):
+        row["source"] = source_form(row["source"]) or row["source"]
     return row
 
 

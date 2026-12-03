@@ -465,8 +465,8 @@ class Ledger(unittest.TestCase):
                  "sibling of #3497": "sibling of #3497", "meeting 2026-11-25": "meeting 2026-11-25",
                  "Kye at the 2026-11-25 daily call": "", "fuzz": "", "issue #3347 follow-up from #3356": ""}
         self.assertEqual({k: swarms.source_form(k) for k in cases}, cases)
-        rows = []
-        swarms.ledger_upsert(rows, item="x", source="Kye issue #5")
+        rows = [{"item": "x", "source": "Kye issue #5", "brief": "", "pr": ""}]  # a pick written before this rule
+        swarms.ledger_upsert(rows, item="x", pr="kyegomez/swarms#9")
         self.assertEqual(rows[0]["source"], "issue #5")
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
             with self.assertRaises(SystemExit) as stop:
