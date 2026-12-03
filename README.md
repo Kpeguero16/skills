@@ -6,29 +6,29 @@ The agent skills I use every day. I run them in T3 Code with Claude Code and Cod
 
 Agents do the work, and I pick what runs and approve what goes out in my name. Times are Eastern. The scheduled jobs live in the swarms project in T3 Code on the Windows PC.
 
-1. **7:45, morning status.** A scheduled job runs `swarms-status`. It gives each of my open PRs a verdict (wait, nudge, rebase, rework or close), writes the report to `tasks/pr-status/<date>.md`, and records merges and closes in the outcomes ledger.
-2. **8:00, today's picks.** A scheduled job runs `swarms-picks` on Fable 5.2. It reads Kye's issues, the last three days of swarms meetings in Wispr Flow, named bounties, the week's merged fixes, and the code: bugs found by reading and by fuzzing, unused code, lint leads, style rules and slow paths in the main swarm classes. It ranks the candidates by what merged in the last 30 days and writes up to 10 small items and 3 big ones, with one brief per item. Each item without an issue gets an issue draft, and the skill opens the drafts after Sol reviews them.
-3. **I pick.** I reply in the picks thread with the items to run, such as "run 1, 3 and 5". It starts one T3 thread per item on Opus 5.5, each in its own worktree on `upstream/master`. A shortlist item gets "own it, full send", and a big PR or a security fix gets "own it, full stop".
-4. **Owner threads.** Each thread runs `swarms-own` on its brief. It proves the problem on master with `verify-swarms`, makes the smallest change, shows the same check red on master and green on the branch, and runs the test budget, style and copies checks. It writes the PR text, and Sol reviews the code and the text together for up to three rounds. In full send, Sol's approval lets `swarms-publish` post the PR. In full stop, the thread asks me to approve the exact title and body first. Then it watches the PR through CI and review until it's ready for Kye, who is the only one who merges.
-5. **13:30, 16:30 and 19:30, issue watch.** Kye posts most of his issues in the afternoon, and other contributors open PRs on them within hours. Scheduled jobs run the issue watch in `swarms-picks`, which writes a brief for each of Kye's issues from the last 4 hours that no PR names yet and sends a phone notification. I pick from those the same way.
+1. **7:45, morning status.** A scheduled job runs `swarms-status`. It gives each of my open swarms and swarms docs PRs a verdict (wait, nudge, rebase, rework or close), and lists my PRs in other repos without one. It writes the report to `tasks/pr-status/<date>.md` and records merges and closes in the outcomes ledger.
+2. **8:00, today's picks.** A scheduled job runs `swarms-picks` on Fable 5.2. Its sources are Kye's issues, the last three days of swarms meetings in Wispr Flow, named bounties and the week's merged fixes. It also reads the code for bugs, unused code, lint leads, style rules and slow paths in the main swarm classes, and fuzzes small pure functions. Bounties and Kye's direct requests rank first, and the rest rank by what merged fastest in the last 30 days. It writes up to 10 small items and 3 big ones, with one brief per item. An item with no issue gets an issue draft, except a security fix. Sol reviews the drafts, and the skill opens each one that has no blocker or open should left.
+3. **I pick.** I reply in the picks thread with the items to run, such as "run 1, 3 and 5". It starts one T3 thread per item on Opus 5.5, each in its own worktree on `upstream/master`. By default a shortlist item gets "own it, full send", and a big PR or a security fix gets "own it, full stop". A mode I name wins.
+4. **Owner threads.** Each thread runs `swarms-own` on its brief. It proves the problem on master with `verify-swarms`, makes the smallest change, and shows the same check failing on master and passing on the branch. For a deletion, the proof is a search that finds no users and the same test results on both. It runs the test budget, style and copies checks, writes the PR text, and adds a docs PR when users can see the change. Sol reviews the code and the text together for up to three rounds. In full send, Sol's approval lets `swarms-publish` post the PRs. In full stop, or when a full send run fails Sol's review or the size and security limits, the thread asks me to approve the exact titles and bodies first. Then it watches the PR through CI and review and stops with a verdict: ready for Kye, waiting, or blocked. Kye is the only one who merges.
+5. **13:30, 16:30 and 19:30, issue watch.** Kye posts most of his issues in the afternoon, and other contributors open PRs on them within hours. Scheduled jobs run the issue watch in `swarms-picks`. For each of Kye's issues from the last 4 hours that no PR names yet, it checks the competition and writes a brief, then sends a phone notification. When there are none, it says so and stops. I pick from the briefs the same way.
 6. **End of day.** "standup notes" runs `swarms-standup`: a fresh agent per PR I opened today explains it and runs its code to back it up. "swarms prs" runs `swarms-prs` for the list I post in Discord.
-7. **Once a week, the retro.** `swarms-retro` reads the ledger and both machines' Claude and Codex transcripts, and proposes up to three changes to these skills, `swarms.py` or AGENTS.md. Each change I approve becomes a PR to this repo.
+7. **Once a week, the retro.** "swarms retro" runs `swarms-retro`. It reads the ledger and the week's Claude and Codex transcripts, from both machines when it can reach the other one, and proposes up to three changes to these skills, `swarms.py` or AGENTS.md. Each change I approve becomes a PR to this repo.
 
-The outcomes ledger, `tasks/daily-opportunities/outcomes.tsv`, connects the steps. Picks add a row per item, `publish post` adds the PR to it, and `ledger sync` records whether the PR merged and what Kye said. The next day's picks rank from it, and the retro reads it for what stalled.
+The outcomes ledger, `tasks/daily-opportunities/outcomes.tsv`, connects the steps. Picks add a row per item, and `publish post` adds the PR to it. `ledger sync` records whether the PR merged and how long it took, and Kye's reason when he closes a PR or asks for changes. The next day's picks rank from it, and the retro reads it for what stalled.
 
 ## Who approves what
 
 | Action | Approved by | Enforced by |
 | --- | --- | --- |
-| Opening an issue for a pick | Sol's review of the drafts | `swarms-picks` step 7. `open-issue` refuses a placeholder or a missing 🤖 line, and won't post a duplicate. |
-| Posting a framework PR of 100 changed lines or fewer that isn't a security fix | Sol, in a full send run | `publish check` refuses Sol's approval for anything else. |
-| Posting a bigger PR, a security fix, or any full stop run | Me, on the exact title and body | `publish approve` hashes the text, so any later edit fails `publish check`. |
+| Opening an issue for a pick | Sol's review of the drafts | `swarms-picks` step 7 runs the review. `open-issue` refuses a placeholder or a missing 🤖 line, and opens nothing when I already have an open issue with that title. |
+| Posting a framework PR of 100 changed lines or fewer that isn't a security fix, with its docs PR | Sol, in a full send run | `publish check` refuses Sol's approval for anything else. |
+| Posting a bigger PR, a security fix, or any full stop run | Me, on the exact titles and bodies | `publish approve` hashes the text and `publish.json`. `publish check` fails when either changed after approval, until it's approved again. |
 | Merging a swarms or swarms docs PR | Kye only | The guard hook blocks `gh pr merge` on both repos. |
-| Closing a PR or an issue | Me | The skills ask first and never close one themselves. |
+| Closing a PR or an issue | Me | `swarms-status` recommends closes, and `swarms-own` closes an issue only after I say so. |
 
 ## The tasks folder
 
-`tasks/` in the swarms clone is git-ignored. Everything the swarms skills write goes there.
+`tasks/` in the swarms clone is git-ignored. The reports, briefs, PR text and ledger go there. Proof runs and standup checkouts use temp folders that the skills remove.
 
 | Path | Written by | What it holds |
 | --- | --- | --- |
@@ -51,18 +51,18 @@ Install all of them. The skills call each other by folder: every `swarms-*` skil
 
 Skills start in two ways. Most start when you say the phrase in their description, such as "own it, full stop", so one sentence can load two skills. `swarms-publish` and `unslop` start only by name: `/name` in Claude Code, or `$name` in Codex and T3 Code.
 
-Both machines need `gh`, Python 3.10 or newer, and clones of both swarms repos. Set `SWARMS_REPO` and `SWARMS_DOCS_REPO` when the clones aren't in `~/Documents/Programming/`, and check the setup with `python3 skills/swarms-tools/scripts/swarms.py doctor`.
+Each machine needs Python 3.10 or newer, `gh` logged in as `Kpeguero16`, clones of both swarms repos with `upstream` and `origin` remotes, and a `.venv` in the swarms clone. Set `SWARMS_REPO` and `SWARMS_DOCS_REPO` when the clones aren't in `~/Documents/Programming/`. From a clone of this repo, `python3 skills/swarms-tools/scripts/swarms.py doctor` checks all of it.
 
 ## One instruction file
 
 `AGENTS.md` holds how I work and the swarms facts every agent needs, for both harnesses on both machines. Link it once per machine from a clone of this repo:
 
 ```bash
-printf '@%s\n' "$PWD/AGENTS.md" > ~/.claude/CLAUDE.md   # Claude Code imports it
+printf '@%s\n' "$PWD/AGENTS.md" >> ~/.claude/CLAUDE.md  # Claude Code imports it
 ln -s "$PWD/AGENTS.md" ~/.codex/AGENTS.md                # Codex reads it directly
 ```
 
-On Windows, write the same `@<path>` line to `%USERPROFILE%\.claude\CLAUDE.md`, and copy `AGENTS.md` to `%USERPROFILE%\.codex\AGENTS.md` (or link it with `New-Item -ItemType SymbolicLink` in Developer Mode).
+The `>>` keeps anything already in `CLAUDE.md`. On Windows, add the same `@<path>` line to `%USERPROFILE%\.claude\CLAUDE.md`, and copy `AGENTS.md` to `%USERPROFILE%\.codex\AGENTS.md` (or link it with `New-Item -ItemType SymbolicLink` in Developer Mode).
 
 ## Claude Code guards
 
@@ -74,7 +74,7 @@ python3 scripts/install_claude.py             # write them, with a .bak copy
 ```
 
 - Deny rules block `git stash` and reading `.env` files and `~/.ssh`.
-- [`claude/hooks/guard.py`](claude/hooks/guard.py) runs before every Bash and PowerShell call. It blocks `git stash`, git that changes a swarms main clone, merging or `gh ... create` on the swarms repos outside `swarms.py`, and python or pytest in a swarms tree outside `swarms.py run`. A `git push` of `HEAD` from a swarms worktree first runs `swarms.py test-budget` and `style` and is blocked when either fails. A full stop run can end the push command with `# budget-override: <reason>` to skip them.
+- [`claude/hooks/guard.py`](claude/hooks/guard.py) runs before every Bash and PowerShell call. It blocks `git stash`, git that changes a swarms main clone, merging or `gh ... create` on the swarms repos outside `swarms.py`, and python, pytest or uv in a swarms tree unless the command runs `swarms.py`, whose `run` keeps telemetry off and model keys blank. A `git push` of `HEAD` from a swarms worktree first runs `swarms.py test-budget` and `style` and is blocked when either fails. A full stop run can end the push command with `# budget-override: <reason>` to skip them.
 - `autoMode` tells the auto-mode classifier which repos, folders and hosts are trusted, and what to never do. It applies only in auto mode, not in full access.
 
 The hook reads the command text, so it catches mistakes, not a script that runs git on its own. Codex runs none of this, so AGENTS.md still states each rule.
@@ -84,13 +84,13 @@ The hook reads the command text, so it catches mistakes, not a script that runs 
 | Skill | What it does | Requirements |
 | --- | --- | --- |
 | `swarms-status` | Gives each of my open PRs a verdict: wait, nudge, rebase, rework or close. | `gh` |
-| `swarms-picks` | Finds the day's PR opportunities, ranks them by what has merged before, writes a brief for each, and opens an issue for each item that has none. Its issue watch does the same for Kye's new issues. When I pick items, it starts one owner thread per item. | `gh`, the Wispr Flow connector, T3 Code and Codex for the Sol review |
+| `swarms-picks` | Finds the day's PR opportunities, ranks them by what has merged before, writes a brief for each, and opens an issue for each item that has none. Its issue watch writes briefs for Kye's new issues. When I pick items, it starts one owner thread per item. | `gh`, the Wispr Flow connector, T3 Code and Codex for the Sol review |
 | `swarms-own` | Takes one brief or PR from proof to a PR that's ready for Kye. "Full stop" stops once for my approval of the text, and "full send" posts a small PR on Sol's approval. | T3 Code, Codex for the review |
-| `verify-swarms` | Runs swarms code offline and proves a change red on the base and green on the branch. | Local clones, the swarms venv |
+| `verify-swarms` | Runs swarms code offline and proves a change: a check that fails on the base and passes on the branch, or for a deletion, a search and matching test results. | Local clones, the swarms venv |
 | `swarms-publish` | Posts approved PR text after read-only checks, now or at a scheduled time. | `gh` |
 | `swarms-prs` | Builds the end-of-day Discord message that lists the PRs I opened today. | `gh` |
 | `swarms-standup` | Writes standup notes for each PR I opened today. A fresh agent explains each PR and runs the code to back it up. | Anthropic models only, because it runs its subagents through Claude Code. `gh`, local clones. |
-| `swarms-retro` | Proposes up to three changes a week to these skills, from the outcomes ledger and both machines' transcripts. | `gh`, T3 Code to reach the other machine |
+| `swarms-retro` | Proposes up to three changes a week to these skills, from the outcomes ledger and both machines' transcripts. | `gh`. T3 Code to reach the other machine, or the report says its sessions are missing. |
 | `swarms-tools` | The shared CLI: PR facts, worktrees, proof runs, code scans, the outcomes ledger, issues and publishing. | Python 3.10+, `gh` |
 | `full-stop` | Takes a change to a PR that's ready to merge, without merging. | `gh` |
 | `full-send` | The same, and merges. For repos I can merge in, such as this one. | `gh` |
