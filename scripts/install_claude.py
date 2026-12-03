@@ -33,14 +33,30 @@ def merge(settings: dict, fragment: dict, platform: str) -> dict:
     command = f'"{Path(sys.executable).as_posix()}" "{GUARD.as_posix()}"'
     hooks = out.setdefault("hooks", {})
     for event, groups in fragment["hooks"].items():
-        kept = [g for g in hooks.get(event, [])
-                if not any("guard.py" in h.get("command", "") for h in g.get("hooks", []))]
+        kept = []
+        for g in hooks.get(event, []):  # drop only this repo's guard, wherever it sits
+            rest = [h for h in g.get("hooks", []) if GUARD.as_posix() not in h.get("command", "")]
+            if rest:
+                kept.append({**g, "hooks": rest})
         for g in groups:
             kept.append({**g, "hooks": [{**h, "command": h["command"].replace("{guard}", command)}
                                         for h in g["hooks"]]})
         hooks[event] = kept
     if platform != "win32":
-        out["sandbox"] = {**out.get("sandbox", {}), **fragment["sandbox_macos_linux"]}
+        out["sandbox"] = deep_merge(out.get("sandbox", {}), fragment["sandbox_macos_linux"])
+    return out
+
+
+def deep_merge(have: dict, add: dict) -> dict:
+    """Nested dicts merge key by key, lists take the union, and other values from `add` win."""
+    out = dict(have)
+    for k, v in add.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        elif isinstance(v, list) and isinstance(out.get(k), list):
+            out[k] = union(out[k], v)
+        else:
+            out[k] = v
     return out
 
 

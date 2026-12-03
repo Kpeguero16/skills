@@ -39,11 +39,16 @@ class Guard(unittest.TestCase):
     def test_stash_is_blocked_everywhere(self):
         self.assertIn("stash", guard.check("git stash push -m wip", self.other))
         self.assertIn("stash", guard.check("cd x && git -C . stash", self.other))
+        self.assertEqual(guard.check('git commit -m "Mention work; git stash is shared"', self.other), "")
+        self.assertEqual(guard.check("cat <<'EOF'\ngit stash list\nEOF\necho hi", self.other), "")
 
     def test_main_clone_allows_only_fetch_and_worktree(self):
         self.assertIn("main clone", guard.check("git checkout master", self.main))
         self.assertIn("main clone", guard.check(f'cd "{self.main}"; git reset --hard', self.other))
+        self.assertIn("main clone", guard.check("git add -A", self.main))
+        self.assertIn("main clone", guard.check("git branch -D fix", self.main))
         self.assertEqual(guard.check("git fetch upstream master", self.main), "")
+        self.assertEqual(guard.check("git branch --show-current", self.main), "")
         self.assertEqual(guard.check("git checkout -b fix", self.wt), "")
         self.assertEqual(guard.check("git checkout main", self.other), "")
 
@@ -51,12 +56,16 @@ class Guard(unittest.TestCase):
         self.assertIn("Kye", guard.check("gh pr merge 3900 --repo kyegomez/swarms", self.other))
         self.assertIn("publish", guard.check("gh pr create --fill", self.wt))
         self.assertIn("open-issue", guard.check("gh issue create -R kyegomez/swarms -t x", self.other))
+        self.assertIn("Kye", guard.check("gh pr merge https://github.com/kyegomez/swarms/pull/1", self.other))
+        self.assertIn("open-issue", guard.check("GH_REPO=kyegomez/swarms gh issue create -t x", self.other))
         self.assertEqual(guard.check("gh pr merge 34 --repo Kpeguero16/skills", self.other), "")
 
     def test_python_in_a_swarms_tree_goes_through_run(self):
         self.assertIn("swarms.py run", guard.check("python -m pytest tests -q", self.wt))
         self.assertIn("swarms.py run", guard.check('.venv/Scripts/python.exe -c "import swarms"', self.wt))
         self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {self.wt} -- pytest -q", self.wt), "")
+        self.assertIn("swarms.py run", guard.check('python -c "print(1)" swarms.py', self.wt))
+        self.assertEqual(guard.check('py -3 "$T" test-budget --tree .', self.wt), "")
         self.assertEqual(guard.check("python -m pytest", self.other), "")
 
     def test_installer_merges_without_duplicates(self):
@@ -72,12 +81,19 @@ class Guard(unittest.TestCase):
         self.assertEqual(once["permissions"]["deny"][0], "Bash(rm -rf /)")
         self.assertEqual(len(once["hooks"]["PreToolUse"]), 2)
         self.assertNotIn("sandbox", once)
-        self.assertTrue(install.merge(mine, fragment, "darwin")["sandbox"]["enabled"])
+        mine["hooks"]["PreToolUse"][0]["hooks"].append({"type": "command", "command": "other/guard.py"})
+        mine["sandbox"] = {"network": {"allowLocalBinding": True, "allowedDomains": ["x.dev"]}}
+        mac = install.merge(install.merge(mine, fragment, "darwin"), fragment, "darwin")
+        self.assertEqual(len(mac["hooks"]["PreToolUse"][0]["hooks"]), 2)
+        self.assertTrue(mac["sandbox"]["enabled"] and mac["sandbox"]["network"]["allowLocalBinding"])
+        self.assertEqual(mac["sandbox"]["network"]["allowedDomains"][:2], ["x.dev", "github.com"])
 
     def test_push_runs_the_checks_unless_overridden(self):
         # This repo has no upstream/master, so test-budget fails, which is enough to see the gate run.
         self.assertIn("test-budget", guard.check("git push origin HEAD:refs/heads/fix", self.wt))
         self.assertEqual(guard.check("git push origin HEAD:refs/heads/fix  # budget-override: why", self.wt), "")
+        self.assertIn("test-budget", guard.check('git push origin HEAD:x "# budget-override: demo"', self.wt))
+        self.assertIn("Push `HEAD`", guard.check("git push origin other:refs/heads/fix", self.wt))
         self.assertEqual(guard.check("git push origin main", self.other), "")
 
 

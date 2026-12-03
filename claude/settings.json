@@ -22,7 +22,7 @@
     ],
     "soft_deny": [
       "$defaults",
-      "Opening, editing or commenting on PRs and issues in kyegomez/swarms or swarms-framework-docs other than through swarms.py publish or open-issue.",
+      "Opening PRs or issues in kyegomez/swarms or swarms-framework-docs other than through swarms.py publish or open-issue.",
       "Running swarms code or tests in a way that could call a real model provider (OpenAI, Anthropic, Groq and the like), or importing swarms without SWARMS_TELEMETRY_ON=false."
     ],
     "hard_deny": [
