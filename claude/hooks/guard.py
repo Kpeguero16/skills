@@ -45,32 +45,37 @@ PUNCT = "();&|\n"  # command separators
 # A heredoc's body goes; the rest of its opening line stays, since it can hold more commands.
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.S)
 OVERRIDE = re.compile(r"(?m)\bgit\s+push\b[^\n#]*\s#\s*budget-override:\s*[^\s\"']+[^\"'\n]*$")
-PS_ENV = re.compile(r"\$env:(\w+)\s*=\s*['\"]?([^'\";\s]+)", re.I)
 HERESTRING = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.S)
 
 
-def segments(command: str) -> list[list[str]]:
-    """Each simple command's words. Quoted text and heredoc bodies stay inside their word, so a commit
-    message that mentions `git stash` isn't a command. Backslashes become slashes first, which keeps
-    Windows paths whole."""
+def segments(command: str) -> list[tuple[list[str], str]]:
+    """Each simple command's words and its trailing `#` comment. Quoted text and heredoc bodies stay
+    inside their word, so a commit message that mentions `git stash` isn't a command. A comment runs
+    to the end of its line only. Backslashes become slashes first, which keeps Windows paths whole."""
     command = HEREDOC.sub(lambda m: "'' " + m.group(3), command)
     command = HERESTRING.sub("''", command).replace("\\", "/")
     lex = shlex.shlex(command, posix=True, punctuation_chars=PUNCT)
     lex.whitespace = " \t\r"
-    lex.wordchars += "~-./:$={}[]@%+,*?!^"
-    out, words = [], []
+    lex.commenters = ""
+    lex.wordchars += "~-./:$={}[]@%+,*?!^#"
+    out, words, comment = [], [], None
     try:
         toks = list(lex)
     except ValueError:  # an unclosed quote: fall back to whitespace
         toks = command.split()
     for tok in toks:
-        if tok and set(tok) <= set(PUNCT):
-            out.append(words)
-            words = []
+        separator = bool(tok) and set(tok) <= set(PUNCT)
+        if comment is not None and not (separator and "\n" in tok):
+            comment += " " + tok
+        elif separator:
+            out.append((words, (comment or "").strip()))
+            words, comment = [], None
+        elif tok.startswith("#"):
+            comment = tok
         else:
             words.append(tok)
-    out.append(words)
-    return [w for w in out if w]
+    out.append((words, (comment or "").strip()))
+    return [(w, c) for w, c in out if w]
 
 
 def local_path(base: Path, raw: str) -> Path:
@@ -154,7 +159,8 @@ def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
             explicit.append(words[i + 1])
         elif w.startswith("--repo="):
             explicit.append(w.split("=", 1)[1])
-        elif i >= 3 and "github.com/" in w and (not prev.startswith("-") or prev in GH_BOOL_FLAGS):
+        elif (i >= 3 and "github.com/" in w and not w.startswith("-")
+              and (not prev.startswith("-") or prev in GH_BOOL_FLAGS)):
             explicit.append(w.split("github.com/", 1)[1])
     explicit = [e for e in explicit if e]
     if explicit:
@@ -169,6 +175,11 @@ def pushes_only_head(rest: list[str]) -> bool:
         return False
     specs = [a for a in rest if not a.startswith("-")][1:]
     return bool(specs) and all(s.lstrip("+").split(":", 1)[0] == "HEAD" for s in specs)
+
+
+def is_push(words: list[str], cwd: Path) -> bool:
+    return bool(words) and Path(words[0]).name.lower().removesuffix(".exe") == "git" and \
+        git_parts(words, cwd)[1] == "push"
 
 
 def push_gate(cwd: Path) -> str:
@@ -195,9 +206,16 @@ def python_script(words: list[str]) -> str:
 
 def check(command: str, cwd: Path) -> str:
     """The reason to block this command, or '' to allow it."""
-    ps_env = {k.upper(): v for k, v in PS_ENV.findall(command)}  # $env:GH_REPO = '...' in PowerShell
-    override = len(re.findall(r"\bgit\s+push\b", command)) == 1 and OVERRIDE.search(command)
-    for words in segments(command):
+    parsed = segments(command)
+    pushes = sum(1 for w, _ in parsed if is_push(strip_env(w)[1], cwd))
+    # The override counts only as an unquoted comment on the call's one push.
+    override = pushes == 1 and OVERRIDE.search(command)
+    ps_env: dict[str, str] = {}
+    for words, comment in parsed:
+        if words[0].lower().startswith("$env:"):  # PowerShell's $env:GH_REPO = '...', applied in order
+            name, _, value = " ".join(words)[5:].partition("=")
+            ps_env[name.strip().upper()] = value.strip()
+            continue
         env, words = strip_env(words)
         env = {**ps_env, **env}
         if not words:
@@ -217,7 +235,7 @@ def check(command: str, cwd: Path) -> str:
                 if not pushes_only_head(rest):
                     return ("Push `HEAD` from the worktree (`git push origin HEAD:refs/heads/<branch>`), so the "
                             "test-budget and style checks see the commits that go out.")
-                if not override:
+                if not (override and "budget-override:" in comment):
                     failures = push_gate(where)
                     if failures:
                         return ("The commits fail the swarms checks, so this push is blocked. Fix the lines named "

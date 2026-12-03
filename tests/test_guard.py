@@ -42,6 +42,7 @@ class Guard(unittest.TestCase):
         self.assertEqual(guard.check('git commit -m "Mention work; git stash is shared"', self.other), "")
         self.assertEqual(guard.check("cat <<'EOF'\ngit stash list\nEOF\necho hi", self.other), "")
         self.assertIn("stash", guard.check("cat <<EOF; git stash\nbody\nEOF", self.other))
+        self.assertIn("stash", guard.check("echo hello # reminder\ngit stash", self.other))
 
     def test_main_clone_allows_only_fetch_and_worktree(self):
         self.assertIn("main clone", guard.check("git checkout master", self.main))
@@ -61,6 +62,10 @@ class Guard(unittest.TestCase):
         self.assertIn("Kye", guard.check("gh pr merge https://github.com/kyegomez/swarms/pull/1", self.other))
         self.assertIn("open-issue", guard.check("GH_REPO=kyegomez/swarms gh issue create -t x", self.other))
         self.assertIn("open-issue", guard.check("$env:GH_REPO = 'kyegomez/swarms'; gh issue create -t x", self.other))
+        self.assertIn("open-issue", guard.check(
+            "$env:GH_REPO='kyegomez/swarms'; gh issue create -t x; $env:GH_REPO='Kpeguero16/skills'", self.other))
+        self.assertEqual(guard.check(
+            "gh issue create -R Kpeguero16/skills --body=https://github.com/kyegomez/swarms/pull/1", self.other), "")
         self.assertEqual(guard.check("gh pr merge 34 --repo Kpeguero16/skills", self.other), "")
         self.assertEqual(guard.check(
             "gh issue create -R Kpeguero16/skills -b https://github.com/kyegomez/swarms/pull/1", self.other), "")
@@ -103,6 +108,8 @@ class Guard(unittest.TestCase):
         self.assertIn("Push `HEAD`", guard.check("git push --all origin", self.wt))
         self.assertIn("Push `HEAD`", guard.check("git push origin", self.wt))
         two = "git push origin HEAD:a  # budget-override: why\ngit push origin HEAD:b"
+        self.assertIn("test-budget", guard.check(two, self.wt))
+        two = "git -C . push origin HEAD:b\ngit push origin HEAD:a  # budget-override: why"
         self.assertIn("test-budget", guard.check(two, self.wt))
         self.assertEqual(guard.check("git push origin main", self.other), "")
 
