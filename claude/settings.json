@@ -41,23 +41,5 @@
         ]
       }
     ]
-  },
-  "sandbox_macos_linux": {
-    "enabled": true,
-    "network": {
-      "allowedDomains": [
-        "github.com",
-        "api.github.com",
-        "codeload.github.com",
-        "uploads.github.com",
-        "*.githubusercontent.com",
-        "pypi.org",
-        "files.pythonhosted.org",
-        "registry.npmjs.org"
-      ]
-    },
-    "filesystem": {
-      "denyRead": ["~/.ssh", "~/.aws", "~/.config/gcloud"]
-    }
   }
 }

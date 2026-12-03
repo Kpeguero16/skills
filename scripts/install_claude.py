@@ -3,7 +3,6 @@
 
 - permissions.deny and the autoMode lists: adds the entries that aren't there yet, keeps everything else.
 - hooks: replaces this repo's guard hook (any hook whose command names guard.py) and keeps the rest.
-- sandbox: only on macOS and Linux. Claude Code doesn't sandbox on native Windows.
 
     python3 scripts/install_claude.py [--dry-run]
 """
@@ -23,7 +22,7 @@ def union(have: list, add: list) -> list:
     return have + [x for x in add if x not in have]
 
 
-def merge(settings: dict, fragment: dict, platform: str) -> dict:
+def merge(settings: dict, fragment: dict) -> dict:
     out = json.loads(json.dumps(settings))
     perms = out.setdefault("permissions", {})
     perms["deny"] = union(perms.get("deny", []), fragment["permissions"]["deny"])
@@ -42,21 +41,6 @@ def merge(settings: dict, fragment: dict, platform: str) -> dict:
             kept.append({**g, "hooks": [{**h, "command": h["command"].replace("{guard}", command)}
                                         for h in g["hooks"]]})
         hooks[event] = kept
-    if platform != "win32":
-        out["sandbox"] = deep_merge(out.get("sandbox", {}), fragment["sandbox_macos_linux"])
-    return out
-
-
-def deep_merge(have: dict, add: dict) -> dict:
-    """Nested dicts merge key by key, lists take the union, and other values from `add` win."""
-    out = dict(have)
-    for k, v in add.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = deep_merge(out[k], v)
-        elif isinstance(v, list) and isinstance(out.get(k), list):
-            out[k] = union(out[k], v)
-        else:
-            out[k] = v
     return out
 
 
@@ -67,7 +51,7 @@ def main() -> int:
     a = parser.parse_args()
     path = Path(a.settings)
     current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    merged = merge(current, json.loads(FRAGMENT.read_text(encoding="utf-8")), sys.platform)
+    merged = merge(current, json.loads(FRAGMENT.read_text(encoding="utf-8")))
     text = json.dumps(merged, indent=2) + "\n"
     if a.dry_run:
         print(text)
