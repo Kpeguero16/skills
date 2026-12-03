@@ -85,7 +85,7 @@ def split_comments(command: str) -> tuple[str, dict[str, str]]:
             quote = "" if c == quote else quote
         elif c in "'\"":
             quote = c
-        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
             end = command.find("\n", i)
             end = len(command) if end < 0 else end
             key = f"__comment{len(comments)}__"
