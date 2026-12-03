@@ -42,7 +42,8 @@ class Guard(unittest.TestCase):
         self.assertEqual(guard.check('git commit -m "Mention work; git stash is shared"', self.other), "")
         self.assertEqual(guard.check("cat <<'EOF'\ngit stash list\nEOF\necho hi", self.other), "")
         self.assertIn("stash", guard.check("cat <<EOF; git stash\nbody\nEOF", self.other))
-        self.assertIn("stash", guard.check("echo hello # reminder\ngit stash", self.other))
+        self.assertIn("stash", guard.check("echo hello # don't stash\ngit stash", self.other))
+        self.assertIn("stash", guard.check('git commit -m "#123"; git stash', self.other))
 
     def test_main_clone_allows_only_fetch_and_worktree(self):
         self.assertIn("main clone", guard.check("git checkout master", self.main))

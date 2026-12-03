@@ -53,29 +53,49 @@ def segments(command: str) -> list[tuple[list[str], str]]:
     inside their word, so a commit message that mentions `git stash` isn't a command. A comment runs
     to the end of its line only. Backslashes become slashes first, which keeps Windows paths whole."""
     command = HEREDOC.sub(lambda m: "'' " + m.group(3), command)
-    command = HERESTRING.sub("''", command).replace("\\", "/")
+    command, comments = split_comments(HERESTRING.sub("''", command).replace("\\", "/"))
     lex = shlex.shlex(command, posix=True, punctuation_chars=PUNCT)
     lex.whitespace = " \t\r"
     lex.commenters = ""
     lex.wordchars += "~-./:$={}[]@%+,*?!^#"
-    out, words, comment = [], [], None
+    out, words, comment = [], [], ""
     try:
         toks = list(lex)
     except ValueError:  # an unclosed quote: fall back to whitespace
         toks = command.split()
     for tok in toks:
-        separator = bool(tok) and set(tok) <= set(PUNCT)
-        if comment is not None and not (separator and "\n" in tok):
-            comment += " " + tok
-        elif separator:
-            out.append((words, (comment or "").strip()))
-            words, comment = [], None
-        elif tok.startswith("#"):
-            comment = tok
+        if tok and set(tok) <= set(PUNCT):
+            out.append((words, comment))
+            words, comment = [], ""
+        elif tok in comments:
+            comment = comments[tok]
         else:
             words.append(tok)
-    out.append((words, (comment or "").strip()))
+    out.append((words, comment))
     return [(w, c) for w, c in out if w]
+
+
+def split_comments(command: str) -> tuple[str, dict[str, str]]:
+    """Replace each unquoted `#` comment with a placeholder word, so quotes inside a comment and a `#`
+    inside quotes both stay what they are. The newline after a comment stays."""
+    out, comments, quote, i = [], {}, "", 0
+    while i < len(command):
+        c = command[i]
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            end = command.find("\n", i)
+            end = len(command) if end < 0 else end
+            key = f"__comment{len(comments)}__"
+            comments[key] = command[i:end]
+            out.append(" " + key)
+            i = end
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out), comments
 
 
 def local_path(base: Path, raw: str) -> Path:
