@@ -11,7 +11,7 @@ Build a Discord message with every PR I opened today in the swarms repo and the 
 
 ## Process
 
-1. `python3 $T discord --out <temp file>`. Add `--date yesterday` or `--date YYYY-MM-DD` for another day. It covers local midnight to local midnight, includes PRs already merged or closed, sorts each repo's PRs by creation time, escapes Discord's formatting characters, and prints the character count and the PR count per repo on stderr. A `FAIL gh` line means the list is incomplete: rerun before going on.
+1. `python3 $T discord --out <temp file>`. Add `--date yesterday` or `--date YYYY-MM-DD` for another day. It prints the character count and the PR count per repo on stderr. A `FAIL gh` line means the list is incomplete: rerun before going on.
 2. Discord rejects messages of 2,000 characters or more. If the count is under 2,000, go to step 4.
 3. Over the limit:
    1. Shorten the longest titles first. Keep the `[TYPE][Scope]` prefix and cut the description to a few words. Never cut the link.
@@ -30,7 +30,4 @@ Build a Discord message with every PR I opened today in the swarms repo and the 
 - [DOCS][GraphWorkflow][Document the on\_error policy] - <https://github.com/The-Swarm-Corporation/swarms-framework-docs/pull/388>
 ```
 
-- `- ` at the start of a line renders as a bullet in Discord.
-- Links stay wrapped in `<>`, which stops Discord from posting a preview for every PR.
-- Underscores, asterisks, tildes, backticks and pipes in titles are backslash-escaped. Without that, names like `__init__` become underlines and `a_b_c` becomes italics.
 - A repo with no PRs gets no heading.

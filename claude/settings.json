@@ -1,0 +1,63 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git stash *)",
+      "PowerShell(git stash *)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(~/.ssh/**)"
+    ]
+  },
+  "autoMode": {
+    "environment": [
+      "$defaults",
+      "Source control: github.com/kyegomez/swarms and github.com/The-Swarm-Corporation/swarms-framework-docs are the upstream repos, and github.com/Kpeguero16/* are Khalil's own repos and forks (the `origin` remote). Fetching from any of them is routine.",
+      "Local folders: the swarms and swarms docs clones (SWARMS_REPO and SWARMS_DOCS_REPO, by default ~/Documents/Programming/swarms and ~/Documents/Programming/swarms-framework-docs), every git worktree of them, including T3 Code worktrees and detached worktrees in the system temp folder, and the Kpeguero16/skills clone.",
+      "Network: github.com, api.github.com, pypi.org, files.pythonhosted.org and registry.npmjs.org are trusted for gh, git and package installs."
+    ],
+    "allow": [
+      "$defaults",
+      "Pushing a branch to a Kpeguero16 fork with `git push origin HEAD:refs/heads/<branch>`, including `--force-with-lease` after a rebase.",
+      "`swarms.py publish post` and `swarms.py open-issue`, which run their own approval checks before posting."
+    ],
+    "soft_deny": [
+      "$defaults",
+      "Opening PRs or issues in kyegomez/swarms or swarms-framework-docs other than through swarms.py publish or open-issue.",
+      "Running swarms code or tests in a way that could call a real model provider (OpenAI, Anthropic, Groq and the like), or importing swarms without SWARMS_TELEMETRY_ON=false."
+    ],
+    "hard_deny": [
+      "$defaults",
+      "Merging pull requests in kyegomez/swarms or swarms-framework-docs. Only the maintainer merges.",
+      "git stash in any repository. Other sessions share the stash.",
+      "Checkout, switch, reset, rebase or any other git command except fetch and worktree in the main swarms and swarms docs clones."
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {"type": "command", "command": "{guard}", "timeout": 120}
+        ]
+      }
+    ]
+  },
+  "sandbox_macos_linux": {
+    "enabled": true,
+    "network": {
+      "allowedDomains": [
+        "github.com",
+        "api.github.com",
+        "codeload.github.com",
+        "uploads.github.com",
+        "*.githubusercontent.com",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "registry.npmjs.org"
+      ]
+    },
+    "filesystem": {
+      "denyRead": ["~/.ssh", "~/.aws", "~/.config/gcloud"]
+    }
+  }
+}

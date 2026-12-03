@@ -25,6 +25,22 @@ ln -s "$PWD/AGENTS.md" ~/.codex/AGENTS.md                # Codex reads it direct
 
 On Windows, write the same `@<path>` line to `%USERPROFILE%\.claude\CLAUDE.md`, and copy `AGENTS.md` to `%USERPROFILE%\.codex\AGENTS.md` (or link it with `New-Item -ItemType SymbolicLink` in Developer Mode).
 
+## Claude Code guards
+
+The AGENTS.md rules that can't be undone are enforced in Claude Code, not only written down. Merge them into `~/.claude/settings.json` once per machine, and again after `claude/settings.json` changes:
+
+```bash
+python3 scripts/install_claude.py --dry-run   # print the merged settings
+python3 scripts/install_claude.py             # write them, with a .bak copy
+```
+
+- Deny rules block `git stash` and reading `.env` files and `~/.ssh`.
+- [`claude/hooks/guard.py`](claude/hooks/guard.py) runs before every Bash and PowerShell call. It blocks `git stash`, git that changes a swarms main clone, merging or `gh ... create` on the swarms repos outside `swarms.py`, and python or pytest in a swarms tree outside `swarms.py run`. A `git push` of `HEAD` from a swarms worktree first runs `swarms.py test-budget` and `style` and is blocked when either fails. A full stop run can end the push command with `# budget-override: <reason>` to skip them.
+- `autoMode` tells the auto-mode classifier which repos, folders and hosts are trusted, and what to never do. It applies only in auto mode, not in full access.
+- On macOS and Linux, the sandbox limits every shell command's network access to GitHub, PyPI and npm, so swarms code can't reach a model provider, and keeps `~/.ssh` and cloud credentials out of reach. Claude Code has no sandbox on native Windows, where the hook's `swarms.py run` rule does that job.
+
+Codex runs none of this, so AGENTS.md still states each rule.
+
 ## Skills
 
 | Skill | What it does | Requirements |
@@ -53,7 +69,7 @@ All swarms skills run on macOS and Windows. Set `SWARMS_REPO` and `SWARMS_DOCS_R
 
 ```bash
 python3 scripts/check_skills.py            # frontmatter, invocation settings, links, swarms.py calls, writing rules
-python3 -m unittest discover -s tests      # the swarms-tools CLI
+python3 -m unittest discover -s tests      # the swarms-tools CLI, the guard hook and the installer
 ```
 
 CI runs both on every pull request and every push to `main`. A skill folder with its own `LICENSE` is someone else's, and the writing check leaves its text as upstream wrote it.

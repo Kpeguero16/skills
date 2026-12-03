@@ -39,7 +39,7 @@ swarms is a library, so launching means trees to run against and a pinned enviro
   ```
 
   `--copy` puts the branch's new or changed test into the base tree first. `PROOF` means it failed on the base and passed on the head. `NOT PROVEN` means it didn't, and the PR isn't proven.
-- A deletion: `python3 $T scan <name> --tree <base tree> --docs <docs tree>` lists every mention in swarms, tests, examples and the docs. Then run the module's tests on both trees and compare the pass and fail sets. They must match, and some tests already fail on master. "No internal callers" isn't enough for public API with docs and tests: Kye kept `Agent.run_batched` for that reason.
+- A deletion: `python3 $T scan <name> --tree <base tree> --docs <docs tree>` lists every mention in swarms, tests, examples and the docs. Then run the module's tests on both trees and compare the pass and fail sets. They must match, and some tests already fail on master.
 - Format and lint the changed files: `-- black --check --line-length 70 <files>` and `-- ruff check <files>`.
 - Stay offline. Mock the model or use recorded responses. When only a live model call could prove something, say what's unproven.
 
