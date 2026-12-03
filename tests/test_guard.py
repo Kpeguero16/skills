@@ -1,0 +1,85 @@
+"""Tests for claude/hooks/guard.py, against throwaway git repos with swarms-like remotes."""
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("guard", ROOT / "claude/hooks/guard.py")
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+
+
+class Guard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.main = Path(cls.tmp.name, "swarms").resolve()
+        cls.main.mkdir()
+        git(cls.main, "init", "-q")
+        git(cls.main, "remote", "add", "upstream", "https://github.com/kyegomez/swarms.git")
+        git(cls.main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        cls.wt = Path(cls.tmp.name, "wt").resolve()
+        git(cls.main, "worktree", "add", "-q", "--detach", str(cls.wt))
+        cls.other = Path(cls.tmp.name, "other").resolve()
+        cls.other.mkdir()
+        git(cls.other, "init", "-q")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_stash_is_blocked_everywhere(self):
+        self.assertIn("stash", guard.check("git stash push -m wip", self.other))
+        self.assertIn("stash", guard.check("cd x && git -C . stash", self.other))
+
+    def test_main_clone_allows_only_fetch_and_worktree(self):
+        self.assertIn("main clone", guard.check("git checkout master", self.main))
+        self.assertIn("main clone", guard.check(f'cd "{self.main}"; git reset --hard', self.other))
+        self.assertEqual(guard.check("git fetch upstream master", self.main), "")
+        self.assertEqual(guard.check("git checkout -b fix", self.wt), "")
+        self.assertEqual(guard.check("git checkout main", self.other), "")
+
+    def test_gh_merge_and_create_on_swarms(self):
+        self.assertIn("Kye", guard.check("gh pr merge 3900 --repo kyegomez/swarms", self.other))
+        self.assertIn("publish", guard.check("gh pr create --fill", self.wt))
+        self.assertIn("open-issue", guard.check("gh issue create -R kyegomez/swarms -t x", self.other))
+        self.assertEqual(guard.check("gh pr merge 34 --repo Kpeguero16/skills", self.other), "")
+
+    def test_python_in_a_swarms_tree_goes_through_run(self):
+        self.assertIn("swarms.py run", guard.check("python -m pytest tests -q", self.wt))
+        self.assertIn("swarms.py run", guard.check('.venv/Scripts/python.exe -c "import swarms"', self.wt))
+        self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {self.wt} -- pytest -q", self.wt), "")
+        self.assertEqual(guard.check("python -m pytest", self.other), "")
+
+    def test_installer_merges_without_duplicates(self):
+        spec = importlib.util.spec_from_file_location("install", ROOT / "scripts/install_claude.py")
+        install = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(install)
+        fragment = install.json.loads(install.FRAGMENT.read_text(encoding="utf-8"))
+        mine = {"model": "opus", "permissions": {"deny": ["Bash(rm -rf /)"]},
+                "hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "lint"}]}]}}
+        once = install.merge(mine, fragment, "win32")
+        self.assertEqual(install.merge(once, fragment, "win32"), once)
+        self.assertEqual(once["model"], "opus")
+        self.assertEqual(once["permissions"]["deny"][0], "Bash(rm -rf /)")
+        self.assertEqual(len(once["hooks"]["PreToolUse"]), 2)
+        self.assertNotIn("sandbox", once)
+        self.assertTrue(install.merge(mine, fragment, "darwin")["sandbox"]["enabled"])
+
+    def test_push_runs_the_checks_unless_overridden(self):
+        # This repo has no upstream/master, so test-budget fails, which is enough to see the gate run.
+        self.assertIn("test-budget", guard.check("git push origin HEAD:refs/heads/fix", self.wt))
+        self.assertEqual(guard.check("git push origin HEAD:refs/heads/fix  # budget-override: why", self.wt), "")
+        self.assertEqual(guard.check("git push origin main", self.other), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

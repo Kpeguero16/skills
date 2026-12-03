@@ -43,13 +43,13 @@ A title or body can name another PR in the folder: `{{framework.url}}`, `{{frame
 
 ## Steps
 
-1. Only after I approve the exact text in this thread: `python3 $T publish approve <task dir>`. In a full-send `swarms-own` run, Sol's APPROVE on the final diff and text is the approval: `python3 $T publish approve <task dir> --by sol`. It records the hashes of the text and `publish.json`, and whose approval it was, so any later edit to either fails the checks. `check` fails Sol's approval for a framework PR over 100 changed lines or one marked security, which wait for mine.
+1. Only after I approve the exact text in this thread: `python3 $T publish approve <task dir>`. In a full-send `swarms-own` run, Sol's APPROVE on the final diff and text is the approval: `python3 $T publish approve <task dir> --by sol`. It records the hashes of the text and `publish.json`, and whose approval it was, so any later edit to either fails the checks.
 2. `python3 $T publish check <task dir>`. If fixing a failure changes the text, approve again the way you first did: show me the new text, or in full send, have Sol review the change.
 3. Post now, or schedule it (below). Now: run `python3 $T publish post <task dir>` once, with a 10-minute timeout. It reruns the checks, opens the PRs, waits for the `ai-generated` label and makes the relabel edit once if needed, records the ledger row, and prints the Discord lines.
 4. After `RESULT posted` or `RESULT PARTIAL`, call `link_pull_request` for each URL on an `OPENED` line, as your next call.
 5. Report the `FAIL`, `WARN` and `LABEL` lines, then end with the lines after `DISCORD`, exactly as printed.
 
-`RESULT checks failed` means nothing was posted: quote the `FAIL` lines and stop. Don't rebase, edit the approved text, retry the post or post another way. `RESULT PARTIAL` (exit 3) means some PRs exist and their ledger row is written. Say which, and don't run it again, since the checks refuse a PR that exists. When a body still says "(linked in a moment)", the line gives the `gh pr edit` command and the saved body with the links filled. Show me that command and run it only after I say so. When a create failed partway, a posted body that names the missing PR keeps "(linked in a moment)" with no command: fix its link once that PR exists. A gh error saying `can't assign requested address` means the Mac ran out of local ports. Wait a minute and run the same command once more, since everything before the post is read-only.
+`RESULT checks failed` means nothing was posted: quote the `FAIL` lines and stop. Don't rebase, edit the approved text, retry the post or post another way. `RESULT PARTIAL` (exit 3) means some PRs exist and their ledger row is written. Say which, and don't run it again, since the checks refuse a PR that exists. When a body still says "(linked in a moment)", the line gives the `gh pr edit` command and the saved body with the links filled. Show me that command and run it only after I say so. When a create failed partway, a posted body that names the missing PR keeps "(linked in a moment)" with no command: fix its link once that PR exists.
 
 ## Scheduling
 
@@ -59,4 +59,4 @@ Ask me whether the Mac will be awake at that time. Then create a `fixed_time` ta
 Read <absolute path to this SKILL.md> and follow it to post <task dir>, using --on <YYYY-MM-DD> with check and post. This is scheduled task <id>. Last step, even after a failure: pause this task with schedule_task, scheduledTaskId <id>, enabled false. If that call errors, retry it once and report the result.
 ```
 
-`--on` fails the checks on any other date. T3 has no run-once schedule: `fixed_time` repeats weekly, and a run missed by more than 10 minutes moves to the next week.
+`--on` fails the checks on any other date.
