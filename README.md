@@ -74,7 +74,7 @@ python3 scripts/install_claude.py             # write them, with a .bak copy
 ```
 
 - Deny rules block `git stash` and reading `.env` files and `~/.ssh`.
-- [`claude/hooks/guard.py`](claude/hooks/guard.py) runs before every Bash and PowerShell call. It blocks `git stash`, git that changes a swarms main clone, merging or `gh ... create` on the swarms repos outside `swarms.py`, and python, py, pytest, uv or uvx in a swarms tree unless python runs `swarms.py`, whose `run` keeps telemetry off and model keys blank. A `git push` of `HEAD` from a swarms worktree first runs `swarms.py test-budget` and `style` and is blocked when either fails. A full stop run can end the push command with `# budget-override: <reason>` to skip them.
+- [`claude/hooks/guard.py`](claude/hooks/guard.py) runs before every Bash and PowerShell call. It blocks `git stash`, git that changes a swarms main clone, merging or `gh ... create` on the swarms repos outside `swarms.py`, and python, python3, py, pytest, uv or uvx in a swarms tree, except a python, python3 or py command that runs `swarms.py`, whose `run` keeps telemetry off and model keys blank. A `git push` of `HEAD` from a swarms worktree first runs `swarms.py test-budget` and `style` and is blocked when either fails. A full stop run can end the push command with `# budget-override: <reason>` to skip them.
 - `autoMode` tells the auto-mode classifier which repos, folders and hosts are trusted, and what to never do. It applies only in auto mode, not in full access.
 
 The hook reads the command text, so it catches mistakes, not a script that runs git on its own. Codex runs none of this, so AGENTS.md still states each rule.
