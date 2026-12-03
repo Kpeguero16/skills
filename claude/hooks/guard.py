@@ -32,13 +32,20 @@ DOCS = "the-swarm-corporation/swarms-framework-docs"
 READ_ONLY = {"fetch", "worktree", "status", "log", "show", "diff", "rev-parse", "rev-list", "ls-files",
              "ls-remote", "grep", "blame", "cat-file", "merge-base", "describe", "for-each-ref", "show-ref",
              "shortlog", "check-ignore", "version", "help", ""}
+# Subcommands that only read when every argument is one of these flags (branch, remote) or when the
+# first one is (config, whose later arguments are the key to read).
 READ_ONLY_ARGS = {"branch": {"--list", "-l", "-a", "-r", "-v", "-vv", "--show-current", "--all", "--remotes"},
-                  "remote": {"-v", "--verbose", "get-url", "show"},
+                  "remote": {"-v", "--verbose"},
                   "config": {"--get", "--get-all", "--list", "-l", "--get-regexp"}}
+# gh flags that take no value, so the word after them can be a positional target.
+GH_BOOL_FLAGS = {"--fill", "--draft", "-d", "--web", "-w", "--squash", "-s", "--merge", "-m", "--rebase", "-r",
+                 "--auto", "--delete-branch", "--admin"}
 PYTHONS = {"python", "python3", "py", "pytest", "uv", "uvx"}
 PUNCT = "();&|\n"  # command separators
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?=\n|$)", re.S)
+# A heredoc's body goes; the rest of its opening line stays, since it can hold more commands.
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.S)
 OVERRIDE = re.compile(r"(?m)\bgit\s+push\b[^\n#]*\s#\s*budget-override:\s*[^\s\"']+[^\"'\n]*$")
+PS_ENV = re.compile(r"\$env:(\w+)\s*=\s*['\"]?([^'\";\s]+)", re.I)
 HERESTRING = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.S)
 
 
@@ -46,7 +53,8 @@ def segments(command: str) -> list[list[str]]:
     """Each simple command's words. Quoted text and heredoc bodies stay inside their word, so a commit
     message that mentions `git stash` isn't a command. Backslashes become slashes first, which keeps
     Windows paths whole."""
-    command = HERESTRING.sub("''", HEREDOC.sub("''", command)).replace("\\", "/")
+    command = HEREDOC.sub(lambda m: "'' " + m.group(3), command)
+    command = HERESTRING.sub("''", command).replace("\\", "/")
     lex = shlex.shlex(command, posix=True, punctuation_chars=PUNCT)
     lex.whitespace = " \t\r"
     lex.wordchars += "~-./:$={}[]@%+,*?!^"
@@ -130,20 +138,23 @@ def swarms_tree(cwd: Path) -> bool:
 def read_only(sub: str, rest: list[str]) -> bool:
     if sub in READ_ONLY:
         return True
+    if sub == "config":
+        return not rest or rest[0] in READ_ONLY_ARGS[sub]
     if sub in READ_ONLY_ARGS:
-        return not rest or rest[0] in READ_ONLY_ARGS[sub] or (sub == "branch" and rest[0] == "--contains")
+        return all(a in READ_ONLY_ARGS[sub] for a in rest)
     return False
 
 
 def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
-    """gh's target: --repo, GH_REPO, a PR or issue URL, else the repo in cwd."""
+    """gh's target: --repo, GH_REPO, a PR or issue URL given as the target, else the repo in cwd."""
     explicit = [env.get("GH_REPO", "")]
     for i, w in enumerate(words):
+        prev = words[i - 1]
         if w in ("-R", "--repo") and i + 1 < len(words):
             explicit.append(words[i + 1])
         elif w.startswith("--repo="):
             explicit.append(w.split("=", 1)[1])
-        elif "github.com/" in w:
+        elif i >= 3 and "github.com/" in w and (not prev.startswith("-") or prev in GH_BOOL_FLAGS):
             explicit.append(w.split("github.com/", 1)[1])
     explicit = [e for e in explicit if e]
     if explicit:
@@ -152,10 +163,12 @@ def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
     return names(r, SWARMS) or names(r, DOCS)
 
 
-def push_sources(rest: list[str]) -> list[str]:
-    """The source side of each refspec in `git push <args>`, '' for a delete."""
-    args = [a for a in rest if not a.startswith("-")]
-    return [spec.lstrip("+").split(":", 1)[0] for spec in args[1:]]
+def pushes_only_head(rest: list[str]) -> bool:
+    """Whether `git push <rest>` names its refspecs, and each sends HEAD."""
+    if any(a in ("--all", "--mirror", "--tags", "--follow-tags", "--branches") for a in rest):
+        return False
+    specs = [a for a in rest if not a.startswith("-")][1:]
+    return bool(specs) and all(s.lstrip("+").split(":", 1)[0] == "HEAD" for s in specs)
 
 
 def push_gate(cwd: Path) -> str:
@@ -182,8 +195,11 @@ def python_script(words: list[str]) -> str:
 
 def check(command: str, cwd: Path) -> str:
     """The reason to block this command, or '' to allow it."""
+    ps_env = {k.upper(): v for k, v in PS_ENV.findall(command)}  # $env:GH_REPO = '...' in PowerShell
+    override = len(re.findall(r"\bgit\s+push\b", command)) == 1 and OVERRIDE.search(command)
     for words in segments(command):
         env, words = strip_env(words)
+        env = {**ps_env, **env}
         if not words:
             continue
         exe = Path(words[0]).name.lower().removesuffix(".exe")
@@ -198,10 +214,10 @@ def check(command: str, cwd: Path) -> str:
                 return (f"git {sub} in the swarms main clone {where}. Other sessions and scheduled jobs share it; "
                         "run only fetch and worktree there, and work in a worktree (AGENTS.md).")
             if sub == "push" and names(remotes(where), SWARMS) and SWARMS_TOOLS.exists():
-                if any(src not in ("", "HEAD") for src in push_sources(rest)):
+                if not pushes_only_head(rest):
                     return ("Push `HEAD` from the worktree (`git push origin HEAD:refs/heads/<branch>`), so the "
                             "test-budget and style checks see the commits that go out.")
-                if not OVERRIDE.search(command):
+                if not override:
                     failures = push_gate(where)
                     if failures:
                         return ("The commits fail the swarms checks, so this push is blocked. Fix the lines named "
@@ -210,7 +226,7 @@ def check(command: str, cwd: Path) -> str:
                                 "`# budget-override: <reason>`.\n\n" + failures)
         elif exe in PYTHONS and swarms_tree(cwd):
             script = python_script(words) if exe in ("python", "python3", "py") else ""
-            if not (script.endswith("swarms.py") or script in ("$T", "${T}")):
+            if not (Path(script).name == "swarms.py" or script in ("$T", "${T}")):
                 return ("Run swarms code through `swarms.py run --tree <tree> -- <command>` (verify-swarms). It "
                         "turns telemetry off, blanks the API keys and checks swarms imports from the tree under test.")
         elif exe == "gh" and len(words) >= 3:

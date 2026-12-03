@@ -41,12 +41,14 @@ class Guard(unittest.TestCase):
         self.assertIn("stash", guard.check("cd x && git -C . stash", self.other))
         self.assertEqual(guard.check('git commit -m "Mention work; git stash is shared"', self.other), "")
         self.assertEqual(guard.check("cat <<'EOF'\ngit stash list\nEOF\necho hi", self.other), "")
+        self.assertIn("stash", guard.check("cat <<EOF; git stash\nbody\nEOF", self.other))
 
     def test_main_clone_allows_only_fetch_and_worktree(self):
         self.assertIn("main clone", guard.check("git checkout master", self.main))
         self.assertIn("main clone", guard.check(f'cd "{self.main}"; git reset --hard', self.other))
         self.assertIn("main clone", guard.check("git add -A", self.main))
         self.assertIn("main clone", guard.check("git branch -D fix", self.main))
+        self.assertIn("main clone", guard.check("git branch -r -D origin/fix", self.main))
         self.assertEqual(guard.check("git fetch upstream master", self.main), "")
         self.assertEqual(guard.check("git branch --show-current", self.main), "")
         self.assertEqual(guard.check("git checkout -b fix", self.wt), "")
@@ -58,13 +60,17 @@ class Guard(unittest.TestCase):
         self.assertIn("open-issue", guard.check("gh issue create -R kyegomez/swarms -t x", self.other))
         self.assertIn("Kye", guard.check("gh pr merge https://github.com/kyegomez/swarms/pull/1", self.other))
         self.assertIn("open-issue", guard.check("GH_REPO=kyegomez/swarms gh issue create -t x", self.other))
+        self.assertIn("open-issue", guard.check("$env:GH_REPO = 'kyegomez/swarms'; gh issue create -t x", self.other))
         self.assertEqual(guard.check("gh pr merge 34 --repo Kpeguero16/skills", self.other), "")
+        self.assertEqual(guard.check(
+            "gh issue create -R Kpeguero16/skills -b https://github.com/kyegomez/swarms/pull/1", self.other), "")
 
     def test_python_in_a_swarms_tree_goes_through_run(self):
         self.assertIn("swarms.py run", guard.check("python -m pytest tests -q", self.wt))
         self.assertIn("swarms.py run", guard.check('.venv/Scripts/python.exe -c "import swarms"', self.wt))
         self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {self.wt} -- pytest -q", self.wt), "")
         self.assertIn("swarms.py run", guard.check('python -c "print(1)" swarms.py', self.wt))
+        self.assertIn("swarms.py run", guard.check("python utils/not_swarms.py", self.wt))
         self.assertEqual(guard.check('py -3 "$T" test-budget --tree .', self.wt), "")
         self.assertEqual(guard.check("python -m pytest", self.other), "")
 
@@ -94,6 +100,10 @@ class Guard(unittest.TestCase):
         self.assertEqual(guard.check("git push origin HEAD:refs/heads/fix  # budget-override: why", self.wt), "")
         self.assertIn("test-budget", guard.check('git push origin HEAD:x "# budget-override: demo"', self.wt))
         self.assertIn("Push `HEAD`", guard.check("git push origin other:refs/heads/fix", self.wt))
+        self.assertIn("Push `HEAD`", guard.check("git push --all origin", self.wt))
+        self.assertIn("Push `HEAD`", guard.check("git push origin", self.wt))
+        two = "git push origin HEAD:a  # budget-override: why\ngit push origin HEAD:b"
+        self.assertIn("test-budget", guard.check(two, self.wt))
         self.assertEqual(guard.check("git push origin main", self.other), "")
 
 
