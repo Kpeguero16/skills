@@ -532,17 +532,18 @@ class FakeGh:
         raise AssertionError(f"unexpected gh call {args}")
 
 
-class Category(unittest.TestCase):
-    def test_the_body_starts_with_the_category_of_the_title_type(self):
+class Labels(unittest.TestCase):
+    def test_the_body_starts_with_every_label(self):
+        paths = ["swarms/structs/a.py", "swarms/prompts/b.py", "swarms/structs/c.py", "swarms/cli.py", "tests/t.py"]
         cases = [
-            ("[FIX][a][b]", "Category: bug\n\nCloses #1.", ""),
-            ("[REFACTOR][a][b]", "\ufeffCategory: tech-debt\r\nCloses #1.", ""),
-            ("[PERF][a][b]", "Category: bug\n\nCloses #1.", "must start with 'Category: performance'"),
-            ("[FEAT][a][b]", "Closes #1.\n\nCategory: enhancement", "must start with 'Category: enhancement'"),
-            ("Fix a", "Category: bug", "has no category"),
+            ("[FIX][a][b]", "Labels: bug, prompts, structs, ai-generated\n\nCloses #1.", ""),
+            ("[REFACTOR][a][b]", "\ufeffLabels: tech-debt, prompts, structs, ai-generated\r\nCloses #1.", ""),
+            ("[PERF][a][b]", "Labels: bug, prompts, structs, ai-generated", "must start with 'Labels: performance, prompts"),
+            ("[FEAT][a][b]", "Category: enhancement\n\nCloses #1.", "must start with 'Labels: enhancement, prompts"),
+            ("Fix a", "Labels: bug", "has no category"),
         ]
         for title, body, want in cases:
-            got = swarms.category_problem(title, body)
+            got = swarms.labels_problem(title, body, paths)
             if want:
                 self.assertIn(want, got, title)
             else:
@@ -556,8 +557,8 @@ class PublishFlow(unittest.TestCase):
         self.task.mkdir()
         files = {
             "pr_title.txt": "[FEAT][X.arun][Add an awaitable entry point]\n",
-            "pr_body.md": "Category: enhancement\n\nCloses #1.\n\nDocs: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
-            "pr_body_relabel.md": "Category: enhancement\n\nCloses #1.\n\nDocs PR: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
+            "pr_body.md": "Labels: enhancement, ai-generated\n\nCloses #1.\n\nDocs: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
+            "pr_body_relabel.md": "Labels: enhancement, ai-generated\n\nCloses #1.\n\nDocs PR: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
             "docs_title.txt": "[DOCS][X.arun][Document it (tracks swarms #{{framework.number}})]\n",
             "docs_body.md": "Tracks {{framework.url}} for kyegomez/swarms#1.\n\n🤖 Generated with Claude Code\n",
         }
@@ -685,6 +686,8 @@ class PublishFlow(unittest.TestCase):
         swarms.main(["publish", "approve", str(self.task)])
         lines = self.checks()
         self.assertFalse([line for line in lines if line.startswith("FAIL")], lines)
+        fails = [line for line in self.checks(files=[{"filename": "swarms/tools/x.py"}]) if line.startswith("FAIL")]
+        self.assertTrue(any("must start with 'Labels: enhancement, tools, ai-generated'" in f for f in fails), fails)
 
     def test_checks_catch_edits_placeholders_missing_disclosure_and_wrong_day(self):
         swarms.main(["publish", "approve", str(self.task)])
