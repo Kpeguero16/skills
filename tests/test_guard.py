@@ -38,6 +38,7 @@ class Guard(unittest.TestCase):
 
     def test_stash_is_blocked_everywhere(self):
         self.assertIn("stash", guard.check("git stash push -m wip", self.other))
+        self.assertEqual(guard.check("git stash list >/dev/null", self.other), "")
         self.assertIn("stash", guard.check("cd x && git -C . stash", self.other))
         self.assertEqual(guard.check('git commit -m "Mention work; git stash is shared"', self.other), "")
         self.assertEqual(guard.check("cat <<'EOF'\ngit stash list\nEOF\necho hi", self.other), "")
@@ -76,7 +77,19 @@ class Guard(unittest.TestCase):
         self.assertIn("swarms.py run", guard.check("python -m pytest tests -q", self.wt))
         self.assertIn("swarms.py run", guard.check('.venv/Scripts/python.exe -c "import swarms"', self.wt))
         self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {self.wt} -- pytest -q", self.wt), "")
-        self.assertIn("swarms.py run", guard.check('python -c "print(1)" swarms.py', self.wt))
+        self.assertIn("swarms.py run", guard.check('python -c "import swarms" swarms.py', self.wt))
+        self.assertIn("swarms.py run", guard.check("python3 - <<'EOF'\nfrom swarms import Agent\nEOF", self.wt))
+        self.assertIn("swarms.py run", guard.check('python3 "$S" transcripts', self.wt))
+        # Python that doesn't import swarms is fine: edits, reads and one-liners.
+        self.assertEqual(guard.check("python3 - <<'EOF'\ns = open('pr_body.md').read()\nEOF", self.wt), "")
+        self.assertEqual(guard.check('python3 -c "import tempfile; print(tempfile.mkdtemp())"', self.wt), "")
+        self.assertEqual(guard.check("python -m json.tool out.json", self.wt), "")
+        self.assertEqual(guard.check('S=/x/swarms.py; python3 "$S" transcripts --days 7', self.wt), "")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "edit.py").write_text("print(open('x').read())\n", encoding="utf-8")
+            Path(tmp, "repro.py").write_text("from swarms import Agent\n", encoding="utf-8")
+            self.assertEqual(guard.check(f"S={tmp}; python3 $S/edit.py", self.wt), "")
+            self.assertIn("swarms.py run", guard.check(f"python3 {tmp}/repro.py", self.wt))
         self.assertIn("swarms.py run", guard.check("python utils/not_swarms.py", self.wt))
         self.assertEqual(guard.check('py -3 "$T" test-budget --tree .', self.wt), "")
         self.assertEqual(guard.check("python -m pytest", self.other), "")
@@ -104,6 +117,8 @@ class Guard(unittest.TestCase):
         self.assertEqual(guard.check("git push origin HEAD:refs/heads/fix  # budget-override: why", self.wt), "")
         self.assertIn("test-budget", guard.check('git push origin HEAD:x "# budget-override: demo"', self.wt))
         self.assertIn("Push `HEAD`", guard.check("git push origin other:refs/heads/fix", self.wt))
+        for redirected in ("git push -q origin HEAD:refs/heads/x 2>&1 | tail -2", "git push origin HEAD:x 2>/dev/null"):
+            self.assertIn("test-budget", guard.check(redirected, self.wt))  # the gate runs, not the HEAD refusal
         self.assertIn("Push `HEAD`", guard.check("git push --all origin", self.wt))
         self.assertIn("Push `HEAD`", guard.check("git push origin", self.wt))
         two = "git push origin HEAD:a  # budget-override: why\ngit push origin HEAD:b"
