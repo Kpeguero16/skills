@@ -11,9 +11,10 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
 
 ## Steps
 
-1. `python3 $T status`. It writes `tasks/pr-status/<date>.json` and prints a line per PR with a hint and the signals behind it. An `ERROR` line means part of the data is missing. Say so in the report, and never report "no open PRs" from a failed query.
-2. `python3 $T ledger sync` records merges, closes and Kye's reasons in the outcomes ledger.
-3. Decide each swarms and docs PR's verdict. Start from the hint and read what it rests on in the JSON:
+1. **Skipped scheduled runs.** T3 moves a run missed by more than 10 minutes to the next occurrence without a word. In the week to 2026-12-06 it skipped 8 of the 20 issue watch runs and the whole of 12-02 while the PC was on, and nobody saw it for five days. Load `list_scheduled_tasks` and `t3_thread_read` with ToolSearch. For each enabled task in the swarms project, list the runs its schedule had due in the last 25 hours. Read its bound thread with `runLimit: 20` and match each due run to a run in `recentRuns` requested within 10 minutes of that time. List each due run with no match under Needs you, as `Skipped: <task name> at <time>`. When the tools can't be loaded, say that in one line under Needs you.
+2. `python3 $T status`. It writes `tasks/pr-status/<date>.json` and prints a line per PR with a hint and the signals behind it. An `ERROR` line means part of the data is missing. Say so in the report, and never report "no open PRs" from a failed query.
+3. `python3 $T ledger sync` records merges, closes and Kye's reasons in the outcomes ledger.
+4. Decide each swarms and docs PR's verdict. Start from the hint and read what it rests on in the JSON:
    - **close**: master no longer has the lines it removes, or another merged PR did the same thing. Find that PR and name it. I close PRs, not you.
    - **rework**: changes requested, an unanswered comment, or CI failing here but not on master. Read the comment or the failing log and say in one line what to change or answer.
    - **rebase**: it conflicts with master. Say whether `modernize` can rebase it as is, or whether master changed the idea underneath it.
@@ -21,7 +22,7 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
    - **wait**: nothing for me to do, or it waits on another PR.
 
    When the evidence disagrees with the hint, change it and say why. PRs in other repos get the same status line without a verdict.
-4. Write `tasks/pr-status/<date>.md`, and give the same content as your final message, with nothing after it.
+5. Write `tasks/pr-status/<date>.md`, and give the same content as your final message, with nothing after it.
 
 ## Report
 
@@ -31,6 +32,7 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
 
 ## Needs you
 - [swarms #3037](<url>) rework: Kye's Oct 31 comment asks <what>. Reply, or push <the change>.
+- Skipped: Issue watch 16:30 at 2026-12-01 16:30.
 
 ## kyegomez/swarms
 build (3.10), build (3.11), build (3.12), test and test-main-features fail on master too, on every PR.
@@ -44,7 +46,7 @@ build (3.10), build (3.11), build (3.12), test and test-main-features fail on ma
 ...
 ```
 
-- **Needs you** lists PRs where I have something to do today: rework, rebase, close, and others' PRs waiting on me. Write "Nothing" when it's empty.
+- **Needs you** lists PRs where I have something to do today: rework, rebase, close, and others' PRs waiting on me. It also lists skipped scheduled runs. Write "Nothing" when it's empty.
 - One line per PR: the number linked, the title without its `[TYPE][Symbol]` prefix, the verdict, and the reason in plain words. PRs with activity in the last 24 hours go first.
 - A check that fails on every PR and on master gets one line under its repo, not one per PR.
 - State only what the data shows. Don't guess why a reviewer hasn't answered.
