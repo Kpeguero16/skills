@@ -61,7 +61,7 @@ In both clones, `upstream` is the main repo and `origin` is my fork. On another 
 
 ### Running swarms code
 
-Follow the `verify-swarms` skill. Never import swarms without `SWARMS_TELEMETRY_ON=false`, because telemetry is on when it's unset. Never call a real model.
+Follow the `verify-swarms` skill. Never import swarms without `SWARMS_TELEMETRY_ON=false`. Master has had telemetry off by default since #3915 (2026-11-30), but an older base or PR head still sends it when the variable is unset. Never call a real model.
 
 ### T3 scheduled tasks
 
