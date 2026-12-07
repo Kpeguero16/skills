@@ -3386,7 +3386,7 @@ def docs_impact(body: str) -> str:
     Only a section's first sentence can say so, and only when the rest names no page:
     "Update pricing.mdx. No other page changes needed." asks, and so does "No pricing change. Update errors.mdx"."""
     def asks(text: str) -> bool:
-        first, rest = (re.split(r"(?<=[.!?])\s", text, maxsplit=1) + [""])[:2]
+        first, rest = (re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1) + [""])[:2]
         return not NO_DOCS_UPDATE.search(first) or bool(DOCS_PAGE.search(rest))
     return "\n".join(text for text in docs_sections(body) if asks(text))
 
@@ -3484,17 +3484,22 @@ def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question:
     if problems:
         raise SystemExit("\n".join(problems))
     shown, answer = khalils_answer(question, {str(d): d.read_text(encoding="utf-8") for d in drafts.values()}, answer)
-    if not re.search(r"\bapprove", answer, re.I) or not (re.search(r"\ball\b", answer, re.I) or
-                                                          all(re.search(rf"\b{re.escape(i)}\b", answer) for i in ids)):
+    named = re.fullmatch(r"\s*approve\s+(.+?)[\s.!]*", answer, re.I)
+    named = [w for w in re.findall(r"[\w-]+", named.group(1)) if w.lower() != "and"] if named else []
+    if not ([w.lower() for w in named] == ["all"] or set(named) >= set(ids) and all(w in drafts for w in named)):
         raise SystemExit(f"FAIL Khalil's answer {answer!r} doesn't approve {' '.join(ids)}: "
-                         "it must say approve, and all or each draft's id")
-    out = []
-    for ident in ids:
+                         "it must be 'Approve all' or 'Approve <ids>'")
+    states = []
+    for ident in ids:  # each draft's line in the question, "<id> -> <issue URL or new issue>", shows where it goes
         f, st, draft = load_docs_issue(root, ident)
         if reuse is not None:  # Khalil picked an issue to reuse, or "" for a new one
             st["reuse"] = reuse or None
-        if st["reuse"] and st["reuse"] not in shown:
-            raise SystemExit(f"FAIL the --question file doesn't show that {ident} comments on {st['reuse']}")
+        if re.findall(rf"^\W*{re.escape(ident)} -> (.+?)\s*$", shown, re.M) != [st["reuse"] or "new issue"]:
+            raise SystemExit(f"FAIL the --question file must show one line '{ident} -> {st['reuse'] or 'new issue'}'")
+        states.append((f, st, draft))
+    out = []
+    for f, st, draft in states:
+        ident = f.stem
         f.with_suffix(".question.md").write_text(shown, encoding="utf-8")
         st["approved"] = sha256(draft)
         st["approval"] = {"question": f.with_suffix(".question.md").name, "answer": answer, "reuse": st["reuse"]}
@@ -3531,7 +3536,7 @@ def open_docs_issue(root: Path, ident: str) -> list[str]:
                                             "ask Kye to add it"))
     f.write_text(json.dumps(st, indent=1), encoding="utf-8")
     body = gh("pr", "view", str(st["number"]), "--repo", SWARMS, "--json", "body")["body"]
-    if st["issue"] not in body:
+    if not re.search(rf"^Docs issue: {re.escape(st['issue'])}\s*$", body, re.M):
         lines = body.rstrip().splitlines()
         at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(ROBOT_LINE)), len(lines))
         lines[at:at] = [f"Docs issue: {st['issue']}", ""]

@@ -102,6 +102,7 @@ class DocsFollowup(unittest.TestCase):
             ("Docs impact: N/A\n", ""),
             ("Docs: `docs/a.mdx:1` says x.\n", "`docs/a.mdx:1` says x."),
             ("Docs: No pricing change needed. Update errors.mdx.\n", "No pricing change needed. Update errors.mdx."),
+            ("## Docs\nNone\n- Update errors.mdx.\n", "None\n- Update errors.mdx."),
         ]:
             self.assertEqual(swarms.docs_impact(body), pages, body)
 
@@ -111,12 +112,12 @@ class DocsFollowup(unittest.TestCase):
         draft.write_text(text.replace("<what a reader of these pages sees now, from the PR body>", "A 402 has a body."),
                          encoding="utf-8")
 
-    def approve(self, fake, *ids, answer="Approve all"):
+    def approve(self, fake, *ids, answer="Approve all", flags=()):
         question = self.tasks / "question.md"
         reuse = lambda i: json.loads((self.tasks / f"docs-issues/{i}.json").read_text(encoding="utf-8"))["reuse"]
         question.write_text("Open these?\n\n" + "\n\n".join(f"{i} -> {reuse(i) or 'new issue'}\n" +
             (self.tasks / f"docs-issues/{i}.md").read_text(encoding="utf-8") for i in ids), encoding="utf-8")
-        return self.run_cli(fake, "approve", *ids, "--question", str(question), "--answer", answer)
+        return self.run_cli(fake, "approve", *ids, *flags, "--question", str(question), "--answer", answer)
 
     def posts(self, fake):
         return [c for c in fake.calls if c[:2] in (("issue", "create"), ("issue", "comment")) or "-X" in c]
@@ -134,7 +135,7 @@ class DocsFollowup(unittest.TestCase):
         (self.tasks / "question.md").write_text("Open api-5?", encoding="utf-8")
         with self.assertRaises(SystemExit):  # the question didn't show the draft
             self.run_cli(fake, "approve", "api-5", "--question", str(self.tasks / "question.md"), "--answer", "yes")
-        for answer in ("Decide tomorrow", "Approve api-6 only"):  # not a yes to api-5
+        for answer in ("Decide tomorrow", "Approve api-6 only", "Do not approve all"):  # not a yes to api-5
             with self.assertRaises(SystemExit):
                 self.approve(fake, "api-5", answer=answer)
         self.assertEqual(self.approve(fake, "api-5")[0], 0)
@@ -193,6 +194,11 @@ class DocsFollowup(unittest.TestCase):
         state = self.tasks / "docs-issues/api-5.json"
         state.write_text(json.dumps({**json.loads(state.read_text(encoding="utf-8")), "reuse": other}), encoding="utf-8")
         self.assertEqual((self.run_cli(fake, "open", "api-5")[0], self.posts(fake)), (1, []))
+        with self.assertRaises(SystemExit):  # the question shows a comment on #77, not a new issue
+            self.approve(fake, "api-5", flags=("--new",))
+        self.assertEqual(self.approve(fake, "api-5", answer="Approve api-5")[0], 0)
+        code, out = self.run_cli(fake, "open", "api-5")  # the cited URL in the body isn't the backlink
+        self.assertEqual((code, [c[:2] for c in self.posts(fake)]), (0, [("issue", "comment"), ("api", "-X")]), out)
 
 if __name__ == "__main__":
     unittest.main()
