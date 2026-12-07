@@ -633,10 +633,10 @@ class PublishFlow(unittest.TestCase):
         self.task.mkdir()
         files = {
             "pr_title.txt": "[FEAT][X.arun][Add an awaitable entry point]\n",
-            "pr_body.md": "Labels: enhancement, ai-generated\n\nCloses #1.\n\nDocs: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
-            "pr_body_relabel.md": "Labels: enhancement, ai-generated\n\nCloses #1.\n\nDocs PR: {{docs.url}}\n\n🤖 Generated with Claude Code\n",
+            "pr_body.md": "Labels: enhancement, ai-generated\n\nCloses #1.\n\nDocs: {{docs.url}}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n",
+            "pr_body_relabel.md": "Labels: enhancement, ai-generated\n\nCloses #1.\n\nDocs PR: {{docs.url}}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n",
             "docs_title.txt": "[DOCS][X.arun][Document it (tracks swarms #{{framework.number}})]\n",
-            "docs_body.md": "Tracks {{framework.url}} for kyegomez/swarms#1.\n\n🤖 Generated with Claude Code\n",
+            "docs_body.md": "Tracks {{framework.url}} for kyegomez/swarms#1.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n",
         }
         for name, text in files.items():
             (self.task / name).write_text(text, encoding="utf-8")
@@ -699,7 +699,7 @@ class PublishFlow(unittest.TestCase):
 
     def test_relabel_edit_runs_once_when_the_label_is_missing(self):
         self.manifest["prs"] = self.manifest["prs"][:1]
-        (self.task / "pr_body.md").write_text("Closes #1.\n\n🤖 Generated with Claude Code\n", encoding="utf-8")
+        (self.task / "pr_body.md").write_text("Closes #1.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
         fake = FakeGh()
         code, out = self.post(fake)
@@ -709,7 +709,7 @@ class PublishFlow(unittest.TestCase):
 
     def test_label_still_missing_is_reported(self):
         self.manifest["prs"] = self.manifest["prs"][:1]
-        (self.task / "pr_body.md").write_text("Closes #1.\n\n🤖 Generated with Claude Code\n", encoding="utf-8")
+        (self.task / "pr_body.md").write_text("Closes #1.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
         code, out = self.post(FakeGh(labeled_after_edit=False))
         self.assertEqual(code, 0, out)
@@ -854,7 +854,7 @@ class PublishFlow(unittest.TestCase):
         draft.write_text("# [BUG][X.run][Drops img]\n\nIt needs a 🤖 Generated with line.\n", encoding="utf-8")
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 1)
         self.assertEqual(calls, [])
-        draft.write_text("# [BUG][X.run][Drops img]\n\nIt drops img.\n\n🤖 Generated with Claude Code\n", encoding="utf-8")
+        draft.write_text("# [BUG][X.run][Drops img]\n\nIt drops img.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 0)
         self.assertEqual(calls[-1][:6], ("issue", "create", "--repo", swarms.SWARMS, "--title", "[BUG][X.run][Drops img]"))
         mine.append({"title": "[BUG][X.run][Drops img]", "url": "u"})

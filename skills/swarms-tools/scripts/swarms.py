@@ -1362,8 +1362,13 @@ def target_of(row: dict) -> str:
 
 def ledger_union(tables: list[list[dict]]) -> list[dict]:
     """Every machine's ledger file as one ledger. Each row is its newest copy (by `updated`), with gaps filled
-    from older copies in other files. Rows of one file are never merged with each other."""
-    copies = sorted(((r.get("updated") or "", i, r) for i, rows in enumerate(tables) for r in rows),
+    from older copies in other files. Between copies with the same or no stamp, a later state wins: merged or
+    closed over open, then the newer close. Rows of one file are never merged with each other."""
+    def newest(r: dict) -> tuple:
+        state = r.get("state") or ""
+        return (r.get("updated") or "", 0 if not state else 1 if state == "open" else 2,
+                max(r.get("closed") or "", r.get("merged") or ""))
+    copies = sorted(((newest(r), i, r) for i, rows in enumerate(tables) for r in rows),
                     key=lambda c: c[0], reverse=True)
     out, files = [], {}  # files[id(row)]: the files that row has a copy from
     for _, i, other in copies:
@@ -3361,7 +3366,11 @@ def cmd_doctor(a):
             repo, env = profile[side]["repo"], profile[side]["clone"]["env"]
             clone = _home_path(env, profile[side]["clone"]["default"])
             if not clone.exists():
-                say("FAIL", f"{repo}: no clone at {clone} (set {env})")
+                if side == "docs" and profile["docs_rule"] != "docs-pr":
+                    say("PASS", f"{repo}: no clone, and the {profile['name']} target needs none "
+                                "(its docs changes go through gh)")
+                else:
+                    say("FAIL", f"{repo}: no clone at {clone} (set {env})")
                 continue
             remotes = read_remotes(clone)
             # The org's repo under any remote name: the API docs clone has only origin, and no fork.
