@@ -64,7 +64,7 @@ class Upstream(unittest.TestCase):
         fine = ("Its first line is the `Labels:` line `publish check` names. A FIX for a bug runs `black --check <files>`.\n"
                 "A FIX bug report. The PERF performance check. TEST tests run. Never write `--line-length`.\n"
                 "The `🤖 Generated with` line, and the `Co-Authored-By` trailer Kye's `AGENTS.md` asks for.\n"
-                "Use the `Co-Authored-By:` trailer. It needs a Generated with line.")
+                "Use the `Co-Authored-By:` trailer. It needs a Generated with line. Files marked `TEST` are tests.")
         self.assertEqual(check_skills.upstream_errors("x.md", fine), [])
 
 
