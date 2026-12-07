@@ -30,7 +30,6 @@ What counts is merged PRs, and Kye is the only one who merges. I open 5 to 10 a 
 - A test budget. Kye flagged long tests on 2026-10-29 and 2026-11-09, since 50 test lines for a 5-line fix only adds code. A PR's non-blank test lines stay within the larger of 20 and its non-blank lines under `swarms/`, which `swarms.py test-budget` checks.
 - One helper, not copies. When several places need the same new logic, one PR adds a shared helper and calls it from each place. Kye merged none of the five PRs of 2026-11-22 that each added their own copy of a duplicate-name check. Sibling PRs are for fixes that delete or edit lines in place. `swarms.py copies` checks this, and so does `publish check`.
 - "No internal callers" isn't enough to delete public API. Kye kept `Agent.run_batched`, which had docs, a bug-fix history and tests. Lead with what's wrong with the code.
-- A framework docs PR goes out with its code PR, never alone.
 
 ## PRs
 
@@ -44,13 +43,12 @@ What counts is merged PRs, and Kye is the only one who merges. I open 5 to 10 a 
 ## Known noise
 
 - Some `kyegomez/swarms` CI jobs fail on master too. A failing job counts against a PR only when the same job passes on master.
-- The label workflows in `kyegomez/swarms` have failed at startup since 2026-12-03, so the labels line in the body is all Kye sees.
 - "Bounty guard" in the framework docs repo has failed on every PR since 2026-10-28 without running a step. It never blocks a PR.
 - A gh error saying `can't assign requested address` means the Mac ran out of local ports. Wait a minute and run the command once more.
 
 ## Running code
 
-- Framework: follow the `verify-swarms` skill. Never import swarms without `SWARMS_TELEMETRY_ON=false`. Master has had telemetry off by default since #3915 (2026-11-30), but an older base or PR head still sends it when the variable is unset. Never call a real model.
+- Framework: follow the `verify-swarms` skill. Never import swarms without `SWARMS_TELEMETRY_ON=false`, because an older base or PR head sends telemetry when it's unset. Never call a real model.
 - API: don't start the server or run anything that loads its `.env`, since its keys bill real credits. Ask me first.
 
 ## T3 scheduled tasks

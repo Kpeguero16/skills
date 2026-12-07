@@ -15,4 +15,4 @@ I'm Khalil (GitHub `Kpeguero16`). Agents write nearly all of my code, in T3 Code
 - Keep facts in files I can read and diff, such as this file, the skills and the tasks folder, not in Claude memory, which Codex can't read.
 - Apply the `unslop` skill to anything written for other people.
 
-In a clone or worktree of a Swarms repo (`kyegomez/swarms`, `swarms-framework-docs`, `Swarms-API` or `swarms-api-docs`), read `swarms/RULES.md` in my skills clone first, the folder that holds this file's `global/` folder (`~/skills` on the Mac). Skip it when the session already shows the house rules.
+In a clone or worktree of a Swarms repo (`kyegomez/swarms`, `swarms-framework-docs`, `Swarms-API` or `swarms-api-docs`), read `swarms/RULES.md` in my skills clone first: `~/skills` on the Mac, `%USERPROFILE%\skills` on Windows, or wherever `~/.agents/skills/swarms-tools` links. Skip it when the session already shows the house rules.
