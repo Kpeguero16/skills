@@ -101,6 +101,7 @@ class DocsFollowup(unittest.TestCase):
             ("**Docs**\n\nUpdate pricing.mdx for the 402.\n\n" + ROBOT, "Update pricing.mdx for the 402."),
             ("Docs impact: N/A\n", ""),
             ("Docs: `docs/a.mdx:1` says x.\n", "`docs/a.mdx:1` says x."),
+            ("Docs: No pricing change needed. Update errors.mdx.\n", "No pricing change needed. Update errors.mdx."),
         ]:
             self.assertEqual(swarms.docs_impact(body), pages, body)
 
@@ -112,7 +113,8 @@ class DocsFollowup(unittest.TestCase):
 
     def approve(self, fake, *ids, answer="Approve all"):
         question = self.tasks / "question.md"
-        question.write_text("Open these?\n\n" + "\n\n".join(
+        reuse = lambda i: json.loads((self.tasks / f"docs-issues/{i}.json").read_text(encoding="utf-8"))["reuse"]
+        question.write_text("Open these?\n\n" + "\n\n".join(f"{i} -> {reuse(i) or 'new issue'}\n" +
             (self.tasks / f"docs-issues/{i}.md").read_text(encoding="utf-8") for i in ids), encoding="utf-8")
         return self.run_cli(fake, "approve", *ids, "--question", str(question), "--answer", answer)
 
@@ -132,6 +134,9 @@ class DocsFollowup(unittest.TestCase):
         (self.tasks / "question.md").write_text("Open api-5?", encoding="utf-8")
         with self.assertRaises(SystemExit):  # the question didn't show the draft
             self.run_cli(fake, "approve", "api-5", "--question", str(self.tasks / "question.md"), "--answer", "yes")
+        for answer in ("Decide tomorrow", "Approve api-6 only"):  # not a yes to api-5
+            with self.assertRaises(SystemExit):
+                self.approve(fake, "api-5", answer=answer)
         self.assertEqual(self.approve(fake, "api-5")[0], 0)
         st = json.loads((self.tasks / "docs-issues/api-5.json").read_text(encoding="utf-8"))
         self.assertEqual(st["approval"]["answer"], "Approve all")
@@ -178,6 +183,16 @@ class DocsFollowup(unittest.TestCase):
         code, out = self.run_cli(fake, "open", "api-5")
         comment, _ = self.posts(fake)
         self.assertEqual((code, comment[:3]), (0, ("issue", "comment", named["url"])), out)
+
+    def test_a_changed_destination_needs_a_new_approval(self):
+        other = f"https://github.com/{API_DOCS}/issues/77"
+        fake = FakeGh([pr(5, docs=PAGES + f"\nSee {other} for context.\n")])  # a cited issue isn't a backlink
+        self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
+        self.fill("api-5")
+        self.approve(fake, "api-5")
+        state = self.tasks / "docs-issues/api-5.json"
+        state.write_text(json.dumps({**json.loads(state.read_text(encoding="utf-8")), "reuse": other}), encoding="utf-8")
+        self.assertEqual((self.run_cli(fake, "open", "api-5")[0], self.posts(fake)), (1, []))
 
 if __name__ == "__main__":
     unittest.main()
