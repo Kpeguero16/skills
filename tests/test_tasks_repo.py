@@ -94,6 +94,17 @@ class TasksRepo(unittest.TestCase):
         self.assertEqual(mine[0]["updated"], "2026-12-02T00:00Z")  # unchanged rows keep their stamp
         self.assertEqual(git(self.clone("check"), "log", "-1", "--format=%s").strip(), "test")
 
+    def test_a_tracked_file_that_grows_past_the_cap_keeps_its_committed_copy(self):
+        root = self.clone("mac")
+        (root / "run.log").write_text("small", encoding="utf-8")
+        swarms.commit_all(root, "log")
+        (root / "run.log").write_text("x" * 50, encoding="utf-8")
+        with mock.patch.object(swarms, "TASKS_MAX_BYTES", 10), mock.patch("sys.stderr"):
+            self.assertFalse(swarms.commit_all(root, "grew"))
+            self.assertFalse(swarms.commit_all(root, "again"))
+        self.assertEqual(git(root, "show", "HEAD:run.log"), "small")
+        self.assertEqual(git(root, "status", "--porcelain"), "")  # so a rebase isn't blocked
+
     def test_status_pushes_its_json_to_the_tasks_repo(self):
         self.clone("mac")
         data = {"generated": "now", "prs": [], "errors": [], "merged_24h": []}

@@ -1022,19 +1022,33 @@ def gitignore_escape(path: str) -> str:
 
 
 def commit_all(root: Path, message: str) -> bool:
-    """Commit every change under the root, leaving out files over TASKS_MAX_BYTES. Returns whether it committed."""
+    """Commit every change under the root, leaving out files over TASKS_MAX_BYTES. Returns whether it committed.
+
+    A new big file is ignored on this machine. A tracked file that grew past the limit keeps its last committed
+    copy in the repo, and git stops looking at this machine's bigger copy (skip-worktree), so it is never
+    committed as a deletion and doesn't block a rebase."""
     tasks_git(root, "add", "-A")
-    staged = tasks_git(root, "diff", "--cached", "--name-only", "-z", "--diff-filter=AM").stdout.split("\0")
-    big = [f for f in staged if f and (root / f).is_file() and (root / f).stat().st_size > TASKS_MAX_BYTES]
+    big = {}
+    for kind in "AM":
+        staged = tasks_git(root, "diff", "--cached", "--name-only", "-z", f"--diff-filter={kind}").stdout.split("\0")
+        big.update({f: kind for f in staged
+                    if f and (root / f).is_file() and (root / f).stat().st_size > TASKS_MAX_BYTES})
     if big:
-        for f in big:
-            tasks_git(root, "rm", "-q", "--cached", "--", f)
+        new = [f for f, kind in big.items() if kind == "A"]
+        for f, kind in big.items():
+            if kind == "A":
+                tasks_git(root, "rm", "-q", "--cached", "--", f)
+            else:
+                tasks_git(root, "restore", "-q", "--staged", "--", f)
+                tasks_git(root, "update-index", "--skip-worktree", "--", f)
         exclude = root / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
         with exclude.open("a", encoding="utf-8") as out:
-            out.write("".join(gitignore_escape(f) + "\n" for f in big))
-        print(f"WARN tasks: {len(big)} files over {TASKS_MAX_BYTES // 1_000_000} MB stay on {machine()} only: "
-              + ", ".join(big[:5]) + (" ..." if len(big) > 5 else ""), file=sys.stderr)
+            out.write("".join(gitignore_escape(f) + "\n" for f in new))
+        names = list(big)
+        print(f"WARN tasks: {len(names)} files over {TASKS_MAX_BYTES // 1_000_000} MB stay on {machine()} only; "
+              "the repo keeps the last committed copy of any that were already in it: "
+              + ", ".join(names[:5]) + (" ..." if len(names) > 5 else ""), file=sys.stderr)
     if tasks_git(root, "diff", "--cached", "--quiet").returncode == 0:
         return False
     done = tasks_git(root, "commit", "-q", "-m", message)
