@@ -2528,7 +2528,7 @@ def cmd_doctor(a):
     say("PASS" if ledger_path().exists() else "WARN", f"ledger {ledger_path()}")
     say("PASS" if shutil.which("npx") else "WARN", "npx for the docs checks (mint)")
     say("PASS" if (SKILLS_DIR / "unslop" / "SKILL.md").exists() else "WARN", "unslop installed next to swarms-tools")
-    clone = Path(__file__).resolve().parents[3]  # the installed skills are links into a clone of this repo
+    clone = SKILLS_DIR.parent  # the installed skills are links into a clone of this repo
     if not (clone / "scripts/install.py").exists():
         say("FAIL", f"{SKILLS_DIR} isn't linked to a skills clone. Run scripts/install.py from one.")
         return 1
