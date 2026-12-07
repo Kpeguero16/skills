@@ -84,3 +84,19 @@ Follow the `verify-swarms` skill. Never import swarms without `SWARMS_TELEMETRY_
 | "swarms retro" | `swarms-retro` | Up to three proposed changes, from the ledger and transcripts |
 
 They share the `swarms-tools` CLI. Install them together with `unslop` and the tstack skills.
+
+## Agent skills
+
+These apply only in this repo, `Kpeguero16/skills`. Elsewhere, ignore this section.
+
+### Issue tracker
+
+Issues live in GitHub Issues on `Kpeguero16/skills`, through `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
