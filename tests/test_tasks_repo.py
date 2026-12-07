@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_swarms_tools import ROOT, swarms
+from _load import ROOT, swarms
 
 SCRIPT = ROOT / "skills/swarms-tools/scripts/swarms.py"
 
@@ -77,6 +77,15 @@ class TasksRepo(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SWARMS_TASKS": str(self.clone("check"))}):
             self.assertEqual(sorted(r["item"] for r in swarms.ledger_rows()), ["mac row", "pc row"])
 
+    def test_a_row_without_a_pr_or_a_target_is_the_frameworks_and_a_new_pick_keeps_the_commands(self):
+        root = self.clone("mac")
+        swarms.write_ledger(root / "ledger/mac.tsv", [{"item": "old pick", "listed": "2026-11-01"}])
+        with mock.patch("sys.stdout"):
+            self.assertEqual(swarms.main(["ledger", "add", "--target", "api", "--item", "new pick"]), 0)
+        with mock.patch.dict(os.environ, {"SWARMS_TASKS": str(self.clone("check"))}):
+            self.assertEqual(sorted((r["item"], r["target"]) for r in swarms.ledger_rows()),
+                             [("new pick", "api"), ("old pick", "framework")])
+
     def test_the_union_keeps_each_rows_newest_copy_and_fills_the_target(self):
         root = self.clone("mac")
         swarms.write_ledger(root / "ledger/pc.tsv", [
@@ -84,8 +93,7 @@ class TasksRepo(unittest.TestCase):
             {"item": "pc pick", "listed": "2026-12-01", "updated": "2026-12-01T00:00Z"}])
         swarms.write_ledger(root / "ledger/mac.tsv", [
             {"pr": "kyegomez/swarms#5", "item": "a", "state": "merged", "updated": "2026-12-02T00:00Z"}])
-        api = {"code": {"repo": "The-Swarm-Corporation/swarms-api"}, "docs": {"repo": "x/api-docs"}}
-        with mock.patch.dict(swarms.PROFILES, {"api": api}), swarms.ledger_edit("test") as rows:
+        with swarms.ledger_edit("test") as rows:
             self.assertEqual([(r["item"], r["state"], r["reason"]) for r in rows],
                              [("a", "merged", "split it"), ("pc pick", "", "")])
             swarms.ledger_upsert(rows, pr="The-Swarm-Corporation/swarms-api#7", item="b")
@@ -164,11 +172,9 @@ class TasksRepo(unittest.TestCase):
         (old / "item/wt-swarms-master").mkdir()
         (old / "item/wt-swarms-master/.git").write_text("gitdir: elsewhere", encoding="utf-8")
         self.clone("mac")
-        api = {"code": {"repo": "The-Swarm-Corporation/swarms-api"}, "docs": {"repo": "x/api-docs"}}
-        with mock.patch.dict(swarms.PROFILES, {"api": api}):
+        swarms.main(["tasks", "migrate", "--source", str(old)])
+        with self.assertRaises(SystemExit):  # once per machine
             swarms.main(["tasks", "migrate", "--source", str(old)])
-            with self.assertRaises(SystemExit):  # once per machine
-                swarms.main(["tasks", "migrate", "--source", str(old)])
         check = self.clone("check")
         self.assertEqual(sorted(p.relative_to(check).as_posix() for p in check.rglob("*")
                                 if p.is_file() and ".git" not in p.parts),

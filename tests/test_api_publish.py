@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -11,10 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("swarms_api_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(swarms)
+from _load import ROOT, swarms
+
 PR_1185 = json.loads((ROOT / "tests/fixtures/api_pr_1185.json").read_text(encoding="utf-8"))
 API = "The-Swarm-Corporation/Swarms-API"
 
@@ -67,7 +64,6 @@ class ApiPublish(unittest.TestCase):
 
     def tearDown(self):
         self.env.stop()
-        swarms.use_target("framework")
         self.tmp.cleanup()
 
     def save(self):
@@ -87,7 +83,8 @@ class ApiPublish(unittest.TestCase):
         self.save()
         self.approve()
         with mock.patch.object(swarms, "gh", FakeGh(PR_1185["files"])):
-            return swarms.publish_checks(self.task, swarms.load_manifest(self.task), None)
+            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])  # publish.json's api wins
+            return swarms.publish_checks(t, self.task, m, None)
 
     def fails(self):
         return [line for line in self.check() if line.startswith("FAIL")]
@@ -142,7 +139,8 @@ class ApiPublish(unittest.TestCase):
         self.save()
         fake, out = FakeGh(), io.StringIO()
         with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
-            code = swarms.publish_post(self.task, swarms.load_manifest(self.task), label_wait=0)
+            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
+            code = swarms.publish_post(t, self.task, m, label_wait=0)
         self.assertEqual(code, 0, out.getvalue())
         create = next(c for c in fake.calls if c[:2] == ("pr", "create"))
         self.assertEqual([create[i + 1] for i, a in enumerate(create) if a == "--label"], ["cleanup", "errors"])

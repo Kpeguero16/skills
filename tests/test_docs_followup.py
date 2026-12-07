@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -12,10 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("swarms_docs_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(swarms)
+from _load import swarms
+
 API, API_DOCS = "The-Swarm-Corporation/Swarms-API", "The-Swarm-Corporation/swarms-api-docs"
 ROBOT = "🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5, claude-opus-5-5)"
 PAGES = "## Docs\n\n- docs/capabilities/decision-models.mdx:200: the 402 row gets a body.\n- docs/errors.mdx: add it.\n"
@@ -61,7 +58,6 @@ class DocsFollowup(unittest.TestCase):
 
     def tearDown(self):
         self.env.stop()
-        swarms.use_target("framework")
         self.tmp.cleanup()
 
     def run_cli(self, fake, *argv):
@@ -75,7 +71,6 @@ class DocsFollowup(unittest.TestCase):
         self.assertEqual(code, 0, out)
         drafts = sorted(p.name for p in (self.tasks / "docs-issues").glob("*.md"))
         self.assertEqual(drafts, ["api-5.md"])
-        self.assertEqual(swarms.SWARMS, "kyegomez/swarms")  # the target in use before the draft
         text = (self.tasks / "docs-issues/api-5.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# [DOCS][billing][<"), text)  # WARP, with the docs change to write
         self.assertIn(f"{API}#5 merged on 2026-12-06", text)
@@ -87,7 +82,6 @@ class DocsFollowup(unittest.TestCase):
         self.assertEqual(len(list((self.tasks / "docs-issues").glob("*.md"))), 1)
 
     def test_docs_impact_on_merged_api_bodies(self):  # Docs sections of merged Swarms-API PRs, cut short
-        swarms.use_target("api")
         for body, pages in [
             ("## Docs impact\nNone. `grep` finds only the changelog line.\n\n" + ROBOT, ""),  # 1143
             ("Docs only: no code changed.\n\nDocs: checked, no update needed. Internal reports.\n", ""),  # 1114
@@ -104,7 +98,7 @@ class DocsFollowup(unittest.TestCase):
             ("Docs: No pricing change needed. Update errors.mdx.\n", "No pricing change needed. Update errors.mdx."),
             ("## Docs\nNone\n- Update errors.mdx.\n", "None\n- Update errors.mdx."),
         ]:
-            self.assertEqual(swarms.docs_impact(body), pages, body)
+            self.assertEqual(swarms.docs_impact(swarms.TARGETS["api"], body), pages, body)
 
     def fill(self, ident):
         draft = self.tasks / f"docs-issues/{ident}.md"

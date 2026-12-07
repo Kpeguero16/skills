@@ -28,6 +28,10 @@ The repo of a target that holds the software.
 **Docs repo**:
 The repo of a target that holds its published documentation.
 
+**Code tree**:
+A clone or worktree of a target's code repo, on any machine. It's known by a remote that names the code repo, or failing that by the marker file its profile names.
+_Avoid_: checkout, clone (a worktree is a code tree too)
+
 **Mix**:
 The share of code PRs opened that go to each target, measured per day and reported over seven days. Docs PRs don't count. The goal is 4 API in every 10.
 _Avoid_: quota, split, 40% rule

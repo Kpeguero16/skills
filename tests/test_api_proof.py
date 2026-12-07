@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import os
 import subprocess
@@ -12,10 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("swarms_api_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(swarms)
+from _load import swarms
+
+API = swarms.TARGETS["api"]
 
 
 def api_tree(path: Path, answer: int) -> Path:
@@ -38,7 +36,6 @@ def cli(*argv: str) -> tuple[int, str]:
 class ApiRun(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(swarms.use_target, swarms.DEFAULT_TARGET)
 
     def test_refuses_when_a_dotenv_would_be_loaded(self):
         tree = api_tree(self.tmp / "tree", 1)
@@ -83,7 +80,6 @@ class ApiRun(unittest.TestCase):
         self.assertIn("tests add 22 non-blank lines; the budget is 21", out)
 
     def test_checkout_makes_head_and_base_trees_for_an_api_pr(self):
-        swarms.use_target("api")
         calls = []
 
         def fake_git(path, *args, check=True):
@@ -92,13 +88,12 @@ class ApiRun(unittest.TestCase):
 
         (self.tmp / "swarms-api-7.json").write_text('{"baseRefName": "main", "headRefOid": "' + "a" * 40 + '"}')
         with mock.patch.object(swarms, "git", fake_git), mock.patch.object(swarms, "upstream_remote", lambda c, r: "up"):
-            made = swarms.checkout(self.tmp, [(swarms.SWARMS, "pr:7")])
+            made = swarms.checkout(self.tmp, [(API.code.repo, "pr:7")])
         self.assertIn("+refs/heads/main:refs/remotes/up/main", calls[0])
         self.assertEqual((Path(made[0]["head"]).name, Path(made[0]["base"]).name), ("wt-swarms-api-7", "base-swarms-api-7"))
 
     def test_checkout_bases_a_merged_pr_on_the_main_it_merged_into(self):
         """A merged PR's head is in main, so its merge base with main is the head itself."""
-        swarms.use_target("api")
         answers = {"merge-base": ["a" * 40, "b" * 40], "rev-list": ["m" * 40 + "\n" + "n" * 40]}
         calls = []
 
@@ -108,7 +103,7 @@ class ApiRun(unittest.TestCase):
 
         (self.tmp / "swarms-api-7.json").write_text('{"baseRefName": "main", "headRefOid": "' + "a" * 40 + '"}')
         with mock.patch.object(swarms, "git", fake_git), mock.patch.object(swarms, "upstream_remote", lambda c, r: "up"):
-            made = swarms.checkout(self.tmp, [(swarms.SWARMS, "pr:7")])
+            made = swarms.checkout(self.tmp, [(API.code.repo, "pr:7")])
         self.assertEqual(made[0]["base_sha"], "b" * 40)
         self.assertIn(("merge-base", "HEAD", "m" * 40 + "^1"), calls)
 

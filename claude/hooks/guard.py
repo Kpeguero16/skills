@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse hook for Bash and PowerShell: turns the AGENTS.md rules that can't be undone into blocks.
 
-The targets and their repos come from swarms/profiles/ in this clone.
+The targets and their repos come from swarms/profiles/ in this clone, read through skills/swarms-tools/scripts/target.py.
 
 - `git stash` anywhere, except `stash list` and `stash show`. Other sessions share the stash.
 - In a main clone of a target's code or docs repo, any git but `fetch`, `worktree` and read-only commands.
@@ -33,21 +33,41 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # load_targets imports it at run time, from the skills clone
+    import target
 
 ROOT = Path(__file__).resolve().parents[2]  # the skills clone; the hook is installed as a link to it
-SWARMS_TOOLS = ROOT / "skills/swarms-tools/scripts/swarms.py"
-PROFILES_DIR = ROOT / "swarms/profiles"
+SCRIPTS = ROOT / "skills/swarms-tools/scripts"
+SWARMS_TOOLS = SCRIPTS / "swarms.py"
 
 
-def load_targets() -> tuple[list[dict], str]:
-    """Each target's profile, and an error when the profiles can't be read."""
-    if not PROFILES_DIR.is_dir():
-        return [], (f"guard.py found no target profiles at {PROFILES_DIR}, so it checks only git stash. "
-                    "Install the hooks as links to the skills clone, not copies.")
-    return [{**json.loads(f.read_text(encoding="utf-8")), "name": f.stem} for f in sorted(PROFILES_DIR.glob("*.json"))], ""
+class NoTargets(dict):
+    """What the guard knows when target.py or a profile can't be read: no Target, so only git stash is checked."""
+
+    def owning(self, spelling: str) -> tuple[None, None]:
+        return None, None
+
+    def of_tree(self, where: Path) -> tuple[None, None]:
+        return None, None
 
 
-TARGETS, PROFILE_ERROR = load_targets()
+def load_targets():
+    """Every Target, the function that lists a tree's remotes, and an error when either can't be loaded.
+    A broken clone never blocks every command: the guard falls back to checking git stash only."""
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import target
+        return target.load(), target.remotes, ""
+    except Exception as e:
+        return NoTargets(), (lambda where: []), (
+            f"guard.py can't read the targets ({type(e).__name__}: {e}), so it checks only git stash. It reads "
+            f"swarms/profiles/ through {SCRIPTS / 'target.py'}; install the hooks as links to the skills clone, not copies.")
+
+
+TARGETS, remotes, PROFILE_ERROR = load_targets()
 # git that only reads, allowed in a main clone next to fetch and worktree.
 READ_ONLY = {"fetch", "worktree", "status", "log", "show", "diff", "rev-parse", "rev-list", "ls-files",
              "ls-remote", "grep", "blame", "cat-file", "merge-base", "describe", "for-each-ref", "show-ref",
@@ -192,32 +212,25 @@ def run_git(cwd: Path, *args: str) -> str:
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
-def names(text: str, repo: str) -> bool:
-    """Whether a remote list, URL or OWNER/REPO names this repo exactly, with or without .git."""
-    return re.search(rf"(^|[/:\s]){re.escape(repo.lower())}(\.git)?(/|\s|$)", text.lower()) is not None
+def any_repo(spelling: str) -> bool:
+    """Whether a URL, remote, path or OWNER/REPO names a code or docs repo of any target."""
+    return TARGETS.owning(spelling)[0] is not None
 
 
-def remotes(cwd: Path) -> str:
-    return run_git(cwd, "remote", "-v")
-
-
-def any_repo(text: str) -> bool:
-    """Whether the text names a code or docs repo of any target."""
-    return any(names(text, t[k]["repo"]) for t in TARGETS for k in ("code", "docs"))
+def has_target_remote(cwd: Path) -> bool:
+    return any(any_repo(url) for _, url in remotes(cwd))
 
 
 def is_main_clone(cwd: Path) -> bool:
     """A target clone's main working tree, as opposed to a linked worktree."""
     dirs = run_git(cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").splitlines()
-    return len(dirs) == 2 and Path(dirs[0]) == Path(dirs[1]) and any_repo(remotes(cwd))
+    return len(dirs) == 2 and Path(dirs[0]) == Path(dirs[1]) and has_target_remote(cwd)
 
 
-def code_tree(cwd: Path) -> dict | None:
-    """The target whose code repo cwd is a clone or worktree of, where python would import its package."""
-    top = run_git(cwd, "rev-parse", "--show-toplevel")
-    r = remotes(cwd)
-    return next((t for t in TARGETS if names(r, t["code"]["repo"])
-                 or (top and (Path(top) / t["code"]["marker"]).exists())), None)
+def code_tree(cwd: Path) -> target.Target | None:
+    """The Target whose code tree holds cwd, where python would import its package, or None."""
+    found, side = TARGETS.of_tree(cwd)
+    return found if found and side is found.code else None
 
 
 def read_only(sub: str, rest: list[str]) -> bool:
@@ -243,7 +256,7 @@ def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
         elif flag and w.startswith(("--repo=", "-R")) and w not in ("--repo=", "-R"):
             explicit.append(w.removeprefix("--repo=").removeprefix("-R"))
         elif i >= 3 and "github.com/" in w and not w.startswith("-") and flag:
-            explicit.append(w.split("github.com/", 1)[1])
+            explicit.append("github.com/" + w.split("github.com/", 1)[1])
             continue
         else:
             continue
@@ -253,7 +266,7 @@ def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
     explicit = [e for e in explicit if e]
     if explicit:
         return any(any_repo(e) for e in explicit)
-    return any_repo(remotes(cwd))
+    return has_target_remote(cwd)
 
 
 GH_API_PATH = re.compile(r"/?repos/([^/\s]+/[^/\s]+)/(pulls|issues)(/\d+/merge)?/?")
@@ -301,17 +314,17 @@ def default_branch_push(where: Path, rest: list[str]) -> str:
         specs = [dest if dest and push_remote == remote else current]
     url = remote if re.search(r"[/:]", remote) else run_git(where, "remote", "get-url", "--push", remote)
     every = any(a in ("--all", "--mirror", "--branches") for a in rest)
-    for t in TARGETS:
-        for block in (t["code"], t["docs"]):
-            if not names(url, block["repo"]):
+    for t in TARGETS.values():
+        for block in t.repos:
+            if not block.named_by(url):
                 continue
             for spec in specs:
                 dest = spec.lstrip("+").rsplit(":", 1)[-1]
                 # git reads `main`, `heads/main` and `refs/heads/main` as the same branch
                 dest = current if dest == "HEAD" else re.sub(r"^(refs/)?heads/", "", dest)
-                if every or dest == block["base"]:
-                    return (f"This push would change {block['base']}, the default branch of {block['repo']}. "
-                            f"Only {t['maintainer']} changes it; push a branch and open a PR.")
+                if every or dest == block.base:
+                    return (f"This push would change {block.base}, the default branch of {block.repo}. "
+                            f"Only {t.maintainer} changes it; push a branch and open a PR.")
     return ""
 
 
@@ -320,12 +333,12 @@ def is_push(words: list[str], cwd: Path) -> bool:
         git_parts(words, cwd)[1] == "push"
 
 
-def push_gate(cwd: Path, target: str) -> str:
+def push_gate(cwd: Path, name: str) -> str:
     """Run test-budget and style on a target worktree's commits; return the failures, or ''."""
     top = run_git(cwd, "rev-parse", "--show-toplevel") or str(cwd)
     failed = []
     for check in ("test-budget", "style"):
-        p = subprocess.run([sys.executable, str(SWARMS_TOOLS), check, "--tree", top, "--target", target],
+        p = subprocess.run([sys.executable, str(SWARMS_TOOLS), check, "--tree", top, "--target", name],
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         if p.returncode != 0:
             failed.append(f"$ swarms.py {check} --tree {top}\n{(p.stdout + p.stderr).strip()}")
@@ -344,7 +357,7 @@ def python_target(words: list[str]) -> tuple[str, str]:
     return "", words[i] if i < len(words) else ""
 
 
-def python_tree(words: list[str], cwd: Path) -> dict | None:
+def python_tree(words: list[str], cwd: Path) -> target.Target | None:
     """The code tree a python, pytest or uv call runs in: cwd's, or one a path argument or --directory names."""
     paths = []
     for prev, w in zip(words, words[1:]):
@@ -367,18 +380,18 @@ def python_tree(words: list[str], cwd: Path) -> dict | None:
 
 
 def python_problem(words: list[str], exe: str, command: str, assigned: dict[str, str], cwd: Path,
-                   tree: dict) -> bool:
+                   tree: target.Target) -> bool:
     """Whether this python, pytest or uv call in a target's code tree should go through swarms.py run."""
-    package = tree["code"]["package"]
+    package = tree.code.package
     if exe not in ("python", "py"):
         return True  # pytest, uv and uvx run the tree's code
-    kind, target = python_target(words)
+    kind, what = python_target(words)
     if kind == "-m":
-        return target.split(".")[0] in TEST_MODULES | {package}
+        return what.split(".")[0] in TEST_MODULES | {package}
     if kind in ("-c", "-"):  # the code is inline or in a heredoc, so the command text shows its imports
         return bool(imports(package).search(command))
-    script = re.sub(r"\$\{?(\w+)\}?", lambda m: assigned.get(m.group(1), m.group(0)), target)
-    if Path(script).name == "swarms.py" or target in ("$T", "${T}"):
+    script = re.sub(r"\$\{?(\w+)\}?", lambda m: assigned.get(m.group(1), m.group(0)), what)
+    if Path(script).name == "swarms.py" or what in ("$T", "${T}"):
         return False
     path = local_path(cwd, script)
     top = run_git(path.parent, "rev-parse", "--show-toplevel")
@@ -428,13 +441,13 @@ def check(command: str, cwd: Path) -> str:
             reason = sub == "push" and default_branch_push(where, rest)
             if reason:
                 return reason
-            pushed = sub == "push" and next((t for t in TARGETS if names(remotes(where), t["code"]["repo"])), None)
+            pushed = sub == "push" and code_tree(where)
             if pushed and SWARMS_TOOLS.exists():
                 if not pushes_only_head(rest):
                     return ("Push `HEAD` from the worktree (`git push origin HEAD:refs/heads/<branch>`), so the "
                             "test-budget and style checks see the commits that go out.")
                 if not (override and "budget-override:" in comment):
-                    failures = push_gate(where, pushed["name"])
+                    failures = push_gate(where, pushed.name)
                     if failures:
                         return ("The commits fail the test-budget or style check, so this push is blocked. Fix the lines named "
                                 "below, commit and push again. In a full stop run that will explain a test-budget "
@@ -442,9 +455,9 @@ def check(command: str, cwd: Path) -> str:
                                 "`# budget-override: <reason>`.\n\n" + failures)
         elif exe in PYTHONS and (tree := python_tree(words, cwd)):
             if python_problem(words, exe, command, assigned, cwd, tree):
-                return (f"Run {tree['code']['label']} code through `swarms.py run --tree <tree> -- <command>` "
+                return (f"Run {tree.code.label} code through `swarms.py run --tree <tree> -- <command>` "
                         "(verify-swarms). It turns telemetry off, blanks the API keys and checks that "
-                        f"{tree['code']['package']} imports from the tree under test.")
+                        f"{tree.code.package} imports from the tree under test.")
         elif exe == "gh" and len(words) >= 3:
             area, verb = gh_api_call(words) if words[1] == "api" else (words[1], words[2])
             if (area, verb) == ("pr", "merge") and (words[1] == "api" or targets_swarms(words, env, cwd)):

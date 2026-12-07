@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -13,10 +12,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("swarms_rules_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(swarms)
+from _load import swarms
+
+FW = swarms.TARGETS["framework"]
 CODE, DOCS = "kyegomez/swarms", "The-Swarm-Corporation/swarms-framework-docs"
 OLD, NEW = "1" * 40, "2" * 40
 
@@ -119,7 +117,8 @@ class RulesWatch(unittest.TestCase):
                 except (AssertionError, KeyError):
                     raise swarms.GhError("offline")
             swarms.gh = answer
-            return [line for line in swarms.publish_checks(task, swarms.load_manifest(task), None) if "guidance" in line]
+            m, t = swarms.load_manifest(task, FW)
+            return [line for line in swarms.publish_checks(t, task, m, None) if "guidance" in line]
 
         self.assertEqual(checks(), [f"PASS {CODE} guidance unchanged since the approval",
                                     f"PASS {DOCS} guidance unchanged since the approval"])
@@ -130,12 +129,12 @@ class RulesWatch(unittest.TestCase):
 
     def test_check_says_how_to_approve_again_when_the_approval_saw_no_rules(self):
         m = {"target": "framework", "approval": {"answer": "Approve"}}
-        fail = swarms.upstream_checks(Path("tasks/fix"), m)
+        fail = swarms.upstream_checks(FW, Path("tasks/fix"), m)
         self.assertEqual(len(fail), 1)
         self.assertIn("python3 swarms.py rules --target framework", fail[0])
         self.assertIn("publish approve tasks/fix --question", fail[0].replace("\\", "/"))
         m["approval"]["upstream"] = {"someone/else": OLD}
-        self.assertIn("FAIL someone/else is in no profile", swarms.upstream_checks(Path("tasks/fix"), m)[0])
+        self.assertIn("FAIL someone/else is in no profile", swarms.upstream_checks(FW, Path("tasks/fix"), m)[0])
 
 
 class LockWaits(unittest.TestCase):

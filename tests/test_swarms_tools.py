@@ -13,11 +13,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("swarms_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-sys.modules["swarms_cli"] = swarms
-spec.loader.exec_module(swarms)
+from _load import ROOT, swarms
+
+FW = swarms.TARGETS["framework"]
 
 
 class Dates(unittest.TestCase):
@@ -57,11 +55,11 @@ class Discord(unittest.TestCase):
 
     def test_message_groups_sorts_and_drops_empty_repos(self):
         groups = {
-            swarms.SWARMS: [
+            FW.code.repo: [
                 {"title": "[FIX][b][Second]", "url": "https://x/2", "createdAt": "2026-11-04T15:00:00Z"},
                 {"title": "[FIX][a_b][First]", "url": "https://x/1", "createdAt": "2026-11-04T14:00:00Z"},
             ],
-            swarms.DOCS: [],
+            FW.docs.repo: [],
         }
         self.assertEqual(swarms.discord_messages(groups),
                          ["**Swarms**\n- [FIX][a\\_b][First] - <https://x/1>\n- [FIX][b][Second] - <https://x/2>"])
@@ -78,8 +76,8 @@ class Titles(unittest.TestCase):
         diff = ("diff --git a/swarms/a.py b/swarms/a.py\n--- a/swarms/a.py\n+++ b/swarms/a.py\n@@ -1 +1,2 @@\n-y\n+x = 1\n+\n"
                 "diff --git a/tests/t.py b/tests/t.py\n@@ -0,0 +1,3 @@\n+++ counts\n+   \n+assert x\n"
                 "diff --git a/examples/e.py b/examples/e.py\n@@ -0,0 +1 @@\n+print()\n")
-        self.assertEqual(swarms.budget_for(swarms.diff_files(diff)), (1, 2, 20))
-        self.assertEqual(swarms.budget_for([("swarms/a.py", 108), ("tests/t.py", 57)]), (108, 57, 108))
+        self.assertEqual(swarms.budget_for(FW, swarms.diff_files(diff)), (1, 2, 20))
+        self.assertEqual(swarms.budget_for(FW, [("swarms/a.py", 108), ("tests/t.py", 57)]), (108, 57, 108))
 
     def test_copies_finds_a_function_the_base_or_another_open_pr_already_has(self):
         diff = ("diff --git a/swarms/structs/a.py b/swarms/structs/a.py\n@@ -1,2 +1,5 @@\n-    def _old(self):\n"
@@ -88,7 +86,7 @@ class Titles(unittest.TestCase):
                 "diff --git a/swarms/structs/d.py b/swarms/structs/d.py\n@@ -1 +1 @@\n-def _moved():\n+    def _old(self):\n"
                 "diff --git a/swarms/structs/e.py b/swarms/structs/e.py\n@@ -0,0 +1 @@\n+def _moved():\n"
                 "diff --git a/tests/t.py b/tests/t.py\n@@ -0,0 +1 @@\n+def _require_unique():\n")
-        added = swarms.added_defs(diff)
+        added = swarms.added_defs(FW, diff)
         self.assertEqual(added, {"_require_unique": {"files": {"swarms/structs/a.py"}, "helper": True},
                                  "_old": {"files": {"swarms/structs/d.py"}, "helper": True},
                                  "run": {"files": {"swarms/structs/a.py"}, "helper": False}})
@@ -99,7 +97,7 @@ class Titles(unittest.TestCase):
             "run is added in swarms/structs/a.py, and my open PR #7 adds it in swarms/structs/c.py"])
         grep = "up/master:swarms/structs/b.py:    def _require_unique(self) -> None:\nup/master:swarms/x.md:def run("
         with mock.patch.object(swarms, "git", lambda *args, **kwargs: grep if args[1] == "grep" else ""):
-            self.assertEqual(swarms.defs_on_base(Path("."), "up/master", ["run"]), {"_require_unique": {"swarms/structs/b.py"}})
+            self.assertEqual(swarms.defs_on_base(FW, Path("."), "up/master", ["run"]), {"_require_unique": {"swarms/structs/b.py"}})
 
 
 class Style(unittest.TestCase):
@@ -134,7 +132,7 @@ class Style(unittest.TestCase):
         added = {5, 6, 7, 8, 10, 11, 13, 14, 16, 17, 19, 20, 22, 23, 24, 25}
         # edited()'s old first line stood at line 5. A fresh() removed elsewhere doesn't make line 16 an edit.
         removed = [(5, "def edited(a):"), (1, "def fresh(x):"), (22, "def run(x):")]
-        found = swarms.style_findings("swarms/x.py", head, added, removed)
+        found = swarms.style_findings(FW, "swarms/x.py", head, added, removed)
         self.assertEqual([(n, msg.split(";")[0]) for n, msg in found], [
             (6, "backtick in a docstring"),
             (7, "comment block of 2 lines"),
@@ -144,8 +142,8 @@ class Style(unittest.TestCase):
             (24, "new function run has no type on parameter x, the return value"),
             (24, "new public function run has no docstring"),
         ])
-        self.assertEqual([n for n, _ in swarms.style_findings("tests/x.py", head, added, [])], [6, 7, 13])
-        whole = swarms.style_findings("swarms/x.py", head, None, [])  # --all: old code counts too
+        self.assertEqual([n for n, _ in swarms.style_findings(FW, "tests/x.py", head, added, [])], [6, 7, 13])
+        whole = swarms.style_findings(FW, "swarms/x.py", head, None, [])  # --all: old code counts too
         self.assertIn((1, "function old has no type on parameter a, the return value"), whole)
         self.assertIn((2, "backtick in a docstring; write the name as plain words"), whole)
 
@@ -183,7 +181,7 @@ class Checks(unittest.TestCase):
             {"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": ""},
             {"__typename": "StatusContext", "context": "Bounty guard", "state": "FAILURE"},
         ]
-        self.assertEqual(swarms.check_results(rollup, swarms.DOCS), [
+        self.assertEqual(swarms.check_results(rollup, FW.docs.repo), [
             {"name": "Bounty guard", "result": "noise"},
             {"name": "lint", "result": "pending"},
             {"name": "test", "result": "pass"},
@@ -270,7 +268,7 @@ class Checks(unittest.TestCase):
                 raise AssertionError(f"unexpected gh call {args}")
 
             with self.subTest(line=line), mock.patch.object(swarms, "gh", fake):
-                lines, got = swarms.ci_report(swarms.SWARMS, 7)
+                lines, got = swarms.ci_report(FW.code.repo, 7)
                 self.assertEqual(got, code, lines)
                 self.assertTrue(any(l.startswith(line) for l in lines), lines)
 
@@ -303,7 +301,7 @@ class KyeIssues(unittest.TestCase):
                {"number": 11, "title": "[FIX][x][y]", "body": "Part of #12", "createdAt": "2026-11-22T23:00:00Z"}]
         fake = lambda *args, **kwargs: issues if args[0] == "issue" else prs
         with mock.patch.object(swarms, "gh", fake):
-            found = swarms.unclaimed_issues(4, swarms.parse_ts("2026-11-23T00:00:00Z"))
+            found = swarms.unclaimed_issues(FW, 4, swarms.parse_ts("2026-11-23T00:00:00Z"))
         # 2 has a PR by then, 3's PR comes later, 4 was closed, 5 didn't exist yet, and #12 isn't #1.
         self.assertEqual([i["number"] for i in found], [1, 3])
 
@@ -321,7 +319,7 @@ class KyeIssues(unittest.TestCase):
                pr(5, "out", old), pr(6, "out", old)]
         fake = lambda *args, **kwargs: issues if args[0] == "issue" else [pr(5, "me", old)] if "merged" in args else prs
         with mock.patch.object(swarms, "gh", fake):
-            found = swarms.outside_claims(swarms.parse_ts("2026-11-26T00:00:00Z"), 7, {"ayaan", "me"})
+            found = swarms.outside_claims(FW, swarms.parse_ts("2026-11-26T00:00:00Z"), 7, {"ayaan", "me"})
         # Kye's issue first. 3's PR is 2 days old, 4 has a daily contributor's, 5 has a merged one, 6 is assigned.
         self.assertEqual([i["number"] for i in found], [1, 2])
 
@@ -350,7 +348,7 @@ class Ledger(unittest.TestCase):
             self.assertEqual((rows[0]["state"], rows[0]["reason"]), ("dropped", "can't reproduce"))
             with mock.patch.object(swarms, "gh", side_effect=AssertionError("a dropped item isn't looked up")):
                 self.assertEqual(swarms.taken_by_others(rows, dt.date(2026, 1, 1)), 0)
-            stats = swarms.ledger_stats(rows, None, swarms.SWARMS)
+            stats = swarms.ledger_stats(rows, None, FW.code.repo)
             self.assertIn("Listed but never opened: 0.", stats)
             self.assertIn("Dropped at the spec step: 1.\n- x: can't reproduce", stats)
             # Found again under another lead name, by its issue or by the same slug spelled differently.
@@ -383,7 +381,7 @@ class Ledger(unittest.TestCase):
             self.assertEqual(back[0]["pr"], "kyegomez/swarms#1")
             self.assertEqual(back[1]["item"], "[FIX][b][Fix b] with a tab")
             self.assertEqual(back[1]["reason"], "Not needed. Thanks")
-            stats = swarms.ledger_stats(back, None, swarms.SWARMS)
+            stats = swarms.ledger_stats(back, None, FW.code.repo)
             self.assertIn("| CHORE | 1 | 1 | 0 | 0 | 1.5 |", stats)
             self.assertIn("| 100 to 299 | 1 | 0 | 0 | 1 |  |", stats)
             self.assertIn("kyegomez/swarms#2 [FIX][b][Fix b] with a tab: Not needed. Thanks", stats)
@@ -442,13 +440,13 @@ class Ledger(unittest.TestCase):
         diffs = {n: diff("+", n) for n in (1, 2, 3, 4, 5)}
         diffs.update({11: diff("-", 2), 12: diff("-", 3), 13: diff("-", 4), 14: diff("-", 5, "tests/test_a.py")})
         asked = []
-        later = swarms.undone_later(mine, merged, lambda numbers: asked.extend(numbers) or diffs)
+        later = swarms.undone_later(FW, mine, merged, lambda numbers: asked.extend(numbers) or diffs)
         self.assertEqual(later, {1: "reverted by #10", 2: "changed by fix #11"})
         self.assertEqual(asked, [2, 3, 4, 5, 11])  # no diff is read for a pair the dates and files rule out
         rows = [{"pr": "kyegomez/swarms#2", "item": "x", "state": "merged", "later": later[2]},
                 {"pr": "kyegomez/swarms#6", "item": "y", "state": "merged"}]
         self.assertIn("1 of 2 merged.\n- kyegomez/swarms#2 x: changed by fix #11",
-                      swarms.ledger_stats(rows, None, swarms.SWARMS))
+                      swarms.ledger_stats(rows, None, FW.code.repo))
 
     def test_sync_marks_a_revert_of_a_pr_that_merged_months_ago(self):
         old = {"number": 7, "title": "[FIX][a][Fix it]", "state": "MERGED", "createdAt": "2026-08-01T10:00:00Z",
@@ -458,7 +456,7 @@ class Ledger(unittest.TestCase):
 
         def fake(*args, **kwargs):
             found = [old] if "--author" in args else [revert]
-            return found if swarms.SWARMS in args else []
+            return found if FW.code.repo in args else []
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake):
             path = Path(tmp) / "outcomes.tsv"
@@ -473,7 +471,7 @@ class Ledger(unittest.TestCase):
                     "reviewDecision": "", "body": ""}
 
         fake = lambda *args, **kwargs: {} if args[:2] == ("pr", "view") else \
-            [closed(1, 1), closed(2, 5)] if "--author" in args and swarms.SWARMS in args else []
+            [closed(1, 1), closed(2, 5)] if "--author" in args and FW.code.repo in args else []
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake):
             path = Path(tmp) / "outcomes.tsv"
             swarms.write_ledger(path, [{"listed": "2026-12-01", "pr": "kyegomez/swarms#1", "state": "closed", "reason": "unknown"},
@@ -483,7 +481,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual([(r["state"], r["reason"], r["closed"][:10]) for r in rows],
                          [("closed", "unknown", "2026-12-01"), ("dropped", "wrong", "2026-12-05")])
         self.assertIn("Dropped at the spec step: 1.\n- kyegomez/swarms#2 [FIX][a][Fix 2]: wrong",
-                      swarms.ledger_stats(rows, None, swarms.SWARMS))
+                      swarms.ledger_stats(rows, None, FW.code.repo))
 
     def test_status_asks_about_each_close_until_it_has_an_answer_and_stores_unknown(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
@@ -501,7 +499,7 @@ class Ledger(unittest.TestCase):
             self.assertEqual(swarms.read_ledger(swarms.ledger_path())[2]["reason"], "unknown")
             self.assertEqual(ask(), [])
             stats = swarms.ledger_stats(swarms.read_ledger(swarms.ledger_path()) + [
-                {"pr": "kyegomez/swarms#4", "item": "x4", "state": "open", "reason": "split it"}], None, swarms.SWARMS)
+                {"pr": "kyegomez/swarms#4", "item": "x4", "state": "open", "reason": "split it"}], None, FW.code.repo)
             self.assertIn("Closed, with the reason:\n- kyegomez/swarms#1 x1: " + swarms.NO_COMMENT, stats)
             self.assertIn("- kyegomez/swarms#3 x3: unknown\n\nChanges requested:\n- kyegomez/swarms#4 x4: split it", stats)
             with self.assertRaises(SystemExit):
@@ -531,7 +529,7 @@ class Ledger(unittest.TestCase):
             ("[FEAT][ReasoningDuo.usage][Add it]", None, "taken", "issue #3676"),
             ("[FIX][a][Fix a]", "kyegomez/swarms#1", "merged", "issue #9"),
             ("[FIX][c][Fix c]", "kyegomez/swarms#2", "open", "")])
-        stats = swarms.ledger_stats(rows, 7, swarms.SWARMS)
+        stats = swarms.ledger_stats(rows, 7, FW.code.repo)
         self.assertIn("Listed but never opened: 0.", stats)
         self.assertIn("Taken by others first: 1, a median 19.1 hours after the issue opened.", stats)
 
@@ -569,7 +567,7 @@ class Publish(unittest.TestCase):
             Path(tmp, "publish.json").write_text(
                 '{"prs": [{"id": "framework", "repo": "kyegomez/swarms", "head": "Kpeguero16:refactor/x",'
                 ' "sha": "abc", "title": "t.txt", "body": "b.md"}]}', encoding="utf-8")
-            m = swarms.load_manifest(Path(tmp))
+            m = swarms.load_manifest(Path(tmp), FW)[0]
             pr = m["prs"][0]
             self.assertEqual((pr["base"], pr["label"], pr["drift"]), ("master", True, "fail"))
             self.assertEqual(swarms.approved_files(m), ["publish.json", "t.txt", "b.md"])
@@ -602,7 +600,7 @@ class FakeGh:
             return ""
         if args[:2] == ("pr", "view"):
             on = args[2] in self.edited and self.labeled_after_edit
-            return {"labels": [{"name": swarms.AI_LABEL}] if on else []}
+            return {"labels": [{"name": FW.ai_label}] if on else []}
         if args[:2] == ("api", "user"):
             return "Kpeguero16\n"
         raise AssertionError(f"unexpected gh call {args}")
@@ -619,7 +617,7 @@ class Labels(unittest.TestCase):
             ("Fix a", "Labels: bug", "has no category"),
         ]
         for title, body, want in cases:
-            got = swarms.labels_problem(title, body, paths)
+            got = swarms.labels_problem(FW, title, body, paths)
             if want:
                 self.assertIn(want, got, title)
             else:
@@ -643,9 +641,9 @@ class PublishFlow(unittest.TestCase):
         self.manifest = {
             "item": "[FEAT][X.arun][Add an awaitable entry point]", "source": "issue #1", "est_lines": "40",
             "prs": [
-                {"id": "framework", "repo": swarms.SWARMS, "head": "Kpeguero16:feat/x-arun", "sha": "a" * 40,
+                {"id": "framework", "repo": FW.code.repo, "head": "Kpeguero16:feat/x-arun", "sha": "a" * 40,
                  "title": "pr_title.txt", "body": "pr_body.md", "relabel_body": "pr_body_relabel.md"},
-                {"id": "docs", "repo": swarms.DOCS, "head": "Kpeguero16:docs/x-arun", "sha": "b" * 40,
+                {"id": "docs", "repo": FW.docs.repo, "head": "Kpeguero16:docs/x-arun", "sha": "b" * 40,
                  "title": "docs_title.txt", "body": "docs_body.md"},
             ],
         }
@@ -665,7 +663,7 @@ class PublishFlow(unittest.TestCase):
         """Ask the text gate question with every title and body in it, and approve with Khalil's answer."""
         names = ["pr_title.txt", "pr_body.md", "docs_title.txt", "docs_body.md"]
         question = "\n\n".join((self.task / n).read_text(encoding="utf-8") for n in names if n != skip)
-        question += "".join(f"\nrules framework {r}: lock {'d' * 12} -> master {'d' * 40}, no change" for r in (swarms.SWARMS, swarms.DOCS))
+        question += "".join(f"\nrules framework {r}: lock {'d' * 12} -> master {'d' * 40}, no change" for r in (FW.code.repo, FW.docs.repo))
         (Path(self.tmp.name) / "question.md").write_text(question, encoding="utf-8")
         swarms.main(["publish", "approve", str(self.task), "--question", str(Path(self.tmp.name) / "question.md"),
                      "--answer", "Approve and post now"])
@@ -676,7 +674,7 @@ class PublishFlow(unittest.TestCase):
         swarms.gh = fake
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = swarms.publish_post(self.task, swarms.load_manifest(self.task), label_wait=0)
+            code = swarms.publish_post(FW, self.task, swarms.load_manifest(self.task, FW)[0], label_wait=0)
         return code, out.getvalue()
 
     def test_posts_in_order_fills_links_relabels_and_records(self):
@@ -684,7 +682,7 @@ class PublishFlow(unittest.TestCase):
         code, out = self.post(fake)
         self.assertEqual(code, 0, out)
         creates = [c for c in fake.calls if c[:2] == ("pr", "create")]
-        self.assertEqual([c[c.index("--repo") + 1] for c in creates], [swarms.SWARMS, swarms.DOCS])
+        self.assertEqual([c[c.index("--repo") + 1] for c in creates], [FW.code.repo, FW.docs.repo])
         self.assertIn("[DOCS][X.arun][Document it (tracks swarms #101)]", creates[1])
         # The framework body named the docs PR, which didn't exist yet, so it gets one edit with the link.
         # That edit changes the wording, which re-runs the labeler, so no relabel edit follows.
@@ -723,7 +721,7 @@ class PublishFlow(unittest.TestCase):
         self.assertIn("DISCORD #management or product channel only", out)
 
     def test_partial_create_still_records_the_ledger_row(self):
-        code, out = self.post(FakeGh(fail_create=swarms.DOCS))
+        code, out = self.post(FakeGh(fail_create=FW.docs.repo))
         self.assertEqual(code, 3, out)
         self.assertIn("RESULT PARTIAL: [docs] gh pr create failed", out)
         self.assertIn("not posted: docs", out)
@@ -767,7 +765,7 @@ class PublishFlow(unittest.TestCase):
             return fake(*args, json_out=json_out, **kwargs)
 
         swarms.gh = answer
-        return swarms.publish_checks(self.task, swarms.load_manifest(self.task), on)
+        return swarms.publish_checks(FW, self.task, swarms.load_manifest(self.task, FW)[0], on)
 
     def test_checks_pass_on_approved_text(self):
         self.approve()
@@ -805,18 +803,36 @@ class PublishFlow(unittest.TestCase):
         fails = [line for line in self.checks() if line.startswith("FAIL")]
         self.assertTrue(any("pr_title.txt names docs, which posts after it" in f for f in fails), fails)
 
+    def test_the_target_publish_json_recorded_wins_and_a_typed_clash_fails(self):
+        (self.task / "publish.json").write_text(json.dumps({**self.manifest, "target": "framework"}), encoding="utf-8")
+        question = Path(self.tmp.name) / "question.md"  # every text, but no rules lines
+        question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8")
+                                        for n in ("pr_title.txt", "pr_body.md", "docs_title.txt", "docs_body.md")),
+                        encoding="utf-8")
+        approve = ["publish", "approve", str(self.task), "--question", str(question), "--answer", "Approve"]
+        with self.assertRaises(SystemExit) as stop:
+            swarms.main([*approve, "--target", "api"])
+        self.assertIn("is for the framework target, but --target says api", str(stop.exception))
+        api = Path(self.tmp.name) / "api"
+        subprocess.run(["git", "init", "-q", str(api)], check=True)
+        subprocess.run(["git", "-C", str(api), "remote", "add", "upstream",
+                        "https://github.com/The-Swarm-Corporation/Swarms-API.git"], check=True)
+        with mock.patch.object(swarms.Path, "cwd", return_value=api), self.assertRaises(SystemExit) as stop:
+            swarms.main(approve)  # run from an API worktree, publish.json's framework still wins
+        self.assertIn("swarms.py rules --target framework", str(stop.exception))
+
     def test_approval_needs_khalils_answer_to_a_question_that_shows_the_exact_text(self):
         with self.assertRaises(SystemExit) as stop:  # the question left out the docs body
             self.approve(skip="docs_body.md")
         self.assertIn("docs_body.md", str(stop.exception))
         self.manifest["approved_by"] = "khalil"  # a folder approved before the gate question was recorded
         (self.task / "publish.json").write_text(json.dumps(self.manifest), encoding="utf-8")
-        files = swarms.approved_files(swarms.load_manifest(self.task))
+        files = swarms.approved_files(swarms.load_manifest(self.task, FW)[0])
         (self.task / "approved.sha256").write_text("".join(f"{swarms.sha256(self.task / f)}  {f}\n" for f in files), encoding="utf-8")
         fails = [line for line in self.checks() if line.startswith("FAIL")]
         self.assertTrue(any("no record of Khalil's answer at the text gate" in f for f in fails), fails)
         self.approve()
-        self.assertEqual(swarms.load_manifest(self.task)["approval"]["answer"], "Approve and post now")
+        self.assertEqual(swarms.load_manifest(self.task, FW)[0]["approval"]["answer"], "Approve and post now")
         (self.task / "text-gate.md").write_text("Sol: APPROVE", encoding="utf-8")
         fails = [line for line in self.checks() if line.startswith("FAIL")]
         self.assertTrue(any("approved text changed or missing: text-gate.md" in f for f in fails), fails)
@@ -838,12 +854,12 @@ class PublishFlow(unittest.TestCase):
         swarms.gh = lambda *args, **kwargs: {"state": "closed"}
         (self.task / "pr_body.md").write_text("Fixes the bug, as `Closes #1` would say.\n", encoding="utf-8")
         (self.task / "docs_body.md").write_text("Tracks {{framework.url}}.\n", encoding="utf-8")
-        self.assertEqual(swarms.issue_checks(self.task, self.manifest), [
+        self.assertEqual(swarms.issue_checks(FW, self.task, self.manifest), [
             "FAIL [framework] pr_body.md closes no issue: write Closes #N, or Part of #N for one PR of a split",
             "FAIL #1 is not an open issue", "FAIL [docs] docs_body.md doesn't name kyegomez/swarms#1"])
         (self.task / "pr_body.md").write_text("Closes #2.\n", encoding="utf-8")
-        self.assertEqual(swarms.issue_checks(self.task, self.manifest), ["FAIL the Swarms bodies close different issues: #1, #2"])
-        self.assertEqual(swarms.issue_checks(self.task, {**self.manifest, "security": True}), [])
+        self.assertEqual(swarms.issue_checks(FW, self.task, self.manifest), ["FAIL the Swarms bodies close different issues: #1, #2"])
+        self.assertEqual(swarms.issue_checks(FW, self.task, {**self.manifest, "security": True}), [])
 
     def test_issue_open_checks_the_draft_and_skips_one_already_open(self):
         calls, mine = [], []
@@ -856,7 +872,7 @@ class PublishFlow(unittest.TestCase):
         self.assertEqual(calls, [])
         draft.write_text("# [BUG][X.run][Drops img]\n\nIt drops img.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 0)
-        self.assertEqual(calls[-1][:6], ("issue", "create", "--repo", swarms.SWARMS, "--title", "[BUG][X.run][Drops img]"))
+        self.assertEqual(calls[-1][:6], ("issue", "create", "--repo", FW.code.repo, "--title", "[BUG][X.run][Drops img]"))
         mine.append({"title": "[BUG][X.run][Drops img]", "url": "u"})
         swarms.main(["open-issue", str(draft)])
         self.assertEqual([c[1] for c in calls], ["list", "create", "list"])
@@ -880,9 +896,9 @@ class Scans(unittest.TestCase):
                                                         encoding="utf-8")
             found = {d["name"] for d in swarms.find_unused([tree / "swarms"], tree, None)}
             self.assertEqual(found, {"UNUSED_LIMIT", "dead", "write_only"})
-            hits = swarms.scan_names(["used"], tree, None)["used"]
+            hits = swarms.scan_names(FW, ["used"], tree, None)["used"]
             self.assertEqual(hits["areas"], {"swarms": 1, "tests": 2})
-            self.assertEqual(swarms.telemetry_readers(["cap", "kept"], tree), ["self.cap in Traced (swarms/mod.py:18)"])
+            self.assertEqual(swarms.telemetry_readers(FW, ["cap", "kept"], tree), ["self.cap in Traced (swarms/mod.py:18)"])
 
     def test_leads_group_ruff_hits_by_rule_with_tree_paths_in_line_order(self):
         tree = Path(tempfile.gettempdir()).resolve() / "tree"
@@ -908,7 +924,7 @@ class Environment(unittest.TestCase):
     def test_pinned_env_blanks_keys_and_pins_the_tree(self):
         os.environ["SOME_PROVIDER_API_KEY"] = "secret"
         try:
-            env = swarms.pinned_env(Path("/tmp/tree"))
+            env = swarms.pinned_env(FW, Path("/tmp/tree"))
         finally:
             del os.environ["SOME_PROVIDER_API_KEY"]
         self.assertEqual(env["SOME_PROVIDER_API_KEY"], "")
@@ -939,19 +955,16 @@ class Environment(unittest.TestCase):
         self.assertEqual(Path(cmd[0]).name.lower(), shim.name.lower())
         self.assertIn("shim ok", out)
 
-    def test_read_remotes_from_config(self):
+    def test_the_upstream_remote_is_the_repo_itself_not_a_fork_or_a_lookalike(self):
         with tempfile.TemporaryDirectory() as tmp:
-            git = Path(tmp) / ".git"
-            git.mkdir()
-            (git / "config").write_text(
-                '[core]\n\tbare = false\n[remote "upstream"]\n\turl = https://github.com/kyegomez/swarms.git\n'
-                '[remote "origin"]\n\turl = https://github.com/Kpeguero16/swarms.git\n[branch "master"]\n\tremote = origin\n',
-                encoding="utf-8")
-            self.assertEqual(swarms.read_remotes(Path(tmp)), {
-                "upstream": "https://github.com/kyegomez/swarms.git",
-                "origin": "https://github.com/Kpeguero16/swarms.git",
-            })
-            self.assertEqual(swarms.upstream_remote(Path(tmp), swarms.SWARMS), "upstream")
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            for name, url in (("lookalike", "https://github.com/kyegomez/swarms-foo.git"),
+                              ("origin", "https://github.com/Kpeguero16/swarms.git"),
+                              ("upstream", "git@github.com:kyegomez/swarms.git")):
+                subprocess.run(["git", "-C", tmp, "remote", "add", name, url], check=True)
+            self.assertEqual(swarms.upstream_remote(Path(tmp), FW.code.repo), "upstream")
+            with self.assertRaises(SystemExit):
+                swarms.upstream_remote(Path(tmp), FW.docs.repo)
 
     def test_checkout_runs_only_fetch_and_worktree_in_the_main_clone(self):
         """AGENTS.md: other sessions share the main clones, so only fetch and worktree run there."""
@@ -970,7 +983,7 @@ class Environment(unittest.TestCase):
             try:
                 with mock.patch.object(swarms, "git", fake_git), \
                         mock.patch.object(swarms, "upstream_remote", lambda c, r: "upstream"):
-                    made = swarms.checkout(run, [(swarms.SWARMS, "pr:12"), (swarms.SWARMS, "master")])
+                    made = swarms.checkout(run, [(FW.code.repo, "pr:12"), (FW.code.repo, "master")])
             finally:
                 del os.environ["SWARMS_REPO"]
         in_clone = {args[0] for path, args in calls if path == clone}

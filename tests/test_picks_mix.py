@@ -1,19 +1,12 @@
 """Picks reserves lead slots by the mix and lists Kye's issues on every code repo. Offline: gh is faked."""
 from __future__ import annotations
 
-import importlib.util
 import io
-import sys
 import unittest
 from contextlib import redirect_stdout
-from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("swarms_cli_mix", ROOT / "skills/swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-sys.modules["swarms_cli_mix"] = swarms
-spec.loader.exec_module(swarms)
+from _load import swarms
 
 
 class Slots(unittest.TestCase):
@@ -48,7 +41,7 @@ class KyeIssues(unittest.TestCase):
                      "createdAt": "2026-12-06T16:00:00Z", "additions": 4, "deletions": 1}]
 
         with mock.patch.object(swarms, "gh", fake):
-            found = swarms.open_kye_issues(swarms.PROFILES["api"])
+            found = swarms.open_kye_issues(swarms.TARGETS["api"])
         self.assertEqual([(i["number"], [p["number"] for p in i["prs"]]) for i in found], [(3, [50]), (1, [])])
         self.assertTrue(all(API in c and "kyegomez" in c for c in calls if c[0] == "issue"))
 

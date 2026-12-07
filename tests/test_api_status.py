@@ -2,21 +2,16 @@
 from __future__ import annotations
 
 import datetime as dt
-import importlib.util
+import subprocess
 import io
 import os
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("swarms_cli_api", ROOT / "skills/swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-sys.modules["swarms_cli_api"] = swarms
-spec.loader.exec_module(swarms)
+from _load import swarms
 
 API = "The-Swarm-Corporation/Swarms-API"
 NOW = swarms.now_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -91,8 +86,9 @@ class Doctor(unittest.TestCase):
             if args[:2] == ("api", "rate_limit") else swarms.USER
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            (t / "docs/.git").mkdir(parents=True)  # the API docs clone's only remote is origin, at the org
-            (t / "docs/.git/config").write_text('[remote "origin"]\n\turl = https://github.com/The-Swarm-Corporation/swarms-api-docs.git\n')
+            subprocess.run(["git", "init", "-q", str(t / "docs")], check=True)  # the API docs clone's only remote is
+            subprocess.run(["git", "-C", str(t / "docs"), "remote", "add", "origin",  # origin, at the org
+                            "https://github.com/The-Swarm-Corporation/swarms-api-docs.git"], check=True)
             env = {"SWARMS_TASKS": tmp, "SWARMS_REPO": str(t / "no"), "SWARMS_DOCS_REPO": str(t / "no"),
                    "SWARMS_API_REPO": str(t / "no"), "SWARMS_API_DOCS_REPO": str(t / "docs")}
             out = io.StringIO()
