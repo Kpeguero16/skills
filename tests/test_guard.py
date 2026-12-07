@@ -1,7 +1,6 @@
 """Tests for claude/hooks/guard.py, against throwaway git repos with swarms-like remotes."""
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
 import tempfile
@@ -9,10 +8,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("guard", ROOT / "claude/hooks/guard.py")
-guard = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(guard)
+from _load import ROOT, script
+
+guard = script("guard", ROOT / "claude/hooks/guard.py")
 
 
 def git(cwd, *args):

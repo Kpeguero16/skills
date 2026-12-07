@@ -15,7 +15,7 @@ A target is a code repo and the docs repo that describes it. Each target's repos
 
 Every command takes `--target NAME`. Without it, the target is the one whose code or docs repo a remote of the working tree names, or of `--tree` when the command has one. Outside any target's tree it is `framework`. An unknown name fails with a list of the known ones. The `--repo swarms` choice means the target's code repo.
 
-`status`, `ledger sync` and `doctor` cover every target, whichever one is active. They read each PR's facts from the profile of the repo it's in. `rules` covers every target too, unless `--target` names one.
+`status`, `ledger sync` and `doctor` cover every target, whichever one the command names. They read each PR's facts from the profile of the repo it's in. `rules` covers every target too, unless `--target` names one.
 
 ## Commands
 

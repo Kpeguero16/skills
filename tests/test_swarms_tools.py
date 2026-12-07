@@ -807,7 +807,8 @@ class PublishFlow(unittest.TestCase):
         (self.task / "publish.json").write_text(json.dumps({**self.manifest, "target": "framework"}), encoding="utf-8")
         question = Path(self.tmp.name) / "question.md"  # every text, but no rules lines
         question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8")
-                                        for n in ("pr_title.txt", "pr_body.md", "docs_title.txt", "docs_body.md")))
+                                        for n in ("pr_title.txt", "pr_body.md", "docs_title.txt", "docs_body.md")),
+                        encoding="utf-8")
         approve = ["publish", "approve", str(self.task), "--question", str(question), "--answer", "Approve"]
         with self.assertRaises(SystemExit) as stop:
             swarms.main([*approve, "--target", "api"])

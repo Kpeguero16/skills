@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from _load import target
+from _load import ROOT, swarms, target
+
+DEMO = target.load(ROOT / "tests/fixtures/profiles")["demo"]
 
 
 class RepoIdentity(unittest.TestCase):
@@ -31,13 +33,17 @@ class RepoIdentity(unittest.TestCase):
             "https://github.com/x/kyegomez-swarms": "x/kyegomez-swarms",
             "https://github.com/kyegomez/swarms#readme": "kyegomez/swarms",
             "https://github.com/kyegomez/swarms?tab=readme-ov-file": "kyegomez/swarms",
+            "ssh://git@ssh.github.com:443/kyegomez/swarms.git": "kyegomez/swarms",
+            "kyegomez/swarms/pull/5": "kyegomez/swarms",
+            "../base/Kpeguero16/swarms-tasks.git": "kpeguero16/swarms-tasks",
         }
         for spelling, want in spellings.items():
             with self.subTest(spelling):
                 self.assertEqual(target.repo_of(spelling), want)
 
     def test_what_names_no_repo_gives_nothing(self):
-        for spelling in ("", "swarms", "origin", "https://github.com/kyegomez", "C:\\swarms"):
+        for spelling in ("", "swarms", "origin", "https://github.com/kyegomez", "C:\\swarms",
+                         "https://gitlab.com/kyegomez/swarms", "git@gitlab.com:kyegomez/swarms.git"):
             with self.subTest(spelling):
                 self.assertEqual(target.repo_of(spelling), "")
 
@@ -84,6 +90,27 @@ class CodeTrees(unittest.TestCase):
     def test_other_trees_belong_to_no_target(self):
         self.assertEqual(self.of(tree(self.tmp / "a", "https://github.com/kyegomez/swarms-foo")), ("", ""))
         self.assertEqual(self.of(self.tmp), ("", ""))  # not a git repo
+
+
+class FixtureTarget(unittest.TestCase):
+    """swarms.py follows the Target it's handed, here one built from tests/fixtures/profiles/demo.json."""
+
+    def test_the_test_budget_reads_the_targets_folders_and_floor(self):
+        self.assertEqual(swarms.budget_for(DEMO, [("src/a.py", 3), ("spec/t.py", 4), ("swarms/x.py", 9)]), (3, 4, 5))
+
+    def test_the_labels_line_uses_the_targets_types_areas_and_ai_label(self):
+        self.assertEqual(swarms.labels_line(DEMO, "[FEAT][X][Y]", ["src/core/a.py"]),
+                         "Labels: enhancement, core, made-by-ai")
+
+    def test_the_disclosure_rule_is_the_targets(self):
+        self.assertEqual(swarms.disclosure_problem(DEMO, "Made with Claude Code (Claude Opus 5.5, claude-opus-5-5)"), "")
+        self.assertIn("no model ID", swarms.disclosure_problem(DEMO, "Made with Claude Code"))
+        self.assertIn("'Made with'", swarms.disclosure_problem(DEMO, "🤖 Generated with Claude Code"))
+
+    def test_the_issue_link_sits_in_the_targets_first_lines(self):
+        self.assertIsNotNone(swarms.issue_ref(DEMO, "Labels: x\nFixes #4\n"))
+        self.assertIsNone(swarms.issue_ref(DEMO, "Labels: x\n\nWhy\nFixes #4\n"))
+        self.assertIsNone(swarms.issue_ref(DEMO, "Closes #4\n"))
 
 
 class Profiles(unittest.TestCase):

@@ -1,0 +1,37 @@
+{
+  "label": "Demo",
+  "maintainer": "someone",
+  "code": {
+    "repo": "example/demo",
+    "label": "Demo",
+    "short": "demo",
+    "base": "trunk",
+    "clone": {"env": "DEMO_REPO", "default": "Documents/Programming/demo"},
+    "package": "demo",
+    "marker": "src/demo/core.py",
+    "source": "src",
+    "tests": "spec",
+    "examples": "samples",
+    "noise_checks": ["Flaky lint"],
+    "guidance": ["AGENTS.md"]
+  },
+  "docs": {
+    "repo": "example/demo-docs",
+    "label": "Demo docs",
+    "short": "demo-docs",
+    "base": "main",
+    "clone": {"env": "DEMO_DOCS_REPO", "default": "Documents/Programming/demo-docs"},
+    "noise_checks": [],
+    "guidance": ["AGENTS.md"]
+  },
+  "title_types": {"FIX": "bug", "FEAT": ["enhancement", "feature"]},
+  "labels": {"mode": "body-line", "ai": "made-by-ai", "areas": {"core": ["src/core/"]}},
+  "issue_link": ["Fixes"],
+  "issue_link_lines": 2,
+  "docs_rule": "docs-pr",
+  "proof": "offline-run",
+  "ci": "base",
+  "body_edit": "gh-pr-edit",
+  "test_budget": {"floor": 5},
+  "disclosure": {"prefix": "Made with", "model_id": true}
+}

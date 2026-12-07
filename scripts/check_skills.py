@@ -25,9 +25,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS = ROOT / "skills"
-spec = importlib.util.spec_from_file_location("swarms_cli", SKILLS / "swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(swarms)
+SCRIPTS = SKILLS / "swarms-tools/scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import target  # noqa: E402  (each target's facts, as swarms.py and the hooks read them)
+
+swarms = sys.modules.get("swarms_cli")  # the tests load swarms.py once under this name; share that copy
+if swarms is None:
+    spec = importlib.util.spec_from_file_location("swarms_cli", SCRIPTS / "swarms.py")
+    swarms = sys.modules["swarms_cli"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(swarms)
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -67,12 +74,12 @@ LINK = re.compile(r"\.\./([a-z0-9-]+)/([A-Za-z0-9_./-]*)")
 def link_errors(rel: str, body: str) -> list[str]:
     """Each ../<skill>/<path> must name a skill in this repo, and the file or folder after it must exist."""
     errors = []
-    for target, rest in sorted(set(LINK.findall(body))):
+    for skill, rest in sorted(set(LINK.findall(body))):
         rest = rest.rstrip(".")  # a path that ends a sentence
-        if not (SKILLS / target).is_dir():
-            errors.append(f"{rel}: names ../{target}/, which isn't a skill in this repo")
-        elif rest and not (SKILLS / target / rest).exists():
-            errors.append(f"{rel}: names ../{target}/{rest}, which doesn't exist")
+        if not (SKILLS / skill).is_dir():
+            errors.append(f"{rel}: names ../{skill}/, which isn't a skill in this repo")
+        elif rest and not (SKILLS / skill / rest).exists():
+            errors.append(f"{rel}: names ../{skill}/{rest}, which doesn't exist")
     return errors
 
 
@@ -131,7 +138,7 @@ def cli_errors(rel: str, body: str, parser: argparse.ArgumentParser) -> list[str
 @functools.cache
 def upstream_patterns() -> list[tuple[re.Pattern, str]]:
     """Built on first use, so a broken profile fails the skills check and not every import of this module."""
-    pairs = sorted({(kind, label) for t in swarms.TARGETS.values() for kind, labels in t.title_types.items()
+    pairs = sorted({(kind, label) for t in target.load().values() for kind, labels in t.title_types.items()
                     for label in labels})
     pair = "|".join(rf"\b{kind}\b[`\s|,]{{1,6}}(?:is\s+)?`?{label}\b`?" for kind, label in pairs)
     # One pair in a table row, a pair with the label in backticks, or two pairs in a row, is the table.

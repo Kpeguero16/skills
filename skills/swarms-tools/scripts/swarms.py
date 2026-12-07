@@ -699,18 +699,18 @@ def pr_facts(url: str) -> dict:
     repo = "/".join(url.split("/")[3:5])
     n = pr["number"]
     me = USER.lower()
-    profile, block = TARGETS.owning(repo)
-    pr["repo"], pr["target"] = repo, profile.name if profile else ""
+    owner, side = TARGETS.owning(repo)
+    pr["repo"], pr["target"] = repo, owner.name if owner else ""
     pr["checks"] = check_results(pr.pop("statusCheckRollup", None), repo)
     signals: list[str] = []
     hint = "wait"
 
     # A target whose profile says ci "none" has no CI that runs, so checks count neither for nor against a PR.
-    counted = not profile or profile.ci != "none"
+    counted = not owner or owner.ci != "none"
     failing = [c["name"] for c in pr["checks"] if c["result"] == "fail" and counted]
     pending = [c["name"] for c in pr["checks"] if c["result"] == "pending" and counted]
     pr_caused, also_on_base = [], []
-    if failing and block:
+    if failing and side:
         base_checks = default_branch_checks(repo)
         for name in failing:
             (also_on_base if base_checks.get(name) == "fail" else pr_caused).append(name)
@@ -748,7 +748,7 @@ def pr_facts(url: str) -> dict:
     last = parse_ts(humans[-1][2]) if humans else parse_ts(pr["updatedAt"])
     pr["age_days"] = round((now_utc() - parse_ts(pr["createdAt"])).total_seconds() / 86400, 1)
     pr["idle_days"] = round((now_utc() - last).total_seconds() / 86400, 1)
-    ai_label = profile.ai_label if profile else ""  # empty when the repo has no AI label
+    ai_label = owner.ai_label if owner else ""  # empty when the repo has no AI label
     pr["has_ai_label"] = any(label["name"] == ai_label for label in pr.get("labels") or []) if ai_label else None
 
     # Drift: commits on the base since the branch point that touch this PR's files.
@@ -766,8 +766,8 @@ def pr_facts(url: str) -> dict:
 
     # A docs PR waits for the swarms PR it documents.
     pr["waits_on"] = []
-    code_repo = profile.code.repo if profile else None
-    if profile and block is profile.docs:
+    code_repo = owner.code.repo if owner else None
+    if owner and side is owner.docs:
         body = pr.get("body") or ""
         nums = set(re.findall(rf"github\.com/{re.escape(code_repo)}/pull/(\d+)", body))
         nums |= set(re.findall(rf"\b{re.escape(code_repo)}#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
@@ -781,7 +781,7 @@ def pr_facts(url: str) -> dict:
             pr["waits_on"].append({"pr": f"{code_repo}#{num}", "state": state})
 
     gone = None
-    if pr.get("deletions", 0) >= 3 and block:
+    if pr.get("deletions", 0) >= 3 and side:
         try:
             gone = superseded(repo, n, base)
         except GhError as e:
@@ -809,7 +809,7 @@ def pr_facts(url: str) -> dict:
     if pr["base_touched_files"]:
         # Master moves daily, so this alone isn't a rebase; GitHub's mergeable state decides that.
         signals.append(f"{base} changed {', '.join(pr['base_touched_files'])} since the branch point")
-    if profile and block is profile.code and pr["has_ai_label"] is False:
+    if owner and side is owner.code and pr["has_ai_label"] is False:
         signals.append(f"missing the {ai_label} label")
     pr["ready"] = (
         not pr.get("isDraft") and pr.get("mergeable") == "MERGEABLE"
@@ -1344,12 +1344,12 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
     marked = 0
     for row in rows:
         m = re.fullmatch(r"issue #(\d+)", row.get("source") or "")
-        profile = TARGETS.get(row.get("target") or DEFAULT_TARGET)  # the issue number is in the row's target
-        if not m or not profile or row.get("pr") or row.get("state") in CLOSED_PICK_STATES \
+        owner = TARGETS.get(row.get("target") or DEFAULT_TARGET)  # the issue number is in the row's target
+        if not m or not owner or row.get("pr") or row.get("state") in CLOSED_PICK_STATES \
                 or (row.get("listed") or "") < since.isoformat():
             continue
         try:
-            issue = gh("issue", "view", m.group(1), "--repo", profile.code.repo,
+            issue = gh("issue", "view", m.group(1), "--repo", owner.code.repo,
                        "--json", "createdAt,closedByPullRequestsReferences")
             prs = [gh("pr", "view", ref["url"], "--json", "number,author,createdAt")
                    for ref in issue.get("closedByPullRequestsReferences") or []]
@@ -2710,7 +2710,7 @@ def cmd_prs_today(a):
 def cmd_checkout(a):
     items = []
     for spec in a.targets:
-        repo = a.t.docs.repo if spec.startswith("docs#") else a.t.code.repo
+        repo = a.t.repo_for("docs" if spec.startswith("docs#") else "code").repo  # a branch named docs is code
         ref = spec.split("#", 1)[1] if "#" in spec else spec
         items.append((repo, f"pr:{ref}" if ref.isdigit() else ref))
     if not items:  # every target's facts JSON in the run, as prs-today names them
@@ -2826,7 +2826,7 @@ def ci_report(repo: str, number: int) -> tuple[list[str], int]:
 
 
 def cmd_ci(a):
-    repo = {"swarms": a.t.code.repo, "docs": a.t.docs.repo}[a.repo]
+    repo = a.t.repo_for(a.repo).repo
     deadline = time.monotonic() + a.wait * 60
     while a.wait and time.monotonic() < deadline and any(
         still_running(repo, c)
@@ -2917,7 +2917,7 @@ def cmd_ledger(a):
         rows = read_ledger(path) if path else ledger_rows()
         for other in a.add or []:
             rows = merge_ledgers(rows, read_ledger(Path(other)))
-        print(ledger_stats(rows, a.days, {"swarms": a.t.code.repo, "docs": a.t.docs.repo}.get(a.repo)))
+        print(ledger_stats(rows, a.days, None if a.repo == "all" else a.t.repo_for(a.repo).repo))
 
 
 def cmd_scan(a):
@@ -2960,7 +2960,7 @@ def cmd_leads(a):
 
 
 def cmd_merged(a):
-    repo = a.t.docs.repo if a.repo == "docs" else a.t.code.repo
+    repo = a.t.repo_for(a.repo).repo
     types = {kind.upper() for kind in a.type or []}
     prs = [p for p in merged_prs(repo, a.days) if not types or pr_type(p["title"]) in types]
     print(f"# {len(prs)} PRs merged into {repo} in the last {a.days} days, newest first; tests and examples left out of the files")
@@ -3107,7 +3107,7 @@ def cmd_outside_claims(a):
 
 
 def cmd_competition(a):
-    repo = a.t.docs.repo if a.repo == "docs" else a.t.code.repo
+    repo = a.t.repo_for(a.repo).repo
     rows = competition(repo, a.terms, a.removed, set(a.allow or []))
     if not rows:
         print("none")
@@ -3129,11 +3129,11 @@ def _unlock_and_retry(func, path, _exc):
 def remove_clone(path: Path) -> None:
     """Delete a folder that holds git clones. Windows won't delete git's read-only pack files until
     they're writable, and reaches a path past 260 characters only through the \\\\?\\ prefix."""
-    target = str(path)
-    if os.name == "nt" and not target.startswith("\\\\"):
-        target = "\\\\?\\" + target
+    long_path = str(path)
+    if os.name == "nt" and not long_path.startswith("\\\\"):
+        long_path = "\\\\?\\" + long_path
     hook = "onexc" if sys.version_info >= (3, 12) else "onerror"
-    shutil.rmtree(target, **{hook: _unlock_and_retry})
+    shutil.rmtree(long_path, **{hook: _unlock_and_retry})
 
 
 def cmd_snapshot(a):
@@ -3450,7 +3450,7 @@ def can_label(repo: str) -> bool:
 
 
 def cmd_open_issue(a):
-    fails, done = open_draft(a.t, Path(a.draft), a.t.docs.repo if a.repo == "docs" else a.t.code.repo, a.label or [])
+    fails, done = open_draft(a.t, Path(a.draft), a.t.repo_for(a.repo).repo, a.label or [])
     print("\n".join(f"FAIL {a.draft} {f}" for f in fails) or done)
     return 1 if fails else 0
 
@@ -4039,7 +4039,6 @@ def main(argv=None) -> int:
         raise SystemExit(f"FAIL unknown target {a.target!r}; the known targets are {', '.join(TARGETS)}")
     a.t = TARGETS[a.target] if a.target_given else (
         TARGETS.of_tree(Path(tree) if tree else Path.cwd())[0] or TARGETS[DEFAULT_TARGET])
-    a.target = a.t.name
     if hasattr(a, "base") and a.command in ("test-budget", "copies", "style"):
         a.base = a.base or f"upstream/{a.t.code.base}"
     if getattr(a, "cmd", None) and a.cmd[:1] == ["--"]:

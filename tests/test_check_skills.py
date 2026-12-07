@@ -1,14 +1,11 @@
 """Unit tests for scripts/check_skills.py."""
 from __future__ import annotations
 
-import importlib.util
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("check_skills", ROOT / "scripts/check_skills.py")
-check_skills = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check_skills)
+from _load import ROOT, script
+
+check_skills = script("check_skills", ROOT / "scripts/check_skills.py")
 
 
 class Links(unittest.TestCase):

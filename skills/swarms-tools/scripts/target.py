@@ -78,6 +78,10 @@ class Target:
     def repos(self) -> tuple[Repo, Repo]:
         return self.code, self.docs
 
+    def repo_for(self, kind: str) -> Repo:
+        """The docs repo for "docs", else the code repo: how a command's --repo or a docs#N argument picks one."""
+        return self.docs if kind == "docs" else self.code
+
     def side(self, spelling: str) -> Repo | None:
         """This Target's code or docs repo that the spelling names, or None."""
         return next((r for r in self.repos if r.named_by(spelling)), None)
@@ -160,26 +164,37 @@ def load(folder: Path = PROFILES_DIR) -> Targets:
     return out
 
 
+GITHUB_HOSTS = ("github.com", "www.github.com", "ssh.github.com")
+# The third part of a GitHub path that leaves the repo, as in OWNER/REPO/pull/5.
+GITHUB_ROUTES = {"pull", "pulls", "issues", "tree", "blob", "commit", "commits", "compare", "actions", "releases"}
+
+
 def repo_of(spelling: str) -> str:
     """The repo a URL, remote, path or OWNER/REPO names, as lower-case owner/repo; "" when it names none.
 
-    A GitHub URL in any form names the two parts after the host, so a PR or issue URL names its repo. A local
-    path, Windows or POSIX, names its last two folders, which is how a test's bare repo stands in for a remote.
+    A URL or scp-style remote names a repo only on GitHub, as the two parts after the host, so a PR or issue URL
+    names its repo and a GitLab mirror names none. OWNER/REPO/pull/5 names OWNER/REPO. A local path, Windows or
+    POSIX, names its last two folders, which is how a test's bare repo stands in for a remote.
     """
     text = (spelling or "").strip().replace("\\", "/")
     drive = re.match(r"[A-Za-z]:/", text)
-    url = None if drive else re.match(r"([a-z][a-z0-9+.-]*)://[^/]*/(.*)", text, re.I)
-    scp = None if drive or url else re.match(r"(?:[^@/\s]+@)?[^/:\s]+:(?!/)(.*)", text)
+    url = None if drive else re.match(r"([a-z][a-z0-9+.-]*)://(?:[^@/]*@)?([^/:]*)(?::\d+)?/(.*)", text, re.I)
+    scp = None if drive or url else re.match(r"(?:[^@/\s]+@)?([^/:\s]+):(?!/)(.*)", text)
     web = lambda path: re.split(r"[?#]", path, maxsplit=1)[0].split("/")  # a URL's query or #fragment isn't the repo
+    on_github = lambda host: host.lower() in GITHUB_HOSTS
     if url and url.group(1).lower() != "file":
-        parts = web(url.group(2))[:2]
+        parts = web(url.group(3))[:2] if on_github(url.group(2)) else []
     elif scp:
-        parts = web(scp.group(1))[:2]
-    elif text.lower().startswith("github.com/"):
-        parts = web(text)[1:3]
+        parts = web(scp.group(2))[:2] if on_github(scp.group(1)) else []
     else:
-        parts = [p for p in (url.group(2) if url else text).split("/") if p]
-        parts = parts if len(parts) == 2 and not text.startswith("/") else parts[-2:]
+        parts = [p for p in (url.group(3) if url else text).split("/") if p]
+        local = bool(drive or url or text.startswith(("/", ".")))
+        if not local and len(parts) > 2 and "." in parts[0]:  # HOST/OWNER/REPO, as GH_REPO and gh -R take it
+            parts = web("/".join(parts))[1:3] if on_github(parts[0]) else []
+        elif not local and len(parts) > 2 and parts[2] in GITHUB_ROUTES:
+            parts = parts[:2]
+        else:
+            parts = parts[-2:]
     parts = [p for p in parts if p]
     if len(parts) != 2:
         return ""

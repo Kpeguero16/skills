@@ -333,12 +333,12 @@ def is_push(words: list[str], cwd: Path) -> bool:
         git_parts(words, cwd)[1] == "push"
 
 
-def push_gate(cwd: Path, target: str) -> str:
+def push_gate(cwd: Path, name: str) -> str:
     """Run test-budget and style on a target worktree's commits; return the failures, or ''."""
     top = run_git(cwd, "rev-parse", "--show-toplevel") or str(cwd)
     failed = []
     for check in ("test-budget", "style"):
-        p = subprocess.run([sys.executable, str(SWARMS_TOOLS), check, "--tree", top, "--target", target],
+        p = subprocess.run([sys.executable, str(SWARMS_TOOLS), check, "--tree", top, "--target", name],
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         if p.returncode != 0:
             failed.append(f"$ swarms.py {check} --tree {top}\n{(p.stdout + p.stderr).strip()}")
@@ -385,13 +385,13 @@ def python_problem(words: list[str], exe: str, command: str, assigned: dict[str,
     package = tree.code.package
     if exe not in ("python", "py"):
         return True  # pytest, uv and uvx run the tree's code
-    kind, target = python_target(words)
+    kind, what = python_target(words)
     if kind == "-m":
-        return target.split(".")[0] in TEST_MODULES | {package}
+        return what.split(".")[0] in TEST_MODULES | {package}
     if kind in ("-c", "-"):  # the code is inline or in a heredoc, so the command text shows its imports
         return bool(imports(package).search(command))
-    script = re.sub(r"\$\{?(\w+)\}?", lambda m: assigned.get(m.group(1), m.group(0)), target)
-    if Path(script).name == "swarms.py" or target in ("$T", "${T}"):
+    script = re.sub(r"\$\{?(\w+)\}?", lambda m: assigned.get(m.group(1), m.group(0)), what)
+    if Path(script).name == "swarms.py" or what in ("$T", "${T}"):
         return False
     path = local_path(cwd, script)
     top = run_git(path.parent, "rev-parse", "--show-toplevel")
