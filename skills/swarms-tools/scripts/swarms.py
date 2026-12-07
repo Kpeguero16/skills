@@ -76,6 +76,12 @@ def dropped_note(brief: str | None) -> Path | None:
     return note if note.is_file() else None
 
 
+def lead_slug(lead) -> str:
+    """A lead's file name without its number, in one spelling: 2-Agent_Run.md and 5-agent-run.md match."""
+    stem = re.sub(r"^\d+-", "", Path(clean_cell(lead)).stem) if clean_cell(lead) else ""
+    return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
+
+
 def ledger_path() -> Path:
     return tasks_dir() / "daily-opportunities" / "outcomes.tsv"
 
@@ -851,8 +857,10 @@ def write_ledger(path: Path, rows: list[dict]) -> None:
 
 
 PICK_FIELDS = ("listed", "item", "source", "est_lines")
+# A pick in one of these states is settled: nobody opens a PR for it, and nobody looks it up again.
+CLOSED_PICK_STATES = ("taken", "dropped")
 
-# The sources swarms-picks step 4 lists; stats group by the first word, so one spelling per kind.
+# The sources swarms-picks step 6 lists; stats group by the first word, so one spelling per kind.
 SOURCE_FORMS = [r"issue #\d+", r"old issue #\d+", r"meeting \d{4}-\d{2}-\d{2}", "bounty", "kye request",
                 "bug found by reading", "bug found by running", "deletion", "lint lead", r"sibling of #\d+",
                 "style rule", "speed"]
@@ -860,7 +868,7 @@ SOURCE_ALIASES = re.compile(r"(?:kye(?:'s)?[ -]issue|kyegomez/swarms|issue)\s*#\
 
 
 def source_form(text) -> str:
-    """The source in its swarms-picks step 4 spelling, or an empty string when it has none."""
+    """The source in its swarms-picks step 6 spelling, or an empty string when it has none."""
     text = clean_cell(text).lower().rstrip(".")
     alias = SOURCE_ALIASES.fullmatch(text)
     if alias:
@@ -875,6 +883,15 @@ def brief_key(brief) -> str:
         return ""
     path = Path(brief).expanduser()
     return os.path.normpath(str(path if path.is_absolute() else swarms_clone() / path))
+
+
+def dropped_row(rows: list[dict], source, lead) -> dict | None:
+    """The dropped row for the same issue or the same lead slug, so a dropped item isn't listed again."""
+    issue = re.search(r"issue #(\d+)", source_form(source))
+    slug = lead_slug(lead)
+    return next((r for r in rows if r.get("state") == "dropped" and (
+        (issue and re.search(rf"issue #{issue.group(1)}$", r.get("source") or ""))
+        or (slug and lead_slug(r.get("brief")) == slug))), None)
 
 
 def pick_for(rows: list[dict], brief) -> dict | None:
@@ -945,7 +962,7 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
     marked = 0
     for row in rows:
         m = re.fullmatch(r"issue #(\d+)", row.get("source") or "")
-        if not m or row.get("pr") or row.get("state") in ("taken", "dropped") or (row.get("listed") or "") < since.isoformat():
+        if not m or row.get("pr") or row.get("state") in CLOSED_PICK_STATES or (row.get("listed") or "") < since.isoformat():
             continue
         try:
             issue = gh("issue", "view", m.group(1), "--repo", SWARMS, "--json", "createdAt,closedByPullRequestsReferences")
@@ -1054,9 +1071,10 @@ def ledger_sync(path: Path, since: dt.date | None) -> tuple[int, int]:
                 updated += 1
             merged_at = parse_ts(p.get("mergedAt"))
             state = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}[p["state"]]
-            # GitHub owns these columns.
+            # GitHub owns these columns, except that an owner thread's drop stands until the PR merges.
+            kept = "dropped" if row.get("state") == "dropped" and state != "merged" else state
             row.update(pr=key, type=pr_type(p["title"]), opened=local(created),
-                       lines=str(p["additions"] + p["deletions"]), state=state, merged=local(merged_at),
+                       lines=str(p["additions"] + p["deletions"]), state=kept, merged=local(merged_at),
                        hours=str(round((merged_at - created).total_seconds() / 3600, 1)) if merged_at else "",
                        closed=local(parse_ts(p.get("closedAt"))) if state == "closed" else "")
             # These only fill gaps, so the picks run's values and hand edits survive.
@@ -1103,12 +1121,12 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     lines += [""] + table("Type", lambda r: r.get("type", ""))
     lines += [""] + table("Size (lines changed)", lambda r: size_bucket(int(r.get("lines") or 0)), [b for _, b in SIZE_BUCKETS])
     lines += [""] + table("Source", lambda r: ((r.get("source") or "unknown").split() or ["unknown"])[0])
-    never = [r for r in rows if not r.get("pr") and r.get("state") not in ("taken", "dropped")]
+    never = [r for r in rows if not r.get("pr") and r.get("state") not in CLOSED_PICK_STATES]
     lines += ["", f"Listed but never opened: {len(never)}."]
-    dropped = [r for r in rows if not r.get("pr") and r.get("state") == "dropped"]
+    dropped = [r for r in rows if r.get("state") == "dropped"]
     if dropped:
         lines += ["", f"Dropped at the spec step: {len(dropped)}."]
-        lines += [f"- {r['item']}: {r.get('reason', '')}" for r in dropped]
+        lines += [f"- {r['pr'] + ' ' if r.get('pr') else ''}{r['item']}: {r.get('reason', '')}" for r in dropped]
     taken = [r for r in rows if not r.get("pr") and r.get("state") == "taken"]
     if taken:
         waits = [float(r["hours"]) for r in taken if r.get("hours")]
@@ -1129,16 +1147,12 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     return "\n".join(lines)
 
 
-def last_status() -> dt.date:
-    """The day of the last morning status before today, from tasks/pr-status; yesterday when there is none."""
-    today = dt.date.today()
-    days = [dt.date.fromisoformat(f.stem) for f in (tasks_dir() / "pr-status").glob("????-??-??.*")
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)]
-    return max((d for d in days if d < today), default=today - dt.timedelta(days=1))
+# The morning status started asking why Kye closed a PR on this day; earlier closes keep the reason sync stored.
+REASONS_START = dt.date(2026, 12, 5)
 
 
-def unexplained(rows: list[dict], since: dt.date) -> list[dict]:
-    """PRs closed on or after since with no reason from Kye and no answer from Khalil."""
+def unexplained(rows: list[dict], since: dt.date = REASONS_START) -> list[dict]:
+    """PRs closed on or after since with no reason from Kye and no answer from Khalil, until one is stored."""
     return [r for r in rows if r.get("state") == "closed" and r.get("reason", "") in ("", NO_COMMENT)
             and (r.get("closed") or "")[:10] >= since.isoformat()]
 
@@ -1568,11 +1582,23 @@ def load_manifest(task: Path) -> dict:
     return m
 
 
+GATE_QUESTION = "text-gate.md"  # the text gate question, as Khalil saw it
+
+
 def approved_files(m: dict) -> list[str]:
     files = ["publish.json"]  # where it posts and how it's announced are part of what Khalil approved
     for pr in m["prs"]:
         files += [pr["title"], pr["body"]] + ([pr["relabel_body"]] if pr.get("relabel_body") else [])
+    if m.get("approval"):
+        files.append(GATE_QUESTION)
     return list(dict.fromkeys(files))
+
+
+def missing_from_question(task: Path, m: dict, question: str) -> list[str]:
+    """The titles and bodies the text gate question didn't show in full."""
+    flat = lambda text: " ".join(text.split())
+    return [name for pr in m["prs"] for name in (pr["title"], pr["body"])
+            if flat((task / name).read_text(encoding="utf-8")) not in flat(question)]
 
 
 def texts(pr: dict) -> list[str]:
@@ -1660,8 +1686,9 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
         want = dict(line.split("  ", 1)[::-1] for line in approved.read_text(encoding="utf-8").splitlines() if "  " in line)
         bad = [f for f in approved_files(m) if f not in want or not (task / f).exists() or sha256(task / f) != want[f]]
         say("FAIL" if bad else "PASS", f"approved text changed or missing: {', '.join(bad)}" if bad else "approved text and publish.json unchanged")
-    if m.get("approved_by") == "sol":  # full send is gone: only Khalil approves PR text
-        say("FAIL", "the recorded approval is Sol's; ask Khalil at the text gate, then run `publish approve`")
+    if not (m.get("approval") or {}).get("answer"):  # only Khalil approves PR text; Sol's APPROVE is not an answer
+        say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
+                    "`publish approve --question <file> --answer <his reply>`")
     lines += issue_checks(task, m)
     for pr in m["prs"]:
         repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
@@ -2191,35 +2218,41 @@ def cmd_ledger(a):
             raise SystemExit(f"FAIL source {a.source!r} isn't one of the swarms-picks forms: "
                              "issue #N, old issue #N, meeting YYYY-MM-DD, bounty, kye request, bug found by reading, "
                              "bug found by running, deletion, lint lead, sibling of #N, style rule, speed")
-        note = dropped_note(a.brief)
-        if note and not a.pr:
-            raise SystemExit(f"FAIL this item was dropped before, for the reason in {note}. "
-                             "Take it out of the report and delete its brief, unless that reason is gone.")
         rows = read_ledger(path)
+        dropped = None if a.pr else dropped_row(rows, a.source, a.brief)
+        note = None if a.pr else dropped_note(a.brief)
+        if dropped or note:
+            why = f"{dropped.get('pr') or dropped['item']}: {dropped.get('reason')}" if dropped else f"the reason in {note}"
+            raise SystemExit(f"FAIL this item was dropped before ({why}). "
+                             "Take it out of the report and delete its lead, unless that reason is gone.")
         row = ledger_upsert(rows, listed=a.listed or dt.date.today().isoformat(), item=a.item, source=a.source,
                             type=a.type or pr_type(a.item or ""), est_lines=a.est, pr=a.pr, brief=a.brief,
                             state="listed" if not a.pr else None)
         write_ledger(path, rows)
         print("\t".join(row.get(c, "") for c in LEDGER_COLUMNS))
     elif a.action == "unexplained":
-        since = dt.date.fromisoformat(a.since) if a.since else last_status()
+        since = dt.date.fromisoformat(a.since) if a.since else REASONS_START
         found = unexplained(read_ledger(path), since)
         print("\n".join(f"{r['pr']} closed {r['closed']}: {r.get('item', '')}" for r in found)
               or f"No PR closed without a reason since {since}.")
     elif a.action == "reason":
         rows = read_ledger(path)
-        # --brief is an item dropped at the spec step: its DROPPED.md comes first, and the row becomes dropped.
-        row = (next((r for r in rows if a.pr and r.get("pr") == a.pr), None) if a.pr
-               else pick_for(rows, a.brief) if dropped_note(a.brief) else None)
+        if a.pr:
+            row = next((r for r in rows if r.get("pr") == a.pr), None)
+        else:  # an item dropped at the spec step: its DROPPED.md comes first
+            row = pick_for(rows, a.brief) if dropped_note(a.brief) else None
         if row is None or not clean_cell(a.reason):
             raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077, "
-                             f"or --brief for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
+                             f"or --lead for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
+        if row.get("reason") not in ("", NO_COMMENT) and not a.force:
+            raise SystemExit(f"FAIL {a.pr or row['item']} already has a reason: {row['reason']!r}. "
+                             "Add --force to replace it.")
         reason = clean_cell(a.reason)
         row["reason"] = "unknown" if reason.lower().rstrip(".") == "unknown" else reason
-        if not a.pr:
+        if a.dropped or not a.pr:
             row["state"] = "dropped"
         write_ledger(path, rows)
-        print(f"{row['pr']}: {row['reason']}")
+        print(f"{row.get('pr') or row['item']}: {row['reason']}")
     elif a.action == "stats":
         rows = read_ledger(path)
         for other in a.add or []:
@@ -2519,13 +2552,22 @@ def cmd_publish(a):
         return 0
     m = load_manifest(task)
     if a.action == "approve":
-        missing = [f for f in approved_files(m) if not (task / f).exists()]
+        missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
         if missing:
             raise SystemExit(f"FAIL missing {', '.join(missing)}")
+        question = Path(a.question).read_text(encoding="utf-8") if a.question and Path(a.question).is_file() else ""
+        unseen = missing_from_question(task, m, question)
+        if unseen:
+            raise SystemExit(f"FAIL the --question file doesn't show {', '.join(unseen)} in full; "
+                             "the text gate question must show every title and body")
+        if not clean_cell(a.answer):
+            raise SystemExit("FAIL --answer must hold Khalil's reply to the text gate question, word for word")
+        (task / GATE_QUESTION).write_text(question, encoding="utf-8")
         raw = json.loads((task / "publish.json").read_text(encoding="utf-8"))
-        raw["approved_by"] = "khalil"  # inside the hashed manifest; `check` refuses an older folder that says "sol"
+        raw.pop("approved_by", None)
+        raw["approval"] = {"question": GATE_QUESTION, "answer": clean_cell(a.answer)}  # hashed with the manifest
         (task / "publish.json").write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
-        lines = [f"{sha256(task / f)}  {f}" for f in approved_files(m)]
+        lines = [f"{sha256(task / f)}  {f}" for f in approved_files(load_manifest(task))]
         (task / "approved.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
         print("\n".join(lines))
         return 0
@@ -2678,6 +2720,12 @@ def cmd_transcripts(a):
             print(f"  error x{n}: {text}")
 
 
+def add_lead_flag(p: argparse.ArgumentParser, text: str) -> None:
+    """--lead, stored as the ledger's brief column; --brief is the older spelling, kept for callers not yet updated."""
+    p.add_argument("--lead", dest="brief", metavar="LEAD", help=text)
+    p.add_argument("--brief", dest="brief", help=argparse.SUPPRESS)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="swarms.py", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2721,13 +2769,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("action", choices=["sync", "add", "stats", "unexplained", "reason"])
     p.add_argument("--ledger")
     p.add_argument("--since", help="sync: first day to include (backfill); unexplained: first day of closes "
-                                   "(default: the last status before today)")
+                                   "(default: REASONS_START, the day the status started asking)")
     p.add_argument("--reason", help="reason: why the PR named by --pr was closed, or unknown; "
-                                    "with --brief, why that item was dropped")
+                                    "with --lead, why that item was dropped")
     p.add_argument("--days", type=int, help="stats: only rows listed in the last N days")
     p.add_argument("--add", nargs="+", metavar="FILE", help="stats: also count other machines' outcomes.tsv files")
     p.add_argument("--repo", choices=["swarms", "docs", "all"], default="swarms")
-    for flag in ("--item", "--source", "--type", "--est", "--pr", "--brief", "--listed"):
+    p.add_argument("--force", action="store_true", help="reason: replace a reason the row already has")
+    p.add_argument("--dropped", action="store_true", help="reason: with --pr, the owner thread dropped that PR's item")
+    add_lead_flag(p, "add: the lead's path; reason: a dropped lead's path, in place of --pr")
+    for flag in ("--item", "--source", "--type", "--est", "--pr", "--listed"):
         p.add_argument(flag)
     p.set_defaults(func=cmd_ledger)
 
@@ -2800,10 +2851,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("action", choices=["init", "approve", "check", "post"])
     p.add_argument("task")
     p.add_argument("--on", help="post only on this date (YYYY-MM-DD)")
+    p.add_argument("--question", help="approve: the text gate question as Khalil saw it, with every title and body")
+    p.add_argument("--answer", help="approve: Khalil's reply to that question, word for word")
     p.add_argument("--label-wait", type=int, default=120)
     p.add_argument("--branch")
     p.add_argument("--docs-branch")
-    for flag in ("--item", "--brief", "--source", "--est"):
+    add_lead_flag(p, "init: the lead's path, for the ledger row")
+    for flag in ("--item", "--source", "--est"):
         p.add_argument(flag)
     p.set_defaults(func=cmd_publish)
 
