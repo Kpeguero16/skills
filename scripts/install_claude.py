@@ -2,7 +2,7 @@
 """Merge claude/settings.json into ~/.claude/settings.json. Run once per machine, and again after it changes.
 
 - permissions.deny and the autoMode lists: adds the entries that aren't there yet, keeps everything else.
-- hooks: replaces this repo's guard hook (any hook whose command names guard.py) and keeps the rest.
+- hooks: replaces this repo's hooks (any hook whose command names a script in claude/hooks/) and keeps the rest.
 
     python3 scripts/install_claude.py [--dry-run]
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FRAGMENT = ROOT / "claude/settings.json"
-GUARD = ROOT / "claude/hooks/guard.py"
+HOOKS = ROOT / "claude/hooks"
 
 
 def union(have: list, add: list) -> list:
@@ -29,16 +29,16 @@ def merge(settings: dict, fragment: dict) -> dict:
     auto = out.setdefault("autoMode", {})
     for key, entries in fragment["autoMode"].items():
         auto[key] = union(auto.get(key, []), entries)
-    command = f'"{Path(sys.executable).as_posix()}" "{GUARD.as_posix()}"'
+    mine = {f"{{{p.stem}}}": p.as_posix() for p in HOOKS.glob("*.py")}  # {guard} -> .../guard.py
     hooks = out.setdefault("hooks", {})
     for event, groups in fragment["hooks"].items():
         kept = []
-        for g in hooks.get(event, []):  # drop only this repo's guard, wherever it sits
-            rest = [h for h in g.get("hooks", []) if GUARD.as_posix() not in h.get("command", "")]
+        for g in hooks.get(event, []):  # drop only this repo's hooks, wherever they sit
+            rest = [h for h in g.get("hooks", []) if not any(p in h.get("command", "") for p in mine.values())]
             if rest:
                 kept.append({**g, "hooks": rest})
         for g in groups:
-            kept.append({**g, "hooks": [{**h, "command": h["command"].replace("{guard}", command)}
+            kept.append({**g, "hooks": [{**h, "command": f'"{Path(sys.executable).as_posix()}" "{mine[h["command"]]}"'}
                                         for h in g["hooks"]]})
         hooks[event] = kept
     return out
