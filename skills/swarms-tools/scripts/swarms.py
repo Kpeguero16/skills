@@ -2484,6 +2484,21 @@ def cmd_doctor(a):
     say("PASS" if ledger_path().exists() else "WARN", f"ledger {ledger_path()}")
     say("PASS" if shutil.which("npx") else "WARN", "npx for the docs checks (mint)")
     say("PASS" if (SKILLS_DIR / "unslop" / "SKILL.md").exists() else "WARN", "unslop installed next to swarms-tools")
+    clone = Path(__file__).resolve().parents[3]  # the installed skills are links into a clone of this repo
+    if not (clone / "scripts/install.py").exists():
+        say("FAIL", f"{SKILLS_DIR} isn't linked to a skills clone. Run scripts/install.py from one.")
+        return 1
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("install", clone / "scripts/install.py")
+    install = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(install)
+    if not install.fetch(clone, 30):
+        say("WARN", f"couldn't fetch origin main in {clone}, so the next line uses the last fetch")
+    problems = install.problems(Path.home(), clone)
+    for problem in problems:
+        say("FAIL", problem)
+    if not problems:
+        say("PASS", f"the installed skills are links to {clone}, at origin/main")
     return 1 if fails else 0
 
 

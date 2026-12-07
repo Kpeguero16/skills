@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""SessionStart hook: in a clone or worktree of a Swarms target, print the house rules and any warnings.
+"""SessionStart hook: keep the skills clone current, and in a Swarms target print the house rules and any warnings.
 
-Claude Code adds what a SessionStart hook prints to the session's context, up to 10,000 characters.
-Anywhere else the hook prints nothing, so other projects see no Swarms text. It never blocks a
-session: a failure prints nothing and exits 0.
+Every session first fast-forwards the installed skills clone (scripts/install.py's update(), at most a few
+seconds of network time). Claude Code adds what a SessionStart hook prints to the session's context, up to
+10,000 characters. Outside a target the hook prints nothing, so other projects see no Swarms text. It never
+blocks a session: a failure prints nothing and exits 0.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -36,9 +38,16 @@ def target(cwd: Path) -> str:
     return ""
 
 
+def installer():
+    spec = importlib.util.spec_from_file_location("install", ROOT / "scripts/install.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def warnings(cwd: Path) -> list[str]:
-    """Lines to show above the house rules, such as an install or rules watch warning. None yet."""
-    return []
+    """Lines to show above the house rules: why the skills may not be the clone's origin/main."""
+    return [f"Warning: {p}" for p in installer().problems(Path.home(), ROOT)]
 
 
 def context(cwd: Path) -> str:
@@ -50,6 +59,7 @@ def context(cwd: Path) -> str:
 def main() -> int:
     try:
         event = json.loads(sys.stdin.read() or "{}")
+        installer().update(Path.home(), ROOT)
         text = context(Path(event.get("cwd") or Path.cwd()))
     except Exception:  # a broken hook must not stop the session
         return 0
