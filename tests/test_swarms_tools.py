@@ -337,6 +337,23 @@ class Ledger(unittest.TestCase):
             self.assertIn("DROPPED.md", str(stop.exception))
             self.assertFalse((Path(tmp) / "daily-opportunities").exists())
 
+    def test_a_dropped_item_keeps_its_reason_in_the_ledger(self):
+        lead = "leads/2026-12-06/2-some-item.md"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
+            swarms.main(["ledger", "add", "--item", "x", "--source", "issue #5", "--brief", lead])
+            with self.assertRaises(SystemExit):  # no DROPPED.md yet
+                swarms.main(["ledger", "reason", "--brief", lead, "--reason", "can't reproduce"])
+            (Path(tmp) / "some-item").mkdir()
+            (Path(tmp) / "some-item" / "DROPPED.md").write_text("why", encoding="utf-8")
+            swarms.main(["ledger", "reason", "--brief", lead, "--reason", "can't reproduce"])
+            rows = swarms.read_ledger(swarms.ledger_path())
+            self.assertEqual((rows[0]["state"], rows[0]["reason"]), ("dropped", "can't reproduce"))
+            with mock.patch.object(swarms, "gh", side_effect=AssertionError("a dropped item isn't looked up")):
+                self.assertEqual(swarms.taken_by_others(rows, dt.date(2026, 1, 1)), 0)
+            stats = swarms.ledger_stats(rows, None, swarms.SWARMS)
+            self.assertIn("Listed but never opened: 0.", stats)
+            self.assertIn("Dropped at the spec step: 1.\n- x: can't reproduce", stats)
+
     def test_round_trip_upsert_and_stats(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "outcomes.tsv"
