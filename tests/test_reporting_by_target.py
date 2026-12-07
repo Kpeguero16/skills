@@ -1,0 +1,105 @@
+"""swarms-prs, swarms-standup and swarms-retro cover every target. Offline: gh is faked."""
+from __future__ import annotations
+
+import importlib.util
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("swarms_cli_reporting", ROOT / "skills/swarms-tools/scripts/swarms.py")
+swarms = importlib.util.module_from_spec(spec)
+sys.modules["swarms_cli_reporting"] = swarms
+spec.loader.exec_module(swarms)
+
+SWARMS, DOCS = "kyegomez/swarms", "The-Swarm-Corporation/swarms-framework-docs"
+API = "The-Swarm-Corporation/Swarms-API"
+# A full day: 6 framework PRs with their docs PRs and 4 API PRs, at the mix, with long WARP titles.
+DAY = {SWARMS: 6, DOCS: 6, API: 4}
+
+
+def fake_search(*args, **kwargs):
+    repo = args[args.index("--repo") + 1]
+    return [{"number": 4100 + i, "createdAt": f"2026-12-07T1{i}:00:00Z", "state": "OPEN",
+             "url": f"https://github.com/{repo}/pull/{4100 + i}",
+             "title": f"[FIX][ConcurrentWorkflow.run_with_dashboard][Keep each agent's output when one of them raises {i}]"}
+            for i in range(DAY.get(repo, 0))]
+
+
+class DiscordList(unittest.TestCase):
+    def test_a_full_day_splits_into_messages_under_the_limit_with_the_mix_on_the_count_line(self):
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake_search), \
+                redirect_stdout(out), redirect_stderr(err):
+            swarms.main(["discord", "--date", "2026-12-07", "--out", str(Path(tmp) / "list.md"), "--target", "framework"])
+            files = sorted(Path(tmp).iterdir())
+            messages = [f.read_text(encoding="utf-8").rstrip("\n") for f in files]
+        self.assertEqual([f.name for f in files], ["list-2.md", "list.md"])
+        self.assertTrue(all(len(m) < 2000 for m in messages), [len(m) for m in messages])
+        text = "\n".join(reversed(messages))
+        self.assertEqual(sum(text.count(f"/pull/{n}>") for n in range(4100, 4106)), 16)
+        heads = [line for line in text.splitlines() if line.startswith("**")]
+        self.assertEqual(list(dict.fromkeys(heads)), ["**Swarms**", "**Swarms docs**", "**Swarms API**"])
+        self.assertTrue(messages[0].startswith("**"))  # the second message repeats its section's heading
+        self.assertIn("Swarms: 6, Swarms docs: 6, Swarms API: 4. Day's mix: api 4 (40%), framework 6 (60%)",
+                      err.getvalue())
+        self.assertEqual(swarms.report_repos(), [SWARMS, DOCS, API])  # the API takes no docs PRs
+
+    def test_a_line_longer_than_the_limit_is_flagged(self):
+        long = lambda *args, **kwargs: [{**p, "title": "x" * 2100} for p in fake_search(*args)][:1]
+        err = io.StringIO()
+        with mock.patch.object(swarms, "gh", long), redirect_stdout(io.StringIO()), redirect_stderr(err):
+            swarms.main(["discord", "--date", "2026-12-07", "--target", "framework"])
+        self.assertIn("OVER THE LIMIT", err.getvalue())
+
+
+class Standup(unittest.TestCase):
+    def test_the_run_folder_gets_api_prs_and_checks_each_out_from_its_own_clone_and_base(self):
+        def fake_gh(*args, **kwargs):
+            if args[:2] == ("pr", "view"):
+                return {"baseRefName": "master" if SWARMS in args else "main", "headRefOid": "a" * 40}
+            return fake_search(*args)[:1]
+
+        fetched = {}
+
+        def fake_git(path, *args, check=True):
+            if args[0] == "fetch":
+                fetched[Path(path).name] = args[-1]
+            return "b" * 40 if args[0] == "merge-base" else ""
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake_gh), \
+                mock.patch.object(swarms, "git", fake_git), mock.patch.object(swarms, "upstream_remote", lambda c, r: "up"), \
+                mock.patch.dict("os.environ", {"SWARMS_REPO": f"{tmp}/fw", "SWARMS_API_REPO": f"{tmp}/api"}), \
+                redirect_stdout(io.StringIO()):
+            swarms.main(["prs-today", "--out", tmp, "--date", "2026-12-07", "--target", "framework"])
+            swarms.main(["checkout", "--run", tmp, "--target", "framework"])
+            made = sorted(p.name for p in Path(tmp).iterdir())
+        self.assertEqual(made, ["swarms-4100.json", "swarms-api-4100.json", "swarms-framework-docs-4100.json"])
+        self.assertEqual(fetched, {"fw": "refs/pull/4100/head", "api": "refs/pull/4100/head",
+                                   "swarms-framework-docs": "refs/pull/4100/head"})
+
+
+class Retro(unittest.TestCase):
+    def test_stats_give_merge_rate_and_hours_per_target_and_the_drops_per_target(self):
+        def row(repo, n, state, hours=""):
+            return {"listed": "2026-12-01", "item": f"x{n}", "pr": f"{repo}#{n}", "state": state, "hours": hours}
+
+        rows = [row(SWARMS, 1, "merged", "1"), row(SWARMS, 2, "merged", "3"), row(SWARMS, 3, "merged", "2"),
+                row(SWARMS, 4, "closed"), row(DOCS, 5, "merged", "5"), row(API, 6, "merged", "10"), row(API, 7, "open"),
+                {"listed": "2026-12-01", "item": "a", "state": "dropped", "reason": "no repro", "target": "api"},
+                {"listed": "2026-12-01", "item": "b", "state": "dropped", "reason": "already fixed", "target": ""}]
+        stats = swarms.ledger_stats(rows, None, SWARMS)  # --repo picks the rows of the other tables only
+        self.assertIn("| Repo | PRs | merged | open | closed | merge rate | median hours to merge |\n"
+                      "| --- | --- | --- | --- | --- | --- | --- |\n"
+                      "| Swarms | 4 | 3 | 0 | 1 | 75% | 2.0 |\n"
+                      "| Swarms docs | 1 | 1 | 0 | 0 | 100% | 5.0 |\n"
+                      "| Swarms API | 2 | 1 | 1 | 0 | 50% | 10.0 |", stats)
+        self.assertIn("Dropped at the spec step: 2 (api 1, framework 1).\n- a: no repro\n- b: already fixed", stats)
+
+
+if __name__ == "__main__":
+    unittest.main()
