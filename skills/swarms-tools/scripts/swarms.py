@@ -194,18 +194,29 @@ def pr_type(title: str) -> str:
     return m.group(1).upper() if m else ""
 
 
-# Kye's #3841 table; without triage rights the label goes in the body's first line.
+# Kye's #3841 table and #4044 rule: without triage rights, every label goes in the body's first line.
 CATEGORY = {"FIX": "bug", "FEAT": "enhancement", "PERF": "performance", "REFACTOR": "tech-debt",
             "CHORE": "tech-debt", "DOCS": "documentation", "TEST": "tests"}
+# The swarms/ subpackages with an area label in the repo's .github/labeler.yml.
+AREAS = {"agents", "artifacts", "memory", "models", "prompts", "structs", "telemetry", "tools", "utils"}
 
 
-def category_problem(title: str, body: str) -> str:
-    """What's wrong with a swarms PR body's Category line, or an empty string when it's right."""
-    want = CATEGORY.get(pr_type(title))
+def labels_line(title: str, paths: list[str]) -> str:
+    """The 'Labels:' line a swarms PR body starts with, or an empty string when the title has no category."""
+    category = CATEGORY.get(pr_type(title))
+    if not category:
+        return ""
+    areas = sorted({p.split("/")[1] for p in paths if p.startswith("swarms/") and p.count("/") > 1} & AREAS)
+    return "Labels: " + ", ".join([category, *areas, AI_LABEL])
+
+
+def labels_problem(title: str, body: str, paths: list[str]) -> str:
+    """What's wrong with a swarms PR body's Labels line, or an empty string when it's right."""
+    want = labels_line(title, paths)
     if not want:
         return f"the title's type {pr_type(title) or '(none)'} has no category in #3841's table"
     first = (body or "").lstrip("\ufeff").split("\n", 1)[0].strip()
-    return "" if first == f"Category: {want}" else f"must start with 'Category: {want}' (#3841), not {first[:40]!r}"
+    return "" if first == want else f"must start with '{want}' (#4044), not {first[:50]!r}"
 
 
 def size_bucket(lines: int) -> str:
@@ -1636,9 +1647,6 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
         title = (task / pr["title"]).read_text(encoding="utf-8") if (task / pr["title"]).exists() else ""
         for name in texts(pr):
             text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
-            problem = category_problem(title, text) if repo == SWARMS and name != pr["title"] else ""
-            if problem:
-                say("FAIL", f"{tag} {name} {problem}")
             holes = sorted(set(PLACEHOLDER.findall(text)))
             if holes:
                 say("FAIL", f"{tag} {name} still has placeholders: {' '.join(holes)}")
@@ -1659,6 +1667,13 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
         try:
             cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['sha']}")
             say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
+            if repo == SWARMS:
+                paths = [f["filename"] for f in cmp.get("files") or []]
+                for name in texts(pr):
+                    text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
+                    problem = labels_problem(title, text, paths) if name != pr["title"] else ""
+                    if problem:
+                        say("FAIL", f"{tag} {name} {problem}")
             if by_sol and repo == SWARMS:
                 files = cmp.get("files") or []  # compare lists at most 300 files, so a full list may be cut short
                 changed = sum(f.get("additions", 0) + f.get("deletions", 0) for f in files)
