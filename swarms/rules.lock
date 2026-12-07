@@ -1,0 +1,10 @@
+{
+  "api": {
+    "The-Swarm-Corporation/Swarms-API": "9f95b62dca737e0fe847cc0f474b592413aeecc9",
+    "The-Swarm-Corporation/swarms-api-docs": "a047509ce650b36b3f369e87b8266db20ee1b9d1"
+  },
+  "framework": {
+    "The-Swarm-Corporation/swarms-framework-docs": "60b3ef128c842aa161539d0e5510e3241b34d8b8",
+    "kyegomez/swarms": "96edd9d04e1acef1e8ebe5227b3abf7cd97728cc"
+  }
+}

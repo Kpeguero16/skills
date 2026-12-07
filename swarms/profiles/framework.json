@@ -12,7 +12,8 @@
     "source": "swarms",
     "tests": "tests",
     "examples": "examples",
-    "noise_checks": []
+    "noise_checks": [],
+    "guidance": ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml"]
   },
   "docs": {
     "repo": "The-Swarm-Corporation/swarms-framework-docs",
@@ -20,7 +21,8 @@
     "short": "swarms-framework-docs",
     "base": "main",
     "clone": {"env": "SWARMS_DOCS_REPO", "default": "Documents/Programming/swarms-framework-docs"},
-    "noise_checks": ["Bounty guard"]
+    "noise_checks": ["Bounty guard"],
+    "guidance": ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml"]
   },
   "title_types": {"FIX": "bug", "FEAT": "enhancement", "PERF": "performance", "REFACTOR": "tech-debt",
                   "CHORE": "tech-debt", "DOCS": "documentation", "TEST": "tests"},

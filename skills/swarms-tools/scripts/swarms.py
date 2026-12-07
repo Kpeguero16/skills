@@ -14,6 +14,7 @@ import collections
 import concurrent.futures as cf
 import contextlib
 import datetime as dt
+import difflib
 import hashlib
 import io
 import json
@@ -2049,6 +2050,101 @@ def cleanup(run: Path) -> list[str]:
     return problems or [f"removed {len(removed)} worktrees and {run}"]
 
 
+# ---------------------------------------------------------------- rules watch
+
+# swarms/rules.lock holds, per target, the commit of each repo at which Khalil last reviewed its guidance, the
+# files each repo block of the profile lists under "guidance". Moving the lock is a PR to the skills repo.
+RULES_LOCK = SKILLS_DIR.parent / "swarms" / "rules.lock"
+
+
+def branch_head(repo: str, branch: str) -> str:
+    return gh("api", "-H", "Accept: application/vnd.github.sha", f"repos/{repo}/commits/{branch}", json_out=False).strip()
+
+
+def guidance_blobs(repo: str, ref: str, paths: list[str]) -> dict[str, tuple[str, str]]:
+    """{lowercased path: (path, blob sha)} for the guidance files present at `ref`. GitHub reads template names in any case."""
+    tree = gh("api", f"repos/{repo}/git/trees/{ref}?recursive=1")
+    if tree.get("truncated"):
+        raise GhError(f"the tree of {repo} at {ref[:12]} is too big to list in one call")
+    wanted = {p.lower() for p in paths}
+    return {e["path"].lower(): (e["path"], e["sha"]) for e in tree["tree"] if e["type"] == "blob" and e["path"].lower() in wanted}
+
+
+def guidance_diff(repo: str, paths: list[str], old: str, new: str) -> list[tuple[str, str]]:
+    """(path, unified diff) for each guidance file that differs between two commits, in the profile's order."""
+    if old == new:
+        return []
+    before, after = guidance_blobs(repo, old, paths), guidance_blobs(repo, new, paths)
+    out = []
+    for key in dict.fromkeys(p.lower() for p in paths):
+        a, b = before.get(key), after.get(key)
+        if (a and b and a[1] == b[1]) or not (a or b):
+            continue
+        old_text = (raw_file(repo, a[0], old) or "") if a else ""
+        new_text = (raw_file(repo, b[0], new) or "") if b else ""
+        diff = difflib.unified_diff(old_text.splitlines(), new_text.splitlines(),
+                                    f"{repo}/{a[0]} @ {old[:12]}" if a else "/dev/null",
+                                    f"{repo}/{b[0]} @ {new[:12]}" if b else "/dev/null", lineterm="")
+        out.append(((b or a)[0], "\n".join(diff)))
+    return out
+
+
+def read_lock(path: Path = RULES_LOCK) -> dict[str, dict[str, str]]:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+# Parses the lines rules_report prints, for publish approve. A repo that isn't in the lock ("lock none") doesn't match.
+RULES_LINE = re.compile(r"^rules \S+ (\S+/\S+): lock [0-9a-f]{12} -> \S+ ([0-9a-f]{40}),", re.M)
+
+
+def rules_report(name: str, lock: dict) -> tuple[list[str], dict[str, str]]:
+    """The `rules` lines for one target, and each of its repos' head commit."""
+    lines, heads = [], {}
+    for side in ("code", "docs"):
+        block = PROFILES[name][side]
+        repo = block["repo"]
+        head = heads[repo] = branch_head(repo, block["base"])
+        locked = lock.get(name, {}).get(repo)
+        if not locked:
+            lines.append(f"rules {name} {repo}: lock none -> {block['base']} {head}, not in the lock; "
+                         "review its guidance and add it to swarms/rules.lock")
+            continue
+        changes = guidance_diff(repo, block["guidance"], locked, head)
+        count = f"{len(changes)} guidance file{'s' * (len(changes) != 1)} changed" if changes else "no change"
+        lines.append(f"rules {name} {repo}: lock {locked[:12]} -> {block['base']} {head}, {count}")
+        lines += [diff for _, diff in changes]
+    return lines, heads
+
+
+def lock_waits(root: Path, since: dt.date) -> list[str]:
+    """How long each upstream guidance change waited for review: from its commit to the commit of `root`'s
+    swarms/rules.lock that moved the lock past it, for each lock move since `since`."""
+    lines = []
+    # First parent: a lock PR counts when it merged, and each move compares with the lock before the merge.
+    for entry in git(root, "log", "--first-parent", f"--since={since}", "--reverse", "--format=%H %cI", "--",
+                     "swarms/rules.lock").splitlines():
+        sha, moved = entry.split()
+        moved_at = dt.datetime.fromisoformat(moved.replace("Z", "+00:00"))
+        before = json.loads(git(root, "show", f"{sha}^:swarms/rules.lock", check=False) or "{}")
+        after = json.loads(git(root, "show", f"{sha}:swarms/rules.lock"))
+        for target, repos in after.items():
+            for repo, new in repos.items():
+                old = before.get(target, {}).get(repo)
+                if not old or old == new or not repo_target(repo)[1]:
+                    continue
+                # The commits the move added, so a change merged after `old` counts whatever its commit date.
+                added = set(gh("api", "--paginate", f"repos/{repo}/compare/{old}...{new}?per_page=100",
+                               "--jq", ".commits[].sha", json_out=False).split())
+                for path in repo_target(repo)[1]["guidance"]:
+                    for c in gh("api", f"repos/{repo}/commits?sha={new}&path={path}&per_page=100") or []:
+                        if c["sha"] not in added:
+                            continue
+                        at = dt.datetime.fromisoformat(c["commit"]["committer"]["date"].replace("Z", "+00:00"))
+                        lines.append(f"waited {repo} {c['sha'][:12]} {path}: committed {at.date()}, lock moved "
+                                     f"{moved_at.date()}, {(moved_at - at).total_seconds() / 86400:.1f} days")
+    return lines
+
+
 # ---------------------------------------------------------------- publish
 
 PLACEHOLDER = re.compile(r"<(?!https?://|!--)(?:[A-Z]|model|url|link|number|date|sha|n|m|[^<>\n]*\s[^<>\n]*)>")
@@ -2207,6 +2303,33 @@ def issue_checks(task: Path, m: dict) -> list[str]:
     return lines
 
 
+def upstream_checks(task: Path, m: dict) -> list[str]:
+    """Upstream guidance is what it was when Khalil approved the text, so he approved it with the current rules in view."""
+    if not m.get("approval"):
+        return []
+    seen = m["approval"].get("upstream")
+    if not seen:  # approvals from before the rules watch, scheduled publishes included
+        return [f"FAIL the approval doesn't record which upstream guidance Khalil saw. To approve again: run `python3 "
+                f"swarms.py rules --target {TARGET['name']}`, add its output to the end of {task / GATE_QUESTION}, ask "
+                f"Khalil that question again, then run `python3 swarms.py publish approve {task} --question "
+                f"{task / GATE_QUESTION} --answer <his reply, word for word>`"]
+    lines = []
+    for repo, sha in seen.items():
+        _, block = repo_target(repo)
+        if not block:
+            lines.append(f"FAIL {repo} is in no profile, so its guidance can't be checked; approve again")
+            continue
+        try:
+            changed = [path for path, _ in guidance_diff(repo, block["guidance"], sha, branch_head(repo, block["base"]))]
+        except GhError as e:
+            lines.append(f"FAIL could not read the upstream guidance of {repo}: {e}")
+            continue
+        lines.append(f"FAIL {repo} changed its guidance ({', '.join(changed)}) after Khalil approved the text; run `swarms.py rules "
+                     f"--target {TARGET['name']}`, ask the text gate question again with its output, and approve again"
+                     if changed else f"PASS {repo} guidance unchanged since the approval")
+    return lines
+
+
 def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
     lines: list[str] = []
 
@@ -2246,6 +2369,7 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
     if not (m.get("approval") or {}).get("answer"):  # only Khalil approves PR text; Sol's APPROVE is not an answer
         say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
                     "`publish approve --question <file> --answer <his reply>`")
+    lines += upstream_checks(task, m)
     lines += issue_checks(task, m)
     for pr in m["prs"]:
         repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
@@ -3194,10 +3318,14 @@ def cmd_tasks(a):
     return 0
 
 
+def installed_clone(home: Path) -> Path:
+    """The skills clone ~/.agents/skills/swarms-tools links into, wherever this copy of swarms.py runs from."""
+    return (home / ".agents/skills/swarms-tools").resolve().parents[1]
+
+
 def skills_clone_checks(home: Path) -> list[tuple[str, str]]:
-    """doctor's lines about the installed skills clone: the one ~/.agents/skills/swarms-tools links into, wherever
-    this copy of swarms.py runs from, such as a worktree."""
-    clone = (home / ".agents/skills/swarms-tools").resolve().parents[1]
+    """doctor's lines about the installed skills clone, wherever this copy of swarms.py runs from, such as a worktree."""
+    clone = installed_clone(home)
     if not (clone / "scripts/install.py").exists():
         return [("FAIL", f"{home / '.agents/skills'} isn't linked to a skills clone. Run scripts/install.py from one.")]
     import importlib.util
@@ -3290,10 +3418,16 @@ def cmd_publish(a):
             raise SystemExit(f"FAIL missing {', '.join(missing)}")
         texts = {name: (task / name).read_text(encoding="utf-8") for pr in m["prs"] for name in (pr["title"], pr["body"])}
         question, answer = khalils_answer(a.question, texts, a.answer)
+        seen = dict(RULES_LINE.findall(question))  # the upstream heads whose guidance the question showed
+        unshown = [repo for repo in (SWARMS, DOCS) if repo not in seen]
+        if unshown:
+            raise SystemExit(f"FAIL the --question file doesn't show `swarms.py rules --target {m.get('target') or a.target}` "
+                             f"for {', '.join(unshown)}; paste its output into the question")
         (task / GATE_QUESTION).write_text(question, encoding="utf-8")
         raw = json.loads((task / "publish.json").read_text(encoding="utf-8"))
         raw.pop("approved_by", None)
-        raw["approval"] = {"question": GATE_QUESTION, "answer": answer}  # hashed with the manifest
+        raw["approval"] = {"question": GATE_QUESTION, "answer": answer,  # hashed with the manifest
+                           "upstream": {repo: seen[repo] for repo in (SWARMS, DOCS)}}
         (task / "publish.json").write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
         lines = [f"{sha256(task / f)}  {f}" for f in approved_files(load_manifest(task))]
         (task / "approved.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -3308,6 +3442,28 @@ def cmd_publish(a):
         print("RESULT checks passed, nothing posted (check only)")
         return 0
     return publish_post(task, m, a.label_wait)
+
+
+def cmd_rules(a):
+    path = Path(a.lock) if a.lock else RULES_LOCK
+    if a.update and installed_clone(Path.home()) in path.resolve().parents:
+        raise SystemExit(f"FAIL {path} is in the installed skills clone, which every session reads. Moving the lock "
+                         "is a PR: run `swarms.py rules --update` in a worktree of the skills repo, commit the lock "
+                         "there and open a PR")
+    if a.days is not None:
+        print("\n".join(lock_waits(SKILLS_DIR.parent, dt.date.today() - dt.timedelta(days=a.days)))
+              or f"no guidance change reached the lock in the last {a.days} days")
+        return 0
+    lock = read_lock(path)
+    for name in [a.target] if a.target_given else list(PROFILES):
+        lines, heads = rules_report(name, lock)
+        print("\n".join(lines), flush=True)
+        if a.update:
+            lock[name] = heads
+    if a.update:
+        path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"moved the lock in {path} to the heads above; open a PR to the skills repo with it")
+    return 0
 
 
 def open_draft(draft: Path, repo: str, labels: list[str]) -> tuple[list[str], str]:
@@ -3848,6 +4004,14 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(flag)
     p.set_defaults(func=cmd_publish)
 
+    p = sub.add_parser("rules", help="the diff of each target's upstream guidance since swarms/rules.lock")
+    p.add_argument("--lock", help="a lock file other than swarms/rules.lock")
+    p.add_argument("--update", action="store_true", help="move the lock to the heads it printed, in a worktree of the "
+                                                          "skills repo, for a PR")
+    p.add_argument("--days", type=int, help="instead, how long each guidance change waited for the lock to move, "
+                                            "over lock moves in the last N days")
+    p.set_defaults(func=cmd_rules)
+
     p = sub.add_parser("open-issue", help="open an issue from a draft, unless I have an open one with its title")
     p.add_argument("draft", help="the title on the first line, then the body")
     p.add_argument("--repo", choices=["code", "docs"], default="code", help="the target's code or docs repo")
@@ -3913,6 +4077,7 @@ def main(argv=None) -> int:
             stream.reconfigure(errors="replace")
     a = build_parser().parse_args(argv)
     tree = getattr(a, "tree", None) or getattr(a, "head", None)  # prove names its trees --base and --head
+    a.target_given = a.target is not None  # rules covers every target unless one is named
     a.target = a.target or detect_target(Path(tree) if tree else Path.cwd()) or DEFAULT_TARGET
     a.profile = use_target(a.target)
     if hasattr(a, "base") and a.command in ("test-budget", "copies", "style"):

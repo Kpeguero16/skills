@@ -28,6 +28,8 @@ class FakeGh:
     def __call__(self, *args, json_out=True, **kwargs):
         args = tuple(map(str, args))
         self.calls.append(args)
+        if args[0] == "api" and "/commits/" in args[-1]:  # upstream heads, as the approval recorded them
+            return "d" * 40 + "\n"
         if args[:2] == ("api", "user"):
             return "Kpeguero16\n"
         if args[0] == "api" and "/git/ref/heads/" in args[1]:
@@ -74,7 +76,9 @@ class ApiPublish(unittest.TestCase):
     def approve(self, *flags):
         """Approve with a text gate question that shows the title and body, and Khalil's answer."""
         question = Path(self.tmp.name) / "question.md"
-        question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8") for n in ("pr_title.txt", "pr_body.md")),
+        question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8") for n in ("pr_title.txt", "pr_body.md"))
+                            + "".join(f"\nrules api {r}: lock {'d' * 12} -> main {'d' * 40}, no change"
+                                      for r in (API, "The-Swarm-Corporation/swarms-api-docs")),
                             encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
             swarms.main(["publish", "approve", str(self.task), "--question", str(question), "--answer", "Approve", *flags])

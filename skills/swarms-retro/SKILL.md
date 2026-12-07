@@ -15,6 +15,7 @@ Once a week, find what cost the most and propose up to three changes to the setu
 - Ledger rows listed this week with no PR. Find out why from the lead in `<tasks>/leads/<date>/` and the owner thread. For the ones others took first, note how long after the issue they opened their PR.
 - Items dropped at the spec step, which the stats list with their reasons and, when the API has any, the count per target. Read each item's `<tasks>/<slug>/DROPPED.md`. A drop costs a spec step but no PR, so many drops from one lead source point at a ranking miss.
 - `python3 $T transcripts --days 7 --add <file>`, where `<file>` holds the other machine's week. Get it by running `swarms.py transcripts --days 7 --json -` from that machine's copy of `swarms-tools`: in T3, `t3_environment_links` lists linked machines, and `delegate_task` with that machine's `environmentId` can run it and reply with the JSON, which you save here. If you can't reach the other machine, say in the report that its sessions are missing. Read the worst five sessions where it matters: the errors, commands repeated by hand, and places where I corrected the agent. Note any mistake made in two sessions.
+- `python3 $T rules --days 7`: how long each upstream guidance change waited from its commit to the lock move that reviewed it. Put the lines in the report's first section.
 - This week's `<tasks>/pr-status/` and `<tasks>/daily-opportunities/` reports: run times, Gaps sections and failures.
 - The current skills and AGENTS.md.
 
