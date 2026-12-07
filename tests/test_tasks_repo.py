@@ -29,7 +29,7 @@ class TasksRepo(unittest.TestCase):
                                            "SWARMS_MACHINE": "mac", "SWARMS_TASKS": str(self.base / "mac")})
         env.start()
         self.addCleanup(env.stop)
-        self.bare = self.base / "remote.git"
+        self.bare = self.base / "Kpeguero16/swarms-tasks.git"  # sync refuses a clone of any other repo
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
         seed = self.clone("seed")
         (seed / "README.md").write_text("records\n", encoding="utf-8")
@@ -96,6 +96,12 @@ class TasksRepo(unittest.TestCase):
         self.assertEqual(mine[0]["updated"], "2026-12-02T00:00Z")  # unchanged rows keep their stamp
         self.assertEqual(git(self.clone("check"), "log", "-1", "--format=%s").strip(), "test")
 
+    def test_the_union_keeps_picks_of_the_same_issue_number_on_two_targets_apart(self):
+        root = self.clone("mac")
+        swarms.write_ledger(root / "ledger/pc.tsv", [{"item": "api pick", "source": "issue #12", "target": "api"}])
+        swarms.write_ledger(root / "ledger/mac.tsv", [{"item": "fw pick", "source": "issue #12", "target": "framework"}])
+        self.assertEqual(sorted(r["item"] for r in swarms.ledger_rows()), ["api pick", "fw pick"])
+
     def test_a_tracked_file_that_grows_past_the_cap_keeps_its_committed_copy(self):
         root = self.clone("mac")
         (root / "run.log").write_text("small", encoding="utf-8")
@@ -127,9 +133,12 @@ class TasksRepo(unittest.TestCase):
 
     def test_doctor_fails_a_tasks_root_that_isnt_a_clone_of_the_tasks_repo(self):
         self.assertEqual(swarms.tasks_root_check(self.base / "nowhere")[0], "FAIL")
-        self.assertEqual(swarms.tasks_root_check(self.base / "seed")[0], "FAIL")  # a clone of another repo
-        git(self.base / "seed", "remote", "set-url", "origin", "git@github.com:Kpeguero16/swarms-tasks.git")
         self.assertEqual(swarms.tasks_root_check(self.base / "seed")[0], "PASS")
+        git(self.base / "seed", "remote", "set-url", "origin", "git@github.com:Kpeguero16/swarms.git")
+        self.assertEqual(swarms.tasks_root_check(self.base / "seed")[0], "FAIL")
+        with mock.patch.dict(os.environ, {"SWARMS_TASKS": str(self.base / "seed")}):  # and nothing is pushed there
+            self.assertEqual(swarms.main(["ledger", "add", "--item", "x"]), 1)
+        self.assertEqual(git(self.base / "seed", "status", "--porcelain"), "")
 
     def test_migrate_moves_the_old_folder_and_fills_each_rows_target(self):
         old = self.base / "old"

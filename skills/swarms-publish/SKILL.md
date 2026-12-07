@@ -12,7 +12,7 @@ Posts one PR, or a code PR with its docs PR, to any target, whose exact text I a
 
 ## The task folder
 
-`<swarms clone>/tasks/<slug>/`, where `<slug>` is the lead's file name without its number.
+`<tasks root>/<slug>/`, where the tasks root is the clone of `Kpeguero16/swarms-tasks` (`SWARMS_TASKS`, or `~/Documents/Programming/swarms-tasks`) and `<slug>` is the lead's file name without its number. Run `$T tasks sync` after writing its files by hand.
 
 | File | What it holds |
 | --- | --- |

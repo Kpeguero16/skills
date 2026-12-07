@@ -981,6 +981,22 @@ def is_clone(root: Path) -> bool:
     return (root / ".git").exists()
 
 
+def names_tasks_repo(root: Path) -> bool:
+    return bool(re.search(rf"(^|[/:\s]){re.escape(TASKS_REPO.lower())}(\.git)?(/|\s|$)",
+                          read_remotes(root).get("origin", "").lower()))
+
+
+def synced_clone(root: Path) -> bool:
+    """Whether swarms.py commits and pulls in this root. A git checkout of another repo fails, so its files
+    are never pushed to the wrong place."""
+    if not is_clone(root):
+        return False
+    if not names_tasks_repo(root):
+        raise TasksSyncError(f"tasks: {root}'s origin isn't {TASKS_REPO}, so nothing there is committed or pushed. "
+                             "Set SWARMS_TASKS to a clone of it.")
+    return True
+
+
 def tasks_git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
@@ -1081,7 +1097,7 @@ def tasks_pull(root: Path | None = None, again: bool = False) -> None:
     """Commit what's lying in the tasks clone, then rebase it on the remote. Once per process unless again."""
     root = (root or tasks_dir()).resolve()
     require_tasks_root(root)
-    if not is_clone(root) or (root in _PULLED and not again):
+    if not synced_clone(root) or (root in _PULLED and not again):
         return
     with tasks_lock(root):
         commit_all(root, f"Files written on {machine()}")
@@ -1121,7 +1137,7 @@ def tasks_write(message: str):
     with tasks_lock(root):
         tasks_pull(root, again=True)
         yield root
-        if is_clone(root):
+        if synced_clone(root):
             commit_all(root, message)
             tasks_push(root)
 
@@ -1200,7 +1216,7 @@ def dropped_row(rows: list[dict], source, lead) -> dict | None:
     issue = re.search(r"issue #(\d+)", source_form(source))
     slug = lead_slug(lead)
     return next((r for r in rows if r.get("state") == "dropped" and (
-        (issue and re.search(rf"issue #{issue.group(1)}$", r.get("source") or ""))
+        (issue and re.search(rf"issue #{issue.group(1)}$", r.get("source") or "") and target_of(r) == TARGET["name"])
         or (slug and lead_slug(r.get("brief")) == slug))), None)
 
 
@@ -1253,7 +1269,8 @@ def same_row(rows: list[dict], other: dict) -> dict | None:
     return next((r for r in rows if other.get("pr") and r.get("pr") == other["pr"]), None) or next(
         (r for r in rows if not (r.get("pr") and other.get("pr")) and (
             (other.get("item") and r.get("item") == other["item"])
-            or (issue and not r.get("pr") and not other.get("pr") and r.get("source") == other["source"]))), None)
+            or (issue and not r.get("pr") and not other.get("pr") and r.get("source") == other["source"]
+                and target_of(r) == target_of(other)))), None)
 
 
 def fill_row(row: dict, other: dict) -> None:
@@ -2975,8 +2992,7 @@ def cmd_prove(a):
 
 def tasks_root_check(root: Path) -> tuple[str, str]:
     """doctor's line for the tasks root: PASS only for a writable clone of TASKS_REPO."""
-    urls = " ".join(read_remotes(root).values()) if is_clone(root) else ""
-    if not re.search(rf"(^|[/:\s]){re.escape(TASKS_REPO.lower())}(\.git)?(/|\s|$)", urls.lower()):
+    if not (is_clone(root) and names_tasks_repo(root)):
         return "FAIL", (f"tasks root {root} isn't a clone of {TASKS_REPO}. Clone it there "
                         f"(git clone https://github.com/{TASKS_REPO}.git \"{root}\"), or set SWARMS_TASKS to the clone.")
     if not os.access(root, os.W_OK):
@@ -2995,7 +3011,7 @@ def migrate_tasks(source: Path, ledger_only: bool) -> list[str]:
     old_ledger = source / "daily-opportunities" / "outcomes.tsv"
     if mine.exists():
         raise SystemExit(f"FAIL {mine} exists already; the migration runs once per machine")
-    copy, big, checkouts, clash = [], [], [], []
+    copy, big, checkouts = [], [], []
     for folder, dirs, files in ([] if ledger_only else os.walk(source)):
         folder = Path(folder)
         if folder != source and (folder / ".git").exists():
@@ -3011,16 +3027,16 @@ def migrate_tasks(source: Path, ledger_only: bool) -> list[str]:
             if f.stat().st_size > TASKS_MAX_BYTES:
                 big.append(f)
                 continue
-            dest = root / f.relative_to(source)
-            if dest.exists() and dest.read_bytes() != f.read_bytes():
-                clash.append(dest)
-            copy.append((f, dest))
-    if clash:
-        raise SystemExit(f"FAIL {len(clash)} files in {root} differ from the old folder's, such as {clash[0]}")
+            copy.append((f, root / f.relative_to(source)))
     rows = read_ledger(old_ledger)
     if not rows:
         raise SystemExit(f"FAIL no ledger rows at {old_ledger}")
     with tasks_write(f"Move {'the ledger' if ledger_only else 'the tasks folder'} of {machine()} into the tasks repo"):
+        # checked after the pull, so a file the other machine pushed isn't overwritten
+        clash = [dest for f, dest in copy if dest.exists() and dest.read_bytes() != f.read_bytes()]
+        if clash or mine.exists():
+            raise SystemExit(f"FAIL {len(clash)} files in {root} differ from the old folder's, such as {clash[0]}"
+                             if clash else f"FAIL {mine} exists already; the migration runs once per machine")
         for f, dest in copy:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(f, dest)
@@ -3047,7 +3063,7 @@ def cmd_tasks(a):
             raise SystemExit("FAIL give --source, the old tasks folder")
         print("\n".join(migrate_tasks(Path(a.source).expanduser().resolve(), a.ledger_only)))
         return 0
-    if not is_clone(root):
+    if not (is_clone(root) and names_tasks_repo(root)):
         raise SystemExit(f"FAIL {root} isn't a clone of {TASKS_REPO}; run doctor")
     if a.action == "pull":
         tasks_pull(root, again=True)

@@ -76,6 +76,7 @@ class Guard(unittest.TestCase):
         self.assertIn("Kye", guard.check("gh pr merge https://github.com/kyegomez/swarms/pull/1", self.other))
         self.assertIn("open-issue", guard.check("GH_REPO=kyegomez/swarms gh issue create -t x", self.other))
         self.assertIn("open-issue", guard.check("$env:GH_REPO = 'kyegomez/swarms'; gh issue create -t x", self.other))
+        self.assertIn("open-issue", guard.check("export GH_REPO=kyegomez/swarms; gh issue create -t x", self.other))
         self.assertIn("open-issue", guard.check(
             "$env:GH_REPO='kyegomez/swarms'; gh issue create -t x; $env:GH_REPO='Kpeguero16/skills'", self.other))
         self.assertEqual(guard.check(

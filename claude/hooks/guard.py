@@ -232,7 +232,7 @@ def read_only(sub: str, rest: list[str]) -> bool:
 
 def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
     """gh's target: --repo, GH_REPO, a PR or issue URL given as the target, else the repo in cwd."""
-    explicit = [env.get("GH_REPO", "")]
+    explicit = [env.get("GH_REPO") or os.environ.get("GH_REPO", "")]
     for i, w in enumerate(words):
         prev = words[i - 1]
         if w in ("-R", "--repo") and i + 1 < len(words):
@@ -396,10 +396,11 @@ def check(command: str, cwd: Path) -> str:
             ps_env[name.strip().upper()] = value.strip()
             continue
         env, words = unwrap(words)
-        if not words:
+        if not words or words[0] == "export":
             assigned.update(env)  # NAME=value on its own sets a shell variable for later commands
+            assigned.update(w.split("=", 1) for w in words[1:] if "=" in w)
             continue
-        env = {**ps_env, **env}
+        env = {**ps_env, **{k: v for k, v in assigned.items() if k == "GH_REPO"}, **env}
         exe = exe_name(words[0])
         if exe in SHELLS and "-c" in words[1:-1]:  # bash -c '<script>': check the script
             reason = check(words[words.index("-c") + 1], cwd)
