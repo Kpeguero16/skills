@@ -2614,8 +2614,9 @@ def cmd_ci(a):
 def cmd_status(a):
     data = collect_status()
     out = Path(a.out) if a.out else tasks_dir() / "pr-status" / f"{dt.date.today()}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    with contextlib.nullcontext() if a.out else tasks_write(f"status {dt.date.today()}"):  # --out: no git
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(data, indent=1), encoding="utf-8")
     print(f"# {data.get('generated', '')}: {len(data['prs'])} open PRs -> {out}")
     if data.get("mix"):
         print(f"Code PRs opened in the last {MIX_DAYS} days: {mix_text(data['mix'])}")

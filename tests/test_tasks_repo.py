@@ -1,6 +1,8 @@
 """The tasks root as a git clone: SWARMS_TASKS, one ledger file per machine, and sync, on local bare repos."""
 from __future__ import annotations
 
+import datetime as dt
+import json
 import os
 import subprocess
 import sys
@@ -89,6 +91,24 @@ class TasksRepo(unittest.TestCase):
         self.assertEqual([(r["item"], r["target"]) for r in mine], [("a", "framework"), ("pc pick", "framework"), ("b", "api")])
         self.assertEqual(mine[0]["updated"], "2026-12-02T00:00Z")  # unchanged rows keep their stamp
         self.assertEqual(git(self.clone("check"), "log", "-1", "--format=%s").strip(), "test")
+
+    def test_status_pushes_its_json_to_the_tasks_repo(self):
+        self.clone("mac")
+        data = {"generated": "now", "prs": [], "errors": [], "merged_24h": []}
+        with mock.patch.object(swarms, "collect_status", lambda: data), mock.patch("sys.stdout"):
+            self.assertEqual(swarms.main(["status"]), 0)
+        check = self.clone("check")
+        self.assertEqual(json.loads((check / "pr-status" / f"{dt.date.today()}.json").read_text()), data)
+
+    def test_ledger_sync_pushes_this_machines_file_with_target_and_stamp(self):
+        self.clone("mac")
+        pr = {"number": 5, "title": "[FIX][a][Fix it]", "state": "OPEN", "createdAt": "2026-12-01T10:00:00Z",
+              "mergedAt": None, "closedAt": None, "additions": 2, "deletions": 1, "reviewDecision": "", "body": ""}
+        fake = lambda *args, **kw: [pr] if "--author" in args and "kyegomez/swarms" in args else []
+        with mock.patch.object(swarms, "gh", fake), mock.patch("sys.stdout"):
+            self.assertEqual(swarms.main(["ledger", "sync", "--since", "2026-12-01"]), 0)
+        [row] = swarms.read_ledger(self.clone("check") / "ledger/mac.tsv")
+        self.assertEqual((row["pr"], row["target"], bool(row["updated"])), ("kyegomez/swarms#5", "framework", True))
 
     def test_doctor_fails_a_tasks_root_that_isnt_a_clone_of_the_tasks_repo(self):
         self.assertEqual(swarms.tasks_root_check(self.base / "nowhere")[0], "FAIL")
