@@ -8,10 +8,12 @@ The targets and their repos come from swarms/profiles/ in this clone.
   Git in the tasks repo is allowed, even where its clone sits inside a main clone, since its own remote is
   `Kpeguero16/swarms-tasks`.
 - `gh pr merge` on a target's repos. Kye merges.
-- `gh pr create` and `gh issue create` on those repos. They go out through `swarms.py publish` and `open-issue`.
+- `gh pr create` and `gh issue create` on those repos, and the `gh api` POSTs that do the same (and the PUT
+  that merges). They go out through `swarms.py publish` and `open-issue`.
 - `git push` to a target's code or docs repo whose destination is that repo's default branch (the profile's
   `base`), or that sends every branch.
-- pytest, uv, uvicorn, or python that imports the target's package or runs a script, inside a target's code tree,
+- pytest, uv, an ASGI server, or python that imports the target's package or runs a script, inside a target's
+  code tree or pointed at one by a path argument, also behind `env`, `timeout`, `nice` or `bash -c`,
   except running `swarms.py` (or `$T`, or a variable the command sets to it), whose `run` keeps telemetry
   off and the model keys blank. Python code given with -c or on stdin that doesn't import the package passes.
 - `git push` from a code worktree whose commits fail `swarms.py test-budget` or `style`. A guarded push
@@ -246,6 +248,30 @@ def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
     return any_repo(remotes(cwd))
 
 
+GH_API_PATH = re.compile(r"/?repos/([^/\s]+/[^/\s]+)/(pulls|issues)(/\d+/merge)?/?")
+
+
+def gh_api_call(words: list[str]) -> tuple[str, str]:
+    """What a `gh api` call does on a target repo, spelled as the gh command it stands for: ("pr", "create"),
+    ("issue", "create"), ("pr", "merge"), or ("", "") for anything else."""
+    method = ""
+    for i, w in enumerate(words):
+        if w in ("-X", "--method") and i + 1 < len(words):
+            method = words[i + 1]
+        elif w.startswith(("-X", "--method=")):
+            method = w.removeprefix("--method=").removeprefix("-X")
+    method = method.upper() or ("POST" if any(w.split("=")[0] in ("-f", "-F", "--field", "--raw-field", "--input")
+                                              for w in words) else "GET")
+    for w in words[2:]:
+        m = GH_API_PATH.fullmatch(w)
+        if m and any_repo(m.group(1)):
+            if m.group(3) and method == "PUT":
+                return "pr", "merge"
+            if not m.group(3) and method == "POST":
+                return ("pr" if m.group(2) == "pulls" else "issue"), "create"
+    return "", ""
+
+
 def pushes_only_head(rest: list[str]) -> bool:
     """Whether `git push <rest>` names its refspecs, and each sends HEAD."""
     if any(a in ("--all", "--mirror", "--tags", "--follow-tags", "--branches") for a in rest):
@@ -388,7 +414,7 @@ def check(command: str, cwd: Path) -> str:
             if sub == "stash" and rest[:1] not in (["list"], ["show"]):
                 return "git stash is shared with other sessions (AGENTS.md). Commit to a temporary branch instead."
             if not read_only(sub, rest) and is_main_clone(where):
-                return (f"git {sub} in the swarms main clone {where}. Other sessions and scheduled jobs share it; "
+                return (f"git {sub} in the main clone {where}. Other sessions and scheduled jobs share it; "
                         "run only fetch and worktree there, and work in a worktree (AGENTS.md).")
             reason = sub == "push" and default_branch_push(where, rest)
             if reason:
@@ -401,7 +427,7 @@ def check(command: str, cwd: Path) -> str:
                 if not (override and "budget-override:" in comment):
                     failures = push_gate(where, pushed["name"])
                     if failures:
-                        return ("The commits fail the swarms checks, so this push is blocked. Fix the lines named "
+                        return ("The commits fail the test-budget or style check, so this push is blocked. Fix the lines named "
                                 "below, commit and push again. In a full stop run that will explain a test-budget "
                                 "failure in the approval question, end the push with "
                                 "`# budget-override: <reason>`.\n\n" + failures)
@@ -411,10 +437,11 @@ def check(command: str, cwd: Path) -> str:
                         "(verify-swarms). It turns telemetry off, blanks the API keys and checks that "
                         f"{tree['code']['package']} imports from the tree under test.")
         elif exe == "gh" and len(words) >= 3:
-            area, verb = words[1], words[2]
-            if (area, verb) == ("pr", "merge") and targets_swarms(words, env, cwd):
-                return "Kye is the only one who merges swarms and swarms docs PRs (AGENTS.md)."
-            if (area, verb) in (("pr", "create"), ("issue", "create")) and targets_swarms(words, env, cwd):
+            area, verb = gh_api_call(words) if words[1] == "api" else (words[1], words[2])
+            if (area, verb) == ("pr", "merge") and (words[1] == "api" or targets_swarms(words, env, cwd)):
+                return "Kye is the only one who merges PRs on the target repos (AGENTS.md)."
+            if (area, verb) in (("pr", "create"), ("issue", "create")) and (
+                    words[1] == "api" or targets_swarms(words, env, cwd)):
                 return (f"gh {area} create on a target repo skips the approval checks. Use "
                         "`swarms.py publish` for PRs and `swarms.py open-issue` for issues.")
     return ""
