@@ -47,6 +47,14 @@ class DiscordList(unittest.TestCase):
         self.assertTrue(messages[0].startswith("**"))  # the second message repeats its section's heading
         self.assertIn("Swarms: 6, Swarms docs: 6, Swarms API: 4. Day's mix: api 4 (40%), framework 6 (60%)",
                       err.getvalue())
+        self.assertEqual(swarms.report_repos(), [SWARMS, DOCS, API])  # the API takes no docs PRs
+
+    def test_a_line_longer_than_the_limit_is_flagged(self):
+        long = lambda *args, **kwargs: [{**p, "title": "x" * 2100} for p in fake_search(*args)][:1]
+        err = io.StringIO()
+        with mock.patch.object(swarms, "gh", long), redirect_stdout(io.StringIO()), redirect_stderr(err):
+            swarms.main(["discord", "--date", "2026-12-07", "--target", "framework"])
+        self.assertIn("OVER THE LIMIT", err.getvalue())
 
 
 class Standup(unittest.TestCase):

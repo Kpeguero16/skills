@@ -369,10 +369,6 @@ def discord_messages(groups: dict[str, list[dict]], limit: float = DISCORD_LIMIT
     return messages + (["\n".join(lines)] if lines else [])
 
 
-def discord_message(groups: dict[str, list[dict]]) -> str:
-    return "".join(discord_messages(groups, float("inf")))
-
-
 # ---------------------------------------------------------------- lint
 
 
@@ -544,9 +540,11 @@ def search_prs(*filters: str, fields: str = "url,number,title,createdAt,state,re
 
 
 def report_repos() -> list[str]:
-    """Every target's code and docs repo, the default target first: the order of the Discord list and the standup."""
+    """Every target's code repo, and its docs repo when it takes docs PRs, the default target first:
+    the order of the Discord list and the standup. A docs-impact target's docs change comes as an issue."""
     names = [DEFAULT_TARGET] + [n for n in PROFILES if n != DEFAULT_TARGET]
-    return [PROFILES[n][side]["repo"] for n in names for side in ("code", "docs")]
+    return [PROFILES[n][side]["repo"] for n in names for side in ("code", "docs")
+            if side == "code" or PROFILES[n]["docs_rule"] != "docs-impact"]
 
 
 def prs_on_day(day: dt.date) -> dict[str, list[dict]]:
@@ -901,7 +899,7 @@ def lead_slots(found: dict[str, int], total: int = 10) -> tuple[dict[str, int], 
     reserved = {t: total * MIX_GOAL.get(t, 0) // goal for t in found}
     reserved[max(reserved, key=lambda t: MIX_GOAL.get(t, 0))] += total - sum(reserved.values())
     slots = {t: min(n, reserved[t]) for t, n in found.items()}
-    notes = [f"{t} had {found[t]} real lead{'s' * (found[t] != 1)} for its {reserved[t]} slots."
+    notes = [f"{t} had {found[t]} real lead{'s' * (found[t] != 1)} for its {reserved[t]} slot{'s' * (reserved[t] != 1)}."
              for t in found if found[t] < reserved[t]]
     spare = total - sum(slots.values())
     for t in sorted(found, key=lambda t: -MIX_GOAL.get(t, 0)):
@@ -2623,7 +2621,8 @@ def cmd_discord(a):
         print(message if i == 1 else f"\n----- message {i} of {len(messages)} -----\n{message}")
     sizes = " and ".join(str(len(m)) for m in messages)
     split = f"{len(messages)} messages, " if len(messages) > 1 else ""
-    print(f"\n# {split}{sizes} characters. {counts}. Day's mix: {mix}", file=sys.stderr)
+    over = " OVER THE LIMIT, shorten the longest title." if max(map(len, messages)) >= DISCORD_LIMIT else ""
+    print(f"\n# {split}{sizes} characters.{over} {counts}. Day's mix: {mix}", file=sys.stderr)
     return 0
 
 
@@ -3423,7 +3422,7 @@ def docs_issue_states(root: Path) -> list[tuple[Path, dict]]:
 def draft_docs_issues(model: str, days: int) -> list[str]:
     """Draft one docs issue per merged PR of a docs-impact target whose body names docs pages."""
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
-    lines = []
+    lines, before = [], next(n for n, prof in PROFILES.items() if prof is TARGET)
     with tasks_write("docs issue drafts") as root:
         for name in [n for n, prof in PROFILES.items() if prof["docs_rule"] == "docs-impact"]:
             use_target(name)
@@ -3446,6 +3445,7 @@ def draft_docs_issues(model: str, days: int) -> list[str]:
                                              "reuse": reuse and reuse["url"], "related": related_issues(issues, pages),
                                              "approved": None, "issue": None, "linked": False}, indent=1),
                                  encoding="utf-8")
+        use_target(before)
         for f, st in docs_issue_states(root):
             if not st["linked"] and not st.get("dropped"):
                 todo = f"comment on {st['reuse']}" if st["reuse"] else "new issue"
@@ -3526,8 +3526,10 @@ def open_docs_issue(root: Path, ident: str) -> list[str]:
         lines[at:at] = [f"Docs issue: {st['issue']}", ""]
         edited = f.with_suffix(".body.md")
         edited.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        gh(*body_edit_args(SWARMS, st["pr"], edited), json_out=False, tries=1)
-        edited.unlink()
+        try:
+            gh(*body_edit_args(SWARMS, st["pr"], edited), json_out=False, tries=1)
+        finally:
+            edited.unlink()
     st["linked"] = True
     f.write_text(json.dumps(st, indent=1), encoding="utf-8")
     return out + [f"LINKED {st['pr']} -> {st['issue']}"]

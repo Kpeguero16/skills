@@ -75,6 +75,7 @@ class DocsFollowup(unittest.TestCase):
         self.assertEqual(code, 0, out)
         drafts = sorted(p.name for p in (self.tasks / "docs-issues").glob("*.md"))
         self.assertEqual(drafts, ["api-5.md"])
+        self.assertEqual(swarms.SWARMS, "kyegomez/swarms")  # the target in use before the draft
         text = (self.tasks / "docs-issues/api-5.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# [DOCS][billing][<"), text)  # WARP, with the docs change to write
         self.assertIn(f"{API}#5 merged on 2026-12-06", text)
@@ -142,6 +143,19 @@ class DocsFollowup(unittest.TestCase):
         self.assertIn("without the documentation label", out)
         self.assertEqual(self.run_cli(fake, "open", "api-5")[0], 0)  # a rerun posts nothing more
         self.assertEqual(len(self.posts(fake)), 2)
+
+    def test_a_failed_body_edit_leaves_no_file_behind(self):
+        fake = FakeGh([pr(5)])
+        self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
+        self.fill("api-5")
+        self.approve(fake, "api-5")
+        def failing(*args, **kwargs):
+            if "-X" in args:
+                raise SystemExit("FAIL gh: the body edit failed")
+            return fake(*args, **kwargs)
+        with self.assertRaises(SystemExit):
+            self.run_cli(failing, "open", "api-5")
+        self.assertEqual(list((self.tasks / "docs-issues").glob("*.body.md")), [])
 
     def test_a_dropped_draft_is_not_asked_again(self):
         fake = FakeGh([pr(5)])

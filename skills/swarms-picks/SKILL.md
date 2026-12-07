@@ -66,7 +66,7 @@ m) **API deletions.** `python3 $T unused <path> --target api --tree <snapshot>/a
 
 - **Competition:** `python3 $T competition <issue number> <symbol>`, with `--removed '<regex>'` for a deletion and `--target api` for an API lead. Read why any attempt was closed. A PR existing isn't a reason to drop a lead, because the smaller PR tends to win: give the competitor's size and whether a smaller PR is realistic. Drop it if a recent small PR already does the job. For an item from the `outside-claims` fallback in c), an outside contributor's PR that has been open 7 days or more doesn't count against it, but a daily contributor's open PR does. `competition` marks each author daily or outside and gives the date the PR opened.
 - **Size:** source plus test lines. Deletions get no new tests. A fix or feature gets one compact test covering several cases, within the house rules' test budget. Find the existing test it can extend. Anything over 100 lines is a big PR. Don't drop it for its size. It competes for the Big PRs section in step 5.
-- **Docs:** "none" unless users can see the change. Otherwise name the page. A docs PR only goes with a framework PR. An API lead names the docs impact for the PR body instead, since an API docs issue comes only after the merge.
+- **Docs:** "none" unless users can see the change. Otherwise name the page. A docs PR only goes with a framework PR. An API lead names the docs impact for the PR body instead, since an API docs issue comes only after the merge. The Docs line's first sentence says what changes, or "checked, no update needed" when nothing does: `docs-issues draft` reads only that sentence for "no update".
 
 ## 5. Rank
 
