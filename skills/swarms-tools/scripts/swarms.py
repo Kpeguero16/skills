@@ -1410,10 +1410,15 @@ PINNED_ENV = {
 }
 
 
+# The API reads its provider and database keys from names like SUPABASE_KEY and SENTRY_DSN, not only *_API_KEY.
+SECRET_NAME = re.compile(r"(?:^|_)(?:KEYS?|TOKEN|SECRET|PASSWORD|DSN)(?:_|$)", re.I)
+
+
 def pinned_env(tree: Path) -> dict[str, str]:
     env = dict(os.environ)
+    secret = SECRET_NAME.search if TARGET["proof"] == "api-tests" else (lambda key: key.endswith("_API_KEY"))
     for key in list(env):
-        if key.endswith("_API_KEY"):
+        if secret(key):
             env[key] = ""
     env.update({"OPENAI_API_KEY": "", "ANTHROPIC_API_KEY": "", "GEMINI_API_KEY": ""})
     env.update(PINNED_ENV)
@@ -1442,19 +1447,44 @@ def resolve_command(cmd: list[str], python: Path) -> list[str]:
     return [found, *cmd[1:]] if found else cmd
 
 
+def dotenv_files(tree: Path) -> list[Path]:
+    """The .env files python-dotenv could load for code in tree: in its source folder, the tree or any folder above."""
+    return [d / ".env" for d in (tree / SOURCE, tree, *tree.parents) if (d / ".env").is_file()]
+
+
+def package_origin(tree: Path, python: Path) -> list[Path]:
+    """Where the target's package imports from in tree. The API's package is only located: importing it loads a .env."""
+    if TARGET["proof"] == "offline-run":
+        return [which_swarms(tree, python)]
+    probe = ("import importlib.util as u, sys; s = u.find_spec(sys.argv[1]); "
+             "print(*(s.submodule_search_locations or [s.origin]) if s else [], sep='\\n')")
+    p = subprocess.run([str(python), "-c", probe, TARGET["code"]["package"]], cwd=tree, env=pinned_env(tree),
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    if p.returncode != 0:
+        raise SystemExit(f"FAIL find {TARGET['code']['package']} in {tree}:\n{p.stderr[-2000:]}")
+    return list(dict.fromkeys(Path(line).resolve() for line in p.stdout.splitlines() if line.strip()))
+
+
 def run_pinned(tree: Path, cmd: list[str], python: Path, log: Path | None = None) -> int:
     tree = tree.resolve()
-    origin = which_swarms(tree, python)
-    if tree not in origin.parents:
-        raise SystemExit(f"FAIL swarms imports from {origin}, not from the tree under test {tree}")
-    print(f"swarms from {origin}", flush=True)
+    package = TARGET["code"]["package"]
+    if TARGET["proof"] == "api-tests" and (found := dotenv_files(tree)):
+        raise SystemExit(f"FAIL a .env would be loaded: {', '.join(map(str, found))}. Move it out of the tree "
+                         "and the folders above it; only the smoke test runs with real keys.")
+    origins = package_origin(tree, python)
+    outside = [o for o in origins if tree not in o.parents]
+    if not origins or outside:
+        raise SystemExit(f"FAIL {package} imports from {', '.join(map(str, outside)) or 'nowhere'}, "
+                         f"not from the tree under test {tree}")
+    origin = ", ".join(map(str, origins))
+    print(f"{package} from {origin}", flush=True)
     full = resolve_command(cmd, python)
     p = subprocess.run(full, cwd=tree, env=pinned_env(tree), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     output = p.stdout + p.stderr
     if log:
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(f"$ {' '.join(full)}\n# cwd {tree}\n# swarms from {origin}\n{output}\n# exit {p.returncode}\n", encoding="utf-8")
+        log.write_text(f"$ {' '.join(full)}\n# cwd {tree}\n# {package} from {origin}\n{output}\n# exit {p.returncode}\n", encoding="utf-8")
     sys.stdout.write(output[-6000:])
     print(f"exit {p.returncode}")
     return p.returncode
@@ -1545,7 +1575,11 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
                 entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": head}
                 if base_too:
                     # Queries run in the new worktree: the main clone only ever sees fetch and worktree.
-                    mb = git(wt, "merge-base", "HEAD", f"{remote}/{facts[ref]['baseRefName']}")
+                    on = f"{remote}/{facts[ref]['baseRefName']}"
+                    mb = git(wt, "merge-base", "HEAD", on)
+                    if mb == head:  # merged: the base is the branch as it was before the merge commit
+                        merges = git(wt, "rev-list", "--ancestry-path", "--merges", "--reverse", f"HEAD..{on}").split()
+                        mb = git(wt, "merge-base", "HEAD", f"{merges[0]}^1") if merges else mb
                     bwt = run / f"base-{SHORT[repo]}-{n}"
                     git(clone, "worktree", "add", "--detach", "--quiet", bwt, mb)
                     entry.update(base=str(bwt), base_sha=mb)
@@ -1558,10 +1592,16 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
     return made
 
 
+def every_clone() -> list[Path]:
+    """Every target's code and docs clone, so cleanup finds a run's worktrees whichever target made them."""
+    return list(dict.fromkeys(_home_path(r["clone"]["env"], r["clone"]["default"])
+                              for t in PROFILES.values() for r in (t["code"], t["docs"])))
+
+
 def cleanup(run: Path) -> list[str]:
     run = run.resolve()
     removed, problems = [], []
-    for clone in (swarms_clone(), docs_clone()):
+    for clone in every_clone():
         if not clone.exists():
             continue
         listing = git(clone, "worktree", "list", "--porcelain", check=False)
@@ -1573,7 +1613,7 @@ def cleanup(run: Path) -> list[str]:
                                          capture_output=True, text=True)
                     (removed if out.returncode == 0 else problems).append(str(path))
     shutil.rmtree(run, ignore_errors=True)
-    for clone in (swarms_clone(), docs_clone()):
+    for clone in every_clone():
         if clone.exists():
             for line in git(clone, "worktree", "list", "--porcelain", check=False).splitlines():
                 if line.startswith("worktree ") and (run == Path(line[9:]).resolve() or run in Path(line[9:]).resolve().parents):
@@ -2900,7 +2940,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dest", required=True)
     p.set_defaults(func=cmd_snapshot)
 
-    p = sub.add_parser("run", help="run a command against a tree with the pinned offline environment")
+    p = sub.add_parser("run", help="run a command against a tree with the pinned offline environment, keys blanked")
     p.add_argument("--tree", required=True)
     p.add_argument("--python")
     p.add_argument("--log")
@@ -2936,8 +2976,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", action="append", help="a label to set; fails when you can't set labels there")
     p.set_defaults(func=cmd_open_issue)
 
-    p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under swarms/")
-    p.add_argument("number", type=int, nargs="?", help="a swarms PR; or use --tree for a local branch")
+    p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under the source folder")
+    p.add_argument("number", type=int, nargs="?", help="a PR on the code repo; or use --tree for a local branch")
     p.add_argument("--tree", help="a worktree whose commits since --base to count")
     p.add_argument("--base", help="default: upstream/<the target's base branch>")
     p.set_defaults(func=cmd_test_budget)
@@ -2981,7 +3021,7 @@ def main(argv=None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     a = build_parser().parse_args(argv)
-    tree = getattr(a, "tree", None)
+    tree = getattr(a, "tree", None) or getattr(a, "head", None)  # prove names its trees --base and --head
     a.target = a.target or detect_target(Path(tree) if tree else Path.cwd()) or DEFAULT_TARGET
     a.profile = use_target(a.target)
     if hasattr(a, "base") and a.command in ("test-budget", "copies", "style"):
