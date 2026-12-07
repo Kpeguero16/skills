@@ -6,13 +6,17 @@
   there before moves to ~/.agents/replaced-<time>/, and the skills CLI's lock file forgets these skills, so
   `npx skills update` can't write into the clone.
 - Imports global/AGENTS.md in ~/.claude/CLAUDE.md, in place of an import of this repo's AGENTS.md.
-- Links ~/.codex/AGENTS.md to global/AGENTS.md, or copies it when Windows refuses a file symlink.
+- Links ~/.codex/AGENTS.md to global/AGENTS.md, or copies it when Windows refuses a file symlink. A file that was
+  there before, not a link, moves to ~/.agents/replaced-<time>/codex/.
 - Merges claude/settings.json into ~/.claude/settings.json: adds the deny and autoMode entries that aren't there,
   replaces this clone's hooks and keeps everything else, with a .bak copy.
 
 After that the session hook keeps the clone current: see update().
 
-    python3 scripts/install.py [--dry-run]
+    python3 scripts/install.py [--dry-run] [--force]
+
+It refuses a linked worktree or a clone in a temp folder, since every skill and hook would break when that folder
+goes, unless --force is given.
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -61,8 +66,8 @@ def same(a: Path, b: Path) -> bool:
     return os.path.normcase(a.resolve()) == os.path.normcase(b.resolve())
 
 
-def link_skills(home: Path, clone: Path, dry: bool) -> list[str]:
-    done, names, backup = [], skills(clone), home / ".agents" / time.strftime("replaced-%Y%m%d-%H%M%S")
+def link_skills(home: Path, clone: Path, dry: bool, backup: Path) -> list[str]:
+    done, names = [], skills(clone)
     for root in SKILL_ROOTS:
         folder = home / root
         for name in names:
@@ -127,21 +132,27 @@ def write_import(home: Path, clone: Path, dry: bool) -> list[str]:
     return [f"import {want} in {path}"]
 
 
-def link_codex(home: Path, clone: Path, dry: bool) -> list[str]:
+def link_codex(home: Path, clone: Path, dry: bool, backup: Path) -> list[str]:
     path, target = home / ".codex/AGENTS.md", clone / "global/AGENTS.md"
     if same(path, target):
         return []
     if dry:
         return [f"link {path} -> {target}"]
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() or is_link(path):
+    kept = []
+    if is_link(path):
         path.unlink()
+    elif path.exists():  # a file of its own, such as notes kept on one machine
+        dest = backup / "codex/AGENTS.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(dest))
+        kept = [f"moved the old file to {dest}"]
     try:
         os.symlink(target, path)
-        return [f"link {path} -> {target}"]
+        return [*kept, f"link {path} -> {target}"]
     except OSError:  # Windows without Developer Mode
         shutil.copyfile(target, path)
-        return [f"copied {target} to {path}: no symlink rights, so run the installer again after it changes"]
+        return [*kept, f"copied {target} to {path}: no symlink rights, so run the installer again after it changes"]
 
 
 def union(have: list, add: list) -> list:
@@ -155,17 +166,18 @@ def merge(settings: dict, fragment: dict, clone: Path) -> dict:
     auto = out.setdefault("autoMode", {})
     for key, entries in fragment["autoMode"].items():
         auto[key] = union(auto.get(key, []), entries)
-    mine = {f"{{{p.stem}}}": p.as_posix() for p in (clone / "claude/hooks").glob("*.py")}  # {guard} -> .../guard.py
+    # The fragment's placeholders and the scripts they stand for: {guard} -> <clone>/claude/hooks/guard.py.
+    hook_paths = {f"{{{p.stem}}}": p.as_posix() for p in (clone / "claude/hooks").glob("*.py")}
     hooks = out.setdefault("hooks", {})
     for event, groups in fragment["hooks"].items():
         kept = []
         for g in hooks.get(event, []):  # drop only this clone's hooks, wherever they sit
-            rest = [h for h in g.get("hooks", []) if not any(p in h.get("command", "") for p in mine.values())]
+            rest = [h for h in g.get("hooks", []) if not any(p in h.get("command", "") for p in hook_paths.values())]
             if rest:
                 kept.append({**g, "hooks": rest})
+        python = Path(sys.executable).as_posix()
         for g in groups:
-            kept.append({**g, "hooks": [{**h, "command": f'"{Path(sys.executable).as_posix()}" "{mine[h["command"]]}"'}
-                                        for h in g["hooks"]]})
+            kept.append({**g, "hooks": [{**h, "command": f'"{python}" "{hook_paths[h["command"]]}"'} for h in g["hooks"]]})
         hooks[event] = kept
     return out
 
@@ -185,8 +197,9 @@ def merge_settings(home: Path, clone: Path, dry: bool) -> list[str]:
 
 
 def install(home: Path, clone: Path, dry: bool = False) -> list[str]:
-    return [*link_skills(home, clone, dry), *write_import(home, clone, dry), *link_codex(home, clone, dry),
-            *merge_settings(home, clone, dry)]
+    backup = home / ".agents" / time.strftime("replaced-%Y%m%d-%H%M%S")  # where replaced copies go
+    return [*link_skills(home, clone, dry, backup), *write_import(home, clone, dry),
+            *link_codex(home, clone, dry, backup), *merge_settings(home, clone, dry)]
 
 
 def git(clone: Path, *args: str, timeout: float = 10) -> str:
@@ -215,7 +228,7 @@ def fetch(clone: Path, wait: float) -> bool:
 def state(clone: Path) -> dict:
     counts = git(clone, "rev-list", "--left-right", "--count", "HEAD...origin/main").split()
     return {"branch": git(clone, "symbolic-ref", "--quiet", "--short", "HEAD"),
-            "dirty": bool(git(clone, "status", "--porcelain", "--untracked-files=no")),
+            "dirty": bool(git(clone, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")),
             "ahead": int(counts[0]) if counts else 0, "behind": int(counts[1]) if counts else 0,
             "known": bool(counts)}
 
@@ -265,10 +278,25 @@ def problems(home: Path, clone: Path = ROOT) -> list[str]:
     return out
 
 
+def refusal(clone: Path) -> str:
+    """Why `clone` shouldn't be installed, or "" when it can be. The links and hooks would break when it's removed."""
+    if (clone / ".git").is_file():
+        return f"{clone} is a linked worktree."
+    temps = {Path(tempfile.gettempdir()).resolve(), *([Path("/tmp").resolve()] if os.name != "nt" else [])}
+    if any(clone.resolve().is_relative_to(t) for t in temps):
+        return f"{clone} is in a temp folder."
+    return ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="print what it would change and change nothing")
+    parser.add_argument("--force", action="store_true", help="install from a linked worktree or a temp folder")
     a = parser.parse_args()
+    reason = refusal(ROOT)
+    if reason and not a.force:
+        print(f"{reason} Install from a lasting clone on main, such as ~/skills, or pass --force.", file=sys.stderr)
+        return 1
     done = install(Path.home(), ROOT, a.dry_run)
     print("\n".join(done) if done else "nothing to change")
     for p in problems(Path.home(), ROOT):

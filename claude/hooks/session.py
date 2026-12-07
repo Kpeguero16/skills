@@ -3,11 +3,14 @@
 
 Every session first fast-forwards the installed skills clone (scripts/install.py's update(), at most a few
 seconds of network time). Claude Code adds what a SessionStart hook prints to the session's context, up to
-10,000 characters. Outside a target the hook prints nothing, so other projects see no Swarms text. It never
-blocks a session: a failure prints nothing and exits 0.
+10,000 characters. Outside a target the hook prints nothing, so other projects see no Swarms text. That includes
+the warning that the skills clone is dirty, diverged or off main and so wasn't updated: it shows in the next
+session in a target, and `swarms.py doctor` fails on it. It never blocks a session: a failure prints nothing and
+exits 0.
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import re
@@ -33,11 +36,12 @@ def target(cwd: Path) -> str:
         return ""
     remotes = p.stdout.lower() if p.returncode == 0 else ""
     for name, repos in TARGETS.items():
-        if any(re.search(rf"[/:]{re.escape(r)}(\.git)?(\s|$)", remotes) for r in repos):
+        if any(re.search(rf"[/:]{re.escape(r)}(\.git)?/?(\s|$)", remotes) for r in repos):
             return name
     return ""
 
 
+@functools.cache
 def installer():
     spec = importlib.util.spec_from_file_location("install", ROOT / "scripts/install.py")
     module = importlib.util.module_from_spec(spec)
@@ -45,7 +49,7 @@ def installer():
     return module
 
 
-def warnings(cwd: Path) -> list[str]:
+def warnings() -> list[str]:
     """Lines to show above the house rules: why the skills may not be the clone's origin/main."""
     return [f"Warning: {p}" for p in installer().problems(Path.home(), ROOT)]
 
@@ -53,7 +57,7 @@ def warnings(cwd: Path) -> list[str]:
 def context(cwd: Path) -> str:
     if not target(cwd):
         return ""
-    return "\n".join([*warnings(cwd), RULES.read_text(encoding="utf-8")])
+    return "\n".join([*warnings(), RULES.read_text(encoding="utf-8")])
 
 
 def main() -> int:

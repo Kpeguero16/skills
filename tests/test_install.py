@@ -15,6 +15,11 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("install", ROOT / "scripts/install.py")
 install = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(install)
+swarms = sys.modules.get("swarms_cli")  # test_swarms_tools may have loaded it
+if swarms is None:
+    spec = importlib.util.spec_from_file_location("swarms_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
+    swarms = sys.modules["swarms_cli"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(swarms)
 
 
 def git(cwd, *args):
@@ -56,12 +61,16 @@ class Install(unittest.TestCase):
         return git(other, "rev-parse", "HEAD")
 
     def test_install_links_every_skill_and_is_idempotent(self):
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex/AGENTS.md").write_text("PC notes\n", encoding="utf-8")
         install.install(self.home, self.clone)
         names = sorted(p.name for p in (self.clone / "skills").iterdir())
         for root in (".agents/skills", ".claude/skills"):
             for name in names:
                 self.assertEqual((self.home / root / name).resolve(), (self.clone / "skills" / name).resolve())
         self.assertTrue(any((self.home / ".agents").glob("replaced-*/agents/unslop/SKILL.md")))  # the copy is kept
+        old = (self.home / ".agents").glob("replaced-*/codex/AGENTS.md")
+        self.assertEqual([p.read_text(encoding="utf-8") for p in old], ["PC notes\n"])  # the PC's own file is kept
         claude_md = (self.home / ".claude/CLAUDE.md").read_text(encoding="utf-8")
         self.assertEqual(claude_md, "Be brief.\n@~/skills/global/AGENTS.md\n")
         self.assertEqual((self.home / ".codex/AGENTS.md").read_text(encoding="utf-8"),
@@ -75,14 +84,30 @@ class Install(unittest.TestCase):
         self.assertEqual((self.home / ".claude/CLAUDE.md").read_text(encoding="utf-8"), claude_md)
         self.assertEqual(install.problems(self.home, self.clone), [])
 
-    def test_session_fast_forwards_a_clean_clone(self):
-        install.install(self.home, self.clone)
-        head = self.push_a_commit()
-        event = json.dumps({"cwd": str(self.tmp)})
+    def test_installer_refuses_a_worktree_or_temp_clone_without_force(self):
+        env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
+        worktree = self.tmp / "worktree"
+        git(self.clone, "worktree", "add", "-q", "--detach", str(worktree))
+        run = lambda clone, *args: subprocess.run([sys.executable, str(clone / "scripts/install.py"), *args],
+                                                  capture_output=True, text=True, env=env)
+        self.assertIn("worktree", run(worktree).stderr)
+        self.assertIn("temp", run(self.clone).stderr)  # the test's clone is in the temp folder
+        self.assertFalse((self.home / ".codex/AGENTS.md").exists())
+        self.assertEqual(run(self.clone, "--force").returncode, 0)
+        self.assertTrue((self.home / ".codex/AGENTS.md").exists())
+
+    def session(self, cwd):
+        event = json.dumps({"cwd": str(cwd)})
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
         hook = self.clone / "claude/hooks/session.py"
         p = subprocess.run([sys.executable, str(hook)], input=event, capture_output=True, text=True, env=env)
-        self.assertEqual((p.returncode, p.stdout), (0, ""))  # not a target: nothing printed
+        self.assertEqual(p.returncode, 0)
+        return p.stdout
+
+    def test_session_fast_forwards_a_clean_clone(self):
+        install.install(self.home, self.clone)
+        head = self.push_a_commit()
+        self.assertEqual(self.session(self.tmp), "")  # not a target: nothing printed
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), head)
 
     def test_a_dirty_or_diverged_clone_is_left_alone_and_reported(self):
@@ -94,6 +119,11 @@ class Install(unittest.TestCase):
         install.update(self.home, self.clone)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
         self.assertIn("uncommitted", " ".join(install.problems(self.home, self.clone)))
+        framework = self.tmp / "swarms"
+        git(self.tmp, "init", "-q", str(framework))
+        git(framework, "remote", "add", "upstream", "https://github.com/kyegomez/swarms")
+        self.assertIn("Warning: The skills clone", self.session(framework))  # said in a target, not elsewhere
+        self.assertEqual(self.session(self.tmp), "")
         git(self.clone, "commit", "-q", "-m", "local")
         install.update(self.home, self.clone)
         self.assertIn("diverged", " ".join(install.problems(self.home, self.clone)))
@@ -104,6 +134,15 @@ class Install(unittest.TestCase):
         self.push_a_commit()
         install.update(self.home, self.clone)
         self.assertIn("1 commit behind origin/main", " ".join(install.problems(self.home, self.clone)))
+
+    def test_doctor_fails_on_the_installed_clone_when_it_is_behind(self):
+        install.install(self.home, self.clone)
+        self.push_a_commit()
+        # This file runs from a worktree that isn't the installed clone; doctor checks the installed one.
+        lines = swarms.skills_clone_checks(self.home)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0][0], "FAIL")
+        self.assertIn(f"{self.clone.as_posix()} is 1 commit behind origin/main", lines[0][1])
 
     def test_settings_merge_without_duplicates(self):
         fragment = json.loads((ROOT / "claude/settings.json").read_text(encoding="utf-8"))
