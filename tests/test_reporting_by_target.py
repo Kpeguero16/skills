@@ -11,7 +11,7 @@ from unittest import mock
 from _load import swarms
 
 SWARMS, DOCS = "kyegomez/swarms", "The-Swarm-Corporation/swarms-framework-docs"
-API = "The-Swarm-Corporation/Swarms-API"
+API, API_DOCS = "The-Swarm-Corporation/Swarms-API", "The-Swarm-Corporation/swarms-api-docs"
 # A full day: 6 framework PRs with their docs PRs and 4 API PRs, at the mix, with long WARP titles.
 DAY = {SWARMS: 6, DOCS: 6, API: 4}
 
@@ -25,23 +25,49 @@ def fake_search(*args, **kwargs):
 
 
 class DiscordList(unittest.TestCase):
-    def test_a_full_day_splits_into_messages_under_the_limit_with_the_mix_on_the_count_line(self):
+    def test_each_target_gets_its_own_channel_block_split_under_the_limit_with_the_mix_on_the_count_line(self):
         out, err = io.StringIO(), io.StringIO()
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake_search), \
-                redirect_stdout(out), redirect_stderr(err):
+        # 8 framework PRs and their docs PRs are too many for one message, so the framework channel splits.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(DAY, {SWARMS: 8, DOCS: 8}), \
+                mock.patch.object(swarms, "gh", fake_search), redirect_stdout(out), redirect_stderr(err):
             swarms.main(["discord", "--date", "2026-12-07", "--out", str(Path(tmp) / "list.md"), "--target", "framework"])
-            files = sorted(Path(tmp).iterdir())
-            messages = [f.read_text(encoding="utf-8").rstrip("\n") for f in files]
-        self.assertEqual([f.name for f in files], ["list-2.md", "list.md"])
-        self.assertTrue(all(len(m) < 2000 for m in messages), [len(m) for m in messages])
-        text = "\n".join(reversed(messages))
-        self.assertEqual(sum(text.count(f"/pull/{n}>") for n in range(4100, 4106)), 16)
-        heads = [line for line in text.splitlines() if line.startswith("**")]
-        self.assertEqual(list(dict.fromkeys(heads)), ["**Swarms**", "**Swarms docs**", "**Swarms API**"])
-        self.assertTrue(messages[0].startswith("**"))  # the second message repeats its section's heading
-        self.assertIn("Swarms: 6, Swarms docs: 6, Swarms API: 4. Day's mix: api 4 (40%), framework 6 (60%)",
+            read = {f.name: f.read_text(encoding="utf-8").rstrip("\n") for f in Path(tmp).iterdir()}
+        self.assertEqual(sorted(read), ["list-api.md", "list-framework-2.md", "list-framework.md"])
+        self.assertTrue(all(len(m) < 2000 for m in read.values()), {n: len(m) for n, m in read.items()})
+        framework = read["list-framework.md"] + "\n" + read["list-framework-2.md"]
+        self.assertEqual(sum(framework.count(f"/pull/{n}>") for n in range(4100, 4108)), 16)
+        heads = [line for line in framework.splitlines() if line.startswith("**")]
+        self.assertEqual(list(dict.fromkeys(heads)), ["**Swarms**", "**Swarms docs**"])
+        self.assertTrue(read["list-framework-2.md"].startswith("**"))  # it repeats its section's heading
+        self.assertTrue(read["list-api.md"].startswith("**Swarms API**\n"))
+        self.assertNotIn("Swarms docs", read["list-api.md"])
+        self.assertEqual(read["list-api.md"].count("/pull/"), 4)
+        printed = out.getvalue()
+        self.assertLess(printed.index("===== Framework channel"), printed.index("===== API channel"))
+        self.assertIn("Framework channel: 2 messages, ", err.getvalue())
+        self.assertIn("Swarms: 8, Swarms docs: 8, Swarms API: 4. Day's mix: api 4 (33%), framework 8 (67%)",
                       err.getvalue())
-        self.assertEqual(swarms.report_repos(), [SWARMS, DOCS, API])  # the API takes no docs PRs
+        self.assertEqual(swarms.report_repos(), [SWARMS, DOCS, API])  # the standup takes no API docs PRs
+
+    def test_api_docs_prs_go_in_the_api_channel(self):
+        out = io.StringIO()
+        with mock.patch.dict(DAY, {SWARMS: 0, DOCS: 0, API: 1, API_DOCS: 1}), \
+                mock.patch.object(swarms, "gh", fake_search), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            swarms.main(["discord", "--date", "2026-12-07", "--target", "framework"])
+        self.assertNotIn("Framework channel", out.getvalue())
+        api = out.getvalue().split("===== API channel: Swarms API and Swarms API docs =====\n")[1]
+        self.assertEqual([line for line in api.splitlines() if line.startswith("**")],
+                         ["**Swarms API**", "**Swarms API docs**"])
+
+    def test_a_rerun_at_the_same_out_drops_the_earlier_runs_channel_files(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            out = str(Path(tmp) / "list[dec].md")  # brackets, which a glob would read as a character class
+            with mock.patch.dict(DAY, {SWARMS: 8, DOCS: 8}), mock.patch.object(swarms, "gh", fake_search):
+                swarms.main(["discord", "--date", "2026-12-07", "--out", out, "--target", "framework"])
+            (Path(tmp) / "notes.md").write_text("mine", encoding="utf-8")
+            with mock.patch.dict(DAY, {SWARMS: 1, DOCS: 0, API: 0}), mock.patch.object(swarms, "gh", fake_search):
+                swarms.main(["discord", "--date", "2026-12-08", "--out", out, "--target", "framework"])
+            self.assertEqual(sorted(f.name for f in Path(tmp).iterdir()), ["list[dec]-framework.md", "notes.md"])
 
     def test_a_line_longer_than_the_limit_is_flagged(self):
         long = lambda *args, **kwargs: [{**p, "title": "x" * 2100} for p in fake_search(*args)][:1]
