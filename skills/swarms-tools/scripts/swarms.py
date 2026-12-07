@@ -1324,7 +1324,7 @@ def competition(repo: str, terms: list[str], removed: str | None, allow: set[int
 # ---------------------------------------------------------------- verification
 
 PINNED_ENV = {
-    "SWARMS_TELEMETRY_ON": "false",  # telemetry is on when unset
+    "SWARMS_TELEMETRY_ON": "false",  # on when unset in a tree from before #3915
     "LITELLM_LOCAL_MODEL_COST_MAP": "True",
     "PYTHON_DOTENV_DISABLED": "1",
     "PYTHONDONTWRITEBYTECODE": "1",

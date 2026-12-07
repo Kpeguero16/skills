@@ -25,7 +25,7 @@ swarms is a library, so launching means trees to run against and a pinned enviro
 
 `python3 $T run --tree <tree> -- python -c "import swarms"` prints `swarms from <path>`, and the path must be inside the tree. The main clone's venv has an editable install, so without the pinned `PYTHONPATH` every run tests the main clone instead. `run` and `prove` refuse to continue when this happens.
 
-`run` also sets `SWARMS_TELEMETRY_ON=false` (telemetry is on when it's unset), blanks every `*_API_KEY`, and turns off `.env` loading. Never import swarms any other way.
+`run` also sets `SWARMS_TELEMETRY_ON=false` (a tree from before #3915 sends telemetry when it's unset), blanks every `*_API_KEY`, and turns off `.env` loading. Never import swarms any other way.
 
 ## Drive
 
