@@ -25,6 +25,16 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
    When the evidence disagrees with the hint, change it and say why. PRs in other repos get the same status line without a verdict.
 5. Write `tasks/pr-status/<date>.md`, and give the same content as your final message, with nothing after it.
 
+## Docs issues after an API merge
+
+The API takes no docs PR with the code PR. Its PR body names the docs pages to change, and after the merge one docs issue per PR asks for them. Nothing opens until I approve. Do this after the ledger sync in step 3 and before the verdicts.
+
+1. `python3 $T docs-issues draft --model "<your model name>, <your model ID>"`. It prints a `DRAFT` line for each draft I haven't approved, today's and older ones, and `APPROVED` for any approved but not yet opened. Nothing printed but "No docs issue to draft or open" means skip the rest.
+2. For each `DRAFT`, read the merged PR and write the draft's New behaviour section: what a reader of those pages should see now, in a few lines. Leave the rest as drafted unless it's wrong. When the line lists related open docs issues, read them. If one already asks for the same change, say so in the question.
+3. Ask me once, in a single question with the harness's question tool. For each draft, show the PR link, whether it opens a new issue or comments on an existing one, with that issue's link, and the draft text as `swarms-api-docs` would show it. Offer four answers: approve all, approve the ones I name, drop the ones I name because the docs need nothing, or decide tomorrow.
+4. For each one I approve, `python3 $T docs-issues approve <id>`, with `--reuse <url>` or `--new` when I picked a different issue, then `python3 $T docs-issues open <id>`. For each one I drop, `python3 $T docs-issues drop <id>`. Quote the `OPENED`, `COMMENTED` and `LINKED` lines under Needs you. When `OPENED` says the label is missing, ask Kye at standup to add `documentation`.
+5. When the question tool isn't available, as in a scheduled run, write the drafts and stop there. List them under Needs you as `Docs issues waiting: <ids with PR links>. Approve or drop them in any thread.` The next status lists them again.
+
 ## Report
 
 ```

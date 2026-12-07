@@ -1,0 +1,146 @@
+"""Docs issues after an API merge: drafts, approval, reuse and opening, against a fake gh. Nothing here posts."""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("swarms_docs_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
+swarms = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(swarms)
+API, API_DOCS = "The-Swarm-Corporation/Swarms-API", "The-Swarm-Corporation/swarms-api-docs"
+ROBOT = "🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5, claude-opus-5-5)"
+PAGES = "## Docs\n\n- docs/capabilities/decision-models.mdx:200: the 402 row gets a body.\n- docs/errors.mdx: add it.\n"
+
+
+def pr(number, state="MERGED", docs=PAGES):
+    return {"number": number, "state": state, "url": f"https://github.com/{API}/pull/{number}",
+            "title": f"[BUGF][_require_credits][Send the 402 body #{number}]", "labels": [{"name": "billing"}],
+            "mergedAt": "2026-12-06T10:00:00Z" if state == "MERGED" else None,
+            "body": f"Closes #1\n\nThe fix.\n\n{docs}\n{ROBOT}"}
+
+
+class FakeGh:
+    def __init__(self, prs=(), issues=(), permission="pull"):
+        self.prs, self.issues, self.permission, self.calls = list(prs), list(issues), permission, []
+
+    def __call__(self, *args, json_out=True, **kwargs):
+        args = tuple(map(str, args))
+        self.calls.append(args)
+        if args[:2] == ("pr", "list"):
+            return self.prs
+        if args[:2] == ("issue", "list"):
+            return self.issues
+        if args[:2] == ("pr", "view"):
+            return next(p for p in self.prs if str(p["number"]) == args[2])
+        if args[:2] == ("issue", "create"):
+            return f"https://github.com/{API_DOCS}/issues/9\n"
+        if args[:2] == ("issue", "comment"):
+            return f"{args[2]}#issuecomment-1\n"
+        if args[0] == "api" and "-X" in args:
+            return {}
+        if args[0] == "api":
+            return {"permissions": {p: p in ("pull", self.permission) for p in ("pull", "triage", "push")}}
+        raise AssertionError(f"unexpected gh call {args}")
+
+
+class DocsFollowup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tasks = Path(self.tmp.name)
+        self.env = mock.patch.dict(os.environ, {"SWARMS_TASKS": self.tmp.name})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        swarms.use_target("framework")
+        self.tmp.cleanup()
+
+    def run_cli(self, fake, *argv):
+        with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = swarms.main(["docs-issues", *argv])
+        return code, out.getvalue()
+
+    def test_one_draft_per_merged_pr_with_docs_impact(self):
+        fake = FakeGh([pr(5), pr(6, docs="Docs: checked, no update needed."), pr(7, "OPEN"), pr(8, "CLOSED")])
+        code, out = self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
+        self.assertEqual(code, 0, out)
+        drafts = sorted(p.name for p in (self.tasks / "docs-issues").glob("*.md"))
+        self.assertEqual(drafts, ["api-5.md"])
+        text = (self.tasks / "docs-issues/api-5.md").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# [Docs][billing][Send the 402 body #5] (tracks API #5)\n"), text)
+        self.assertIn("decision-models.mdx:200", text)
+        self.assertIn("docs/errors.mdx", text)
+        self.assertTrue(text.rstrip().endswith(ROBOT))
+        self.assertEqual(self.run_cli(fake, "draft", "--model", "x, y")[0], 0)  # a second status drafts nothing new
+        self.assertEqual(len(list((self.tasks / "docs-issues").glob("*.md"))), 1)
+
+    def test_docs_impact_on_merged_api_bodies(self):  # Docs sections of merged Swarms-API PRs, cut short
+        swarms.use_target("api")
+        for body, pages in [
+            ("## Docs impact\nNone. `grep` finds only the changelog line.\n\n" + ROBOT, ""),  # 1143
+            ("Docs only: no code changed.\n\nDocs: checked, no update needed. Internal reports.\n", ""),  # 1114
+            ("Docs: I checked `pricing.mdx`, so no docs-repo update is needed.\n", ""),  # 1094
+            ("Docs: No guide page sends null, so no hand-written page changes.\n\n## Verification\n", ""),  # 1012
+            ("Docs: the guide should say max_loops is at most 50.\n\nDocs: the max_loops row now states it.\n",
+             "the guide should say max_loops is at most 50.\nthe max_loops row now states it."),  # 1046
+            (PAGES + "\n## How verified\n- a test\n", PAGES.partition("\n\n")[2].strip()),
+        ]:
+            self.assertEqual(swarms.docs_impact(body), pages, body)
+
+    def fill(self, ident):
+        draft = self.tasks / f"docs-issues/{ident}.md"
+        draft.write_text(draft.read_text(encoding="utf-8").replace(
+            "<what a reader of these pages sees now, from the PR body>", "A 402 has a body."), encoding="utf-8")
+
+    def posts(self, fake):
+        return [c for c in fake.calls if c[:2] in (("issue", "create"), ("issue", "comment")) or "-X" in c]
+
+    def test_nothing_opens_before_approval_then_one_issue_and_a_link(self):
+        fake = FakeGh([pr(5)])
+        self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
+        code, out = self.run_cli(fake, "open", "api-5")
+        self.assertEqual((code, self.posts(fake)), (1, []), out)
+        with self.assertRaises(SystemExit):  # the New behaviour placeholder is still in it
+            self.run_cli(fake, "approve", "api-5")
+        self.fill("api-5")
+        self.assertEqual(self.run_cli(fake, "approve", "api-5")[0], 0)
+        code, out = self.run_cli(fake, "open", "api-5")
+        create, patch = self.posts(fake)
+        self.assertEqual((code, create[:4], "--label" in create), (0, ("issue", "create", "--repo", API_DOCS), False), out)
+        self.assertEqual(patch[:4], ("api", "-X", "PATCH", f"repos/{API}/pulls/5"))
+        self.assertIn("without the documentation label", out)
+        self.assertEqual(self.run_cli(fake, "open", "api-5")[0], 0)  # a rerun posts nothing more
+        self.assertEqual(len(self.posts(fake)), 2)
+
+    def test_a_dropped_draft_is_not_asked_again(self):
+        fake = FakeGh([pr(5)])
+        self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
+        self.assertEqual(self.run_cli(fake, "drop", "api-5")[0], 0)
+        code, out = self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
+        self.assertEqual(out.strip(), "No docs issue to draft or open.")
+        self.assertEqual((self.run_cli(fake, "open", "api-5")[0], self.posts(fake)), (1, []))
+
+    def test_an_open_docs_issue_that_names_the_pr_is_reused(self):
+        issue = lambda n, title, body: {"number": n, "url": f"https://github.com/{API_DOCS}/issues/{n}",
+                                        "title": title, "body": body}
+        named, page = issue(3, "[Docs][billing][x] (tracks API #5)", ""), issue(4, "[Docs][y][z]", "docs/errors.mdx")
+        fake = FakeGh([pr(5)], issues=[page, named])
+        code, out = self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
+        self.assertIn(f"comment on {named['url']}", out)
+        self.assertIn(f"related open docs issues: {page['url']} (docs/errors.mdx)", out)
+        self.fill("api-5")
+        self.run_cli(fake, "approve", "api-5")
+        code, out = self.run_cli(fake, "open", "api-5")
+        comment, _ = self.posts(fake)
+        self.assertEqual((code, comment[:3]), (0, ("issue", "comment", named["url"])), out)
+
+if __name__ == "__main__":
+    unittest.main()
