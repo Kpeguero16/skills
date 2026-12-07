@@ -236,7 +236,8 @@ def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
     explicit, repo_flag = [], False
     for i, w in enumerate(words):
         prev = words[i - 1]
-        flag = not prev.startswith("-") or prev in GH_BOOL_FLAGS  # not the value of the flag before it
+        # not the value of the flag before it; a --flag=value word takes no next word
+        flag = not prev.startswith("-") or "=" in prev or prev in GH_BOOL_FLAGS
         if flag and w in ("-R", "--repo") and i + 1 < len(words):
             explicit.append(words[i + 1])
         elif flag and w.startswith(("--repo=", "-R")) and w not in ("--repo=", "-R"):

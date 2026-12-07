@@ -84,6 +84,7 @@ class Guard(unittest.TestCase):
             self.assertEqual(guard.check("gh issue create -R Kpeguero16/skills -t x", self.other), "")
             self.assertEqual(guard.check("gh issue create -RKpeguero16/skills -t x", self.other), "")
             self.assertIn("open-issue", guard.check("gh issue create -t x -b -R", self.other))  # -R is the body
+            self.assertEqual(guard.check("gh issue create --body=x --repo Kpeguero16/skills", self.other), "")
         self.assertIn("open-issue", guard.check(
             "$env:GH_REPO='kyegomez/swarms'; gh issue create -t x; $env:GH_REPO='Kpeguero16/skills'", self.other))
         self.assertEqual(guard.check(
