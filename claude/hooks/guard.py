@@ -231,17 +231,25 @@ def read_only(sub: str, rest: list[str]) -> bool:
 
 
 def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
-    """gh's target: --repo, GH_REPO, a PR or issue URL given as the target, else the repo in cwd."""
-    explicit = [env.get("GH_REPO", "")]
+    """gh's target: --repo, else GH_REPO (the command's, else the inherited one), a PR or issue URL given as the
+    target, else the repo in cwd."""
+    explicit, repo_flag = [], False
     for i, w in enumerate(words):
         prev = words[i - 1]
-        if w in ("-R", "--repo") and i + 1 < len(words):
+        # not the value of the flag before it; a --flag=value word takes no next word
+        flag = not prev.startswith("-") or "=" in prev or prev in GH_BOOL_FLAGS
+        if flag and w in ("-R", "--repo") and i + 1 < len(words):
             explicit.append(words[i + 1])
-        elif w.startswith("--repo="):
-            explicit.append(w.split("=", 1)[1])
-        elif (i >= 3 and "github.com/" in w and not w.startswith("-")
-              and (not prev.startswith("-") or prev in GH_BOOL_FLAGS)):
+        elif flag and w.startswith(("--repo=", "-R")) and w not in ("--repo=", "-R"):
+            explicit.append(w.removeprefix("--repo=").removeprefix("-R"))
+        elif i >= 3 and "github.com/" in w and not w.startswith("-") and flag:
             explicit.append(w.split("github.com/", 1)[1])
+            continue
+        else:
+            continue
+        repo_flag = True
+    if not repo_flag:
+        explicit.append(env["GH_REPO"] if "GH_REPO" in env else os.environ.get("GH_REPO", ""))
     explicit = [e for e in explicit if e]
     if explicit:
         return any(any_repo(e) for e in explicit)
@@ -396,10 +404,11 @@ def check(command: str, cwd: Path) -> str:
             ps_env[name.strip().upper()] = value.strip()
             continue
         env, words = unwrap(words)
-        if not words:
+        if not words or words[0] == "export":
             assigned.update(env)  # NAME=value on its own sets a shell variable for later commands
+            assigned.update(w.split("=", 1) for w in words[1:] if "=" in w)
             continue
-        env = {**ps_env, **env}
+        env = {**ps_env, **{k: v for k, v in assigned.items() if k == "GH_REPO"}, **env}
         exe = exe_name(words[0])
         if exe in SHELLS and "-c" in words[1:-1]:  # bash -c '<script>': check the script
             reason = check(words[words.index("-c") + 1], cwd)
