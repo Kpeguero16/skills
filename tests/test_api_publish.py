@@ -77,7 +77,7 @@ class ApiPublish(unittest.TestCase):
         """Approve with a text gate question that shows the title and body, and Khalil's answer."""
         question = Path(self.tmp.name) / "question.md"
         question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8") for n in ("pr_title.txt", "pr_body.md"))
-                            + "".join(f"\nrules api {r}: lock dddd -> main {'d' * 40}, no change"
+                            + "".join(f"\nrules api {r}: lock {'d' * 12} -> main {'d' * 40}, no change"
                                       for r in (API, "The-Swarm-Corporation/swarms-api-docs")),
                             encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):

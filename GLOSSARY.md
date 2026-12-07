@@ -43,8 +43,12 @@ Khalil's own rules for Swarms work that upstream guidance doesn't state: what me
 _Avoid_: my layer, swarms rules, AGENTS.md rules
 
 **Profile**:
-The one file per target that holds every fact the checks need about it, including any copy of upstream guidance a check depends on.
+The one file per target that holds every fact the checks need about it, including any copy of upstream guidance a check depends on. The lock is the one exception.
 _Avoid_: config, constants
+
+**Lock**:
+`swarms/rules.lock`, one file for every target: the commit of each repo at which Khalil last reviewed its upstream guidance. Only a PR to the skills repo moves it.
+_Avoid_: baseline, snapshot
 
 **Rules watch**:
 The check that compares upstream guidance with the version last reviewed, and flags any change before a PR posts.

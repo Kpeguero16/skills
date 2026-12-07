@@ -9,7 +9,7 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
 
 `$T` is `../swarms-tools/scripts/swarms.py`, next to this skill's folder.
 
-Start with `python3 $T rules`. For each target's code and docs repo it prints the diff of Kye's guidance files (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the PR template and `labeler.yml`) since `swarms/rules.lock`. Its output goes first in the report, as printed. For each repo it reports changed, add `Upstream guidance changed in <repo>: review it, change a profile or check if it needs one, and move the lock in a PR to the skills repo` under Needs you. Text approved before the change has to be approved again, since `publish check` fails it.
+Start with `python3 $T rules`. For each target's code and docs repo it prints the diff since `swarms/rules.lock` of the upstream guidance files that repo's profile lists under `guidance`. Its output goes first in the report, as printed. For each repo it reports changed, add `Upstream guidance changed in <repo>: review it, change a profile or check if it needs one, and move the lock in a PR to the skills repo, from a worktree` under Needs you. Text approved before the change has to be approved again, since `publish check` fails it.
 
 ## Steps
 

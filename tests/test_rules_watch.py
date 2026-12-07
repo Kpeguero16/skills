@@ -6,9 +6,12 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("swarms_rules_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
@@ -74,6 +77,16 @@ class RulesWatch(unittest.TestCase):
         self.assertIn(f"rules framework {DOCS}: lock {OLD[:12]} -> main {OLD}, no change", out)
         self.assertNotIn("README", out)
 
+    def test_update_refuses_the_installed_clones_lock(self):
+        home = Path(self.tmp.name, "home")  # ~/.agents/skills/swarms-tools is a folder here, so the clone is ~/.agents
+        (home / ".agents/skills/swarms-tools").mkdir(parents=True)
+        (home / ".agents/swarms").mkdir()
+        self.lock = home / ".agents/swarms/rules.lock"
+        self.lock.write_text("{}", encoding="utf-8")
+        with mock.patch("pathlib.Path.home", return_value=home), self.assertRaises(SystemExit) as stop:
+            self.rules(upstream("changed\n"), "--update")
+        self.assertIn("worktree of the skills repo", str(stop.exception))
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), "{}")
 
     def test_check_fails_when_guidance_changed_after_the_approval(self):
         task = Path(self.tmp.name, "task")
@@ -94,6 +107,9 @@ class RulesWatch(unittest.TestCase):
         with self.assertRaises(SystemExit) as stop:  # the question didn't show the rules diff
             approve(texts)
         self.assertIn("swarms.py rules --target framework", str(stop.exception))
+        with self.assertRaises(SystemExit):  # a repo missing from the lock is not a reviewed one
+            approve(texts + f"rules framework {CODE}: lock none -> master {NEW}, not in the lock\n"
+                            f"rules framework {DOCS}: lock {OLD[:12]} -> main {OLD}, no change\n")
         approve(texts + self.rules(fake)[1])
 
         def checks():
@@ -111,6 +127,43 @@ class RulesWatch(unittest.TestCase):
         fake.heads[CODE] = "3" * 40
         self.assertIn(f"FAIL {CODE} changed its guidance (AGENTS.md) after Khalil approved the text; run `swarms.py rules --target "
                       "framework`, ask the text gate question again with its output, and approve again", checks())
+
+    def test_check_says_how_to_approve_again_when_the_approval_saw_no_rules(self):
+        m = {"target": "framework", "approval": {"answer": "Approve"}}
+        fail = swarms.upstream_checks(Path("tasks/fix"), m)
+        self.assertEqual(len(fail), 1)
+        self.assertIn("python3 swarms.py rules --target framework", fail[0])
+        self.assertIn("publish approve tasks/fix --question", fail[0])
+        m["approval"]["upstream"] = {"someone/else": OLD}
+        self.assertIn("FAIL someone/else is in no profile", swarms.upstream_checks(Path("tasks/fix"), m)[0])
+
+
+class LockWaits(unittest.TestCase):
+    def test_each_guidance_change_waits_from_its_commit_to_the_lock_move(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def commit(lock, when):
+                (root / "swarms").mkdir(exist_ok=True)
+                (root / "swarms/rules.lock").write_text(json.dumps({"framework": lock}), encoding="utf-8")
+                env = {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_NAME": "t",
+                       "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+                for args in (["add", "-A"], ["commit", "-qm", "lock"]):
+                    subprocess.run(["git", "-C", tmp, "-c", "commit.gpgsign=false", *args], check=True, env={**os.environ, **env})
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            commit({CODE: OLD, DOCS: OLD}, "2026-12-01T00:00:00+00:00")
+            commit({CODE: NEW, DOCS: OLD}, "2026-12-04T12:00:00+00:00")
+
+            def gh(*args, **kwargs):
+                path = args[-1]
+                if path == f"repos/{CODE}/commits/{OLD}":
+                    return {"commit": {"committer": {"date": "2026-11-30T00:00:00Z"}}}
+                if path.startswith(f"repos/{CODE}/commits?sha={NEW}&path=AGENTS.md"):
+                    return [{"sha": NEW, "commit": {"committer": {"date": "2026-12-02T12:00:00Z"}}},
+                            {"sha": OLD, "commit": {"committer": {"date": "2026-11-30T00:00:00Z"}}}]
+                return []
+            with mock.patch.object(swarms, "gh", gh):
+                self.assertEqual(swarms.lock_waits(root, swarms.dt.date(2026, 12, 1)),
+                                 [f"waited {CODE} {NEW[:12]} AGENTS.md: committed 2026-12-02, lock moved 2026-12-04, 2.0 days"])
 
 
 if __name__ == "__main__":
