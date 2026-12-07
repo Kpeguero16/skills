@@ -2404,6 +2404,23 @@ def cmd_prove(a):
     return 1
 
 
+def skills_clone_checks(home: Path) -> list[tuple[str, str]]:
+    """doctor's lines about the installed skills clone: the one ~/.agents/skills/swarms-tools links into, wherever
+    this copy of swarms.py runs from, such as a worktree."""
+    clone = (home / ".agents/skills/swarms-tools").resolve().parents[1]
+    if not (clone / "scripts/install.py").exists():
+        return [("FAIL", f"{home / '.agents/skills'} isn't linked to a skills clone. Run scripts/install.py from one.")]
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("install", clone / "scripts/install.py")
+    install = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(install)
+    out = [] if install.fetch(clone, 30) else [
+        ("WARN", f"couldn't fetch origin main in {clone}, so the next line uses the last fetch")]
+    out += [("FAIL", problem) for problem in install.problems(home, clone)] or [
+        ("PASS", f"the installed skills are links to {clone}, at origin/main")]
+    return out
+
+
 def cmd_doctor(a):
     fails = 0
 
@@ -2440,21 +2457,8 @@ def cmd_doctor(a):
     say("PASS" if ledger_path().exists() else "WARN", f"ledger {ledger_path()}")
     say("PASS" if shutil.which("npx") else "WARN", "npx for the docs checks (mint)")
     say("PASS" if (SKILLS_DIR / "unslop" / "SKILL.md").exists() else "WARN", "unslop installed next to swarms-tools")
-    clone = Path(__file__).resolve().parents[3]  # the installed skills are links into a clone of this repo
-    if not (clone / "scripts/install.py").exists():
-        say("FAIL", f"{SKILLS_DIR} isn't linked to a skills clone. Run scripts/install.py from one.")
-        return 1
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("install", clone / "scripts/install.py")
-    install = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(install)
-    if not install.fetch(clone, 30):
-        say("WARN", f"couldn't fetch origin main in {clone}, so the next line uses the last fetch")
-    problems = install.problems(Path.home(), clone)
-    for problem in problems:
-        say("FAIL", problem)
-    if not problems:
-        say("PASS", f"the installed skills are links to {clone}, at origin/main")
+    for status, text in skills_clone_checks(Path.home()):
+        say(status, text)
     return 1 if fails else 0
 
 
