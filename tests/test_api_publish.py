@@ -71,10 +71,17 @@ class ApiPublish(unittest.TestCase):
     def save(self):
         (self.task / "publish.json").write_text(json.dumps(self.manifest), encoding="utf-8")
 
+    def approve(self, *flags):
+        """Approve with a text gate question that shows the title and body, and Khalil's answer."""
+        question = Path(self.tmp.name) / "question.md"
+        question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8") for n in ("pr_title.txt", "pr_body.md")),
+                            encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            swarms.main(["publish", "approve", str(self.task), "--question", str(question), "--answer", "Approve", *flags])
+
     def check(self):
         self.save()
-        with contextlib.redirect_stdout(io.StringIO()):
-            swarms.main(["publish", "approve", str(self.task)])
+        self.approve()
         with mock.patch.object(swarms, "gh", FakeGh(PR_1185["files"])):
             return swarms.publish_checks(self.task, swarms.load_manifest(self.task), None)
 
@@ -88,8 +95,7 @@ class ApiPublish(unittest.TestCase):
         self.assertEqual([line for line in lines if line.startswith("FAIL")], [])
         del self.manifest["target"]  # the flag alone picks the API's rules
         self.save()
-        with contextlib.redirect_stdout(io.StringIO()):
-            swarms.main(["publish", "approve", str(self.task), "--target", "api"])
+        self.approve("--target", "api")
         with mock.patch.object(swarms, "gh", FakeGh(PR_1185["files"])), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(swarms.main(["publish", "check", str(self.task), "--target", "api"]), 0, out.getvalue())
         self.assertIn("PASS [api] labels cleanup, errors", out.getvalue())
