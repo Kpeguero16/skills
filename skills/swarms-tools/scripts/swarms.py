@@ -3435,7 +3435,7 @@ def draft_docs_issues(model: str, days: int) -> list[str]:
             for p in prs:
                 state = root / DOCS_ISSUES / f"{name}-{p['number']}.json"
                 pages = docs_impact(p.get("body") or "")
-                linked = re.search(rf"^Docs issue: \S*{re.escape(DOCS)}/issues/\d+", p.get("body") or "", re.M)
+                linked = re.search(rf"^Docs issue: \S*{re.escape(DOCS)}/issues/\d+", strip_code(p.get("body") or ""), re.M)
                 if p.get("state") != "MERGED" or not p.get("mergedAt") or not pages or linked or state.exists():
                     continue
                 if issues is None:
@@ -3484,17 +3484,22 @@ def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question:
     if problems:
         raise SystemExit("\n".join(problems))
     shown, answer = khalils_answer(question, {str(d): d.read_text(encoding="utf-8") for d in drafts.values()}, answer)
-    named = re.fullmatch(r"\s*approve\s+(.+?)[\s.!]*", answer, re.I)
-    named = [w for w in re.findall(r"[\w-]+", named.group(1)) if w.lower() != "and"] if named else []
-    if not ([w.lower() for w in named] == ["all"] or set(named) >= set(ids) and all(w in drafts for w in named)):
+    one = r"[a-z][\w]*-\d+"
+    form = re.fullmatch(rf"\s*approve\s+(all|{one}(?:(?:\s*,\s*|\s+)(?:and\s+)?{one})*)\s*\.?\s*", answer, re.I)
+    named = re.findall(one, form.group(1), re.I) or ["all"] if form else []
+    if not (named == ["all"] or set(named) >= set(ids) and all(w in drafts for w in named)):
         raise SystemExit(f"FAIL Khalil's answer {answer!r} doesn't approve {' '.join(ids)}: "
                          "it must be 'Approve all' or 'Approve <ids>'")
+    header = shown  # the question less the drafts: where the "<id> ->" lines must be
+    for d in drafts.values():
+        header = header.replace(d.read_text(encoding="utf-8"), "")
+    header = strip_code(header)
     states = []
     for ident in ids:  # each draft's line in the question, "<id> -> <issue URL or new issue>", shows where it goes
         f, st, draft = load_docs_issue(root, ident)
         if reuse is not None:  # Khalil picked an issue to reuse, or "" for a new one
             st["reuse"] = reuse or None
-        if re.findall(rf"^\W*{re.escape(ident)} -> (.+?)\s*$", shown, re.M) != [st["reuse"] or "new issue"]:
+        if re.findall(rf"^\W*{re.escape(ident)} -> (.+?)\s*$", header, re.M) != [st["reuse"] or "new issue"]:
             raise SystemExit(f"FAIL the --question file must show one line '{ident} -> {st['reuse'] or 'new issue'}'")
         states.append((f, st, draft))
     out = []
@@ -3536,7 +3541,7 @@ def open_docs_issue(root: Path, ident: str) -> list[str]:
                                             "ask Kye to add it"))
     f.write_text(json.dumps(st, indent=1), encoding="utf-8")
     body = gh("pr", "view", str(st["number"]), "--repo", SWARMS, "--json", "body")["body"]
-    if not re.search(rf"^Docs issue: {re.escape(st['issue'])}\s*$", body, re.M):
+    if not re.search(rf"^Docs issue: {re.escape(st['issue'])}\s*$", strip_code(body), re.M):
         lines = body.rstrip().splitlines()
         at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(ROBOT_LINE)), len(lines))
         lines[at:at] = [f"Docs issue: {st['issue']}", ""]

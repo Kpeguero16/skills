@@ -135,7 +135,7 @@ class DocsFollowup(unittest.TestCase):
         (self.tasks / "question.md").write_text("Open api-5?", encoding="utf-8")
         with self.assertRaises(SystemExit):  # the question didn't show the draft
             self.run_cli(fake, "approve", "api-5", "--question", str(self.tasks / "question.md"), "--answer", "yes")
-        for answer in ("Decide tomorrow", "Approve api-6 only", "Do not approve all"):  # not a yes to api-5
+        for answer in ("Decide tomorrow", "Approve api-6 only", "Do not approve all", "Approve all?", "Approve api-5 and"):  # not a yes to api-5
             with self.assertRaises(SystemExit):
                 self.approve(fake, "api-5", answer=answer)
         self.assertEqual(self.approve(fake, "api-5")[0], 0)
@@ -187,7 +187,7 @@ class DocsFollowup(unittest.TestCase):
 
     def test_a_changed_destination_needs_a_new_approval(self):
         other = f"https://github.com/{API_DOCS}/issues/77"
-        fake = FakeGh([pr(5, docs=PAGES + f"\nSee {other} for context.\n")])  # a cited issue isn't a backlink
+        fake = FakeGh([pr(5, docs=PAGES + f"\n```\nDocs issue: {other}\n```\n")])  # an example isn't a backlink
         self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
         self.fill("api-5")
         self.approve(fake, "api-5")
