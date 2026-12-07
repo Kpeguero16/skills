@@ -29,7 +29,7 @@ Start with `python3 $T rules`. For each target's code and docs repo it prints th
 
 ## Docs issues after an API merge
 
-The API takes no docs PR with the code PR. Its PR body names the docs pages to change, and after the merge one docs issue per PR asks for them. Nothing opens until I approve. Do this after the ledger sync in step 3 and before the verdicts.
+A target whose profile's `docs_rule` is `docs-impact`, the API, gets its docs change as an issue after the merge, one per PR whose body names docs pages. Nothing opens until I approve. Do this after the ledger sync in step 3 and before the verdicts.
 
 1. `python3 $T docs-issues draft --model "<your model name>, <your model ID>"`. It prints a `DRAFT` line for each draft I haven't approved, today's and older ones, and `APPROVED` for any approved but not yet opened. Nothing printed but "No docs issue to draft or open" means skip the rest.
 2. For each `DRAFT`, read the merged PR and fill the two placeholders. The title's description says what the pages should say, in the imperative, such as `[DOCS][Pricing][Say the flat image fee is $0.02 per image]`. The New behavior section says what a reader of those pages should see now, in a few lines. Leave the rest as drafted unless it's wrong. When the line lists related open docs issues, read them. If one already asks for the same change, say so in the question. When a draft comments on an existing issue, read that issue too. If it doesn't ask for this PR's change, show the draft as a new issue and approve it with `--new`.

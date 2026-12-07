@@ -1,6 +1,6 @@
 # House rules for Swarms work
 
-These are my rules for work on Kye's repos. Kye's own rules live in each repo's `AGENTS.md` and `CLAUDE.md`. Read them in the worktree, at its base commit, before writing code or PR text. This file adds to them and never repeats them, so a rule you don't find here may still be in his. The checks keep their own copy of what they need from his files in each target's profile, `swarms/profiles/<target>.json`, and `swarms.py rules` shows what he changed since I last reviewed it. Why a rule here exists, with the date Kye said it, is in `swarms/DECISIONS.md`.
+These are my rules for work on Kye's repos. Kye's upstream guidance lives in each repo's `AGENTS.md` and `CLAUDE.md`. Read those files in the worktree, at its base commit, before writing code or PR text. This file adds to them and never repeats them, so a rule you don't find here may still be in them. The checks keep their own copy of what they need from those files in each target's profile, `swarms/profiles/<target>.json`, and `swarms.py rules` shows what he changed since I last reviewed it. Why a rule here exists, with the date Kye said it, is in `swarms/DECISIONS.md`.
 
 ## Targets
 
@@ -25,7 +25,7 @@ What counts is merged PRs, and Kye is the only one who merges. I open 5 to 10 a 
 
 - Small PRs. Under 100 changed lines usually merge within a few hours, and bigger ones take a day or more. `swarms.py ledger stats` has the current numbers.
 - Framework and API work, and deletions.
-- A test budget. A PR's non-blank test lines stay within the larger of 20 and its non-blank lines under the target's source folder, which `swarms.py test-budget` checks.
+- A test budget. A PR's non-blank test lines stay within the budget the target's profile sets, which `swarms.py test-budget` checks.
 - One helper, not copies. When several places need the same new logic, one PR adds a shared helper and calls it from each place. Sibling PRs are for fixes that delete or edit lines in place. `swarms.py copies` checks this, and so does `publish check`.
 - "No internal callers" isn't enough to delete public API that has docs, a bug-fix history and tests. Lead with what's wrong with the code.
 

@@ -52,12 +52,17 @@ class Cli(unittest.TestCase):
 
 class Upstream(unittest.TestCase):
     def test_restated_upstream_guidance_fails_and_pointers_pass(self):
-        restated = ["the category (FIX bug, FEAT enhancement)", "| `REFACTOR` | `tech-debt` |",
-                    "such as `Labels: bug, structs, ai-generated`", "`black --check --line-length 70 <files>`",
-                    "end it with 🤖 Generated with [Claude Code](https://claude.com/claude-code)"]
+        restated = ["the category (FIX bug, FEAT enhancement)", "| `REFACTOR` | `tech-debt` |", "`FIX` is `bug`",
+                    "such as `Labels: bug, structs, ai-generated`", "`Labels: <category>, <areas>, ai-generated`",
+                    "Labels : bug,", "`black --check --line-length 70 <files>`", "`line-length = 70`", "`black -l 70`",
+                    "end it with 🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+                    "🤖 Generated with Claude Code (Opus)", "Co-Authored-By: Claude Opus 5.5",
+                    "or write `Docs: checked, no update needed`"]
         for line in restated:
             self.assertEqual(len(check_skills.upstream_errors("x.md", line)), 1, line)
-        fine = "Its first line is the `Labels:` line `publish check` names. A FIX for a bug runs `black --check <files>`."
+        fine = ("Its first line is the `Labels:` line `publish check` names. A FIX for a bug runs `black --check <files>`.\n"
+                "A FIX bug report. The PERF performance check. TEST tests run. Never write `--line-length`.\n"
+                "The `🤖 Generated with` line, and the `Co-Authored-By` trailer Kye's `AGENTS.md` asks for.")
         self.assertEqual(check_skills.upstream_errors("x.md", fine), [])
 
 
