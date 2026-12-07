@@ -1650,10 +1650,15 @@ PINNED_ENV = {
 }
 
 
+# The API reads its provider and database keys from names like SUPABASE_KEY and SENTRY_DSN, not only *_API_KEY.
+SECRET_NAME = re.compile(r"(?:^|_)(?:KEYS?|TOKEN|SECRET|PASSWORD|DSN)(?:_|$)", re.I)
+
+
 def pinned_env(tree: Path) -> dict[str, str]:
     env = dict(os.environ)
+    secret = SECRET_NAME.search if TARGET["proof"] == "api-tests" else (lambda key: key.endswith("_API_KEY"))
     for key in list(env):
-        if key.endswith("_API_KEY"):
+        if secret(key):
             env[key] = ""
     env.update({"OPENAI_API_KEY": "", "ANTHROPIC_API_KEY": "", "GEMINI_API_KEY": ""})
     env.update(PINNED_ENV)
@@ -1682,19 +1687,44 @@ def resolve_command(cmd: list[str], python: Path) -> list[str]:
     return [found, *cmd[1:]] if found else cmd
 
 
+def dotenv_files(tree: Path) -> list[Path]:
+    """The .env files python-dotenv could load for code in tree: in its source folder, the tree or any folder above."""
+    return [d / ".env" for d in (tree / SOURCE, tree, *tree.parents) if (d / ".env").is_file()]
+
+
+def package_origin(tree: Path, python: Path) -> list[Path]:
+    """Where the target's package imports from in tree. The API's package is only located: importing it loads a .env."""
+    if TARGET["proof"] == "offline-run":
+        return [which_swarms(tree, python)]
+    probe = ("import importlib.util as u, sys; s = u.find_spec(sys.argv[1]); "
+             "print(*(s.submodule_search_locations or [s.origin]) if s else [], sep='\\n')")
+    p = subprocess.run([str(python), "-c", probe, TARGET["code"]["package"]], cwd=tree, env=pinned_env(tree),
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    if p.returncode != 0:
+        raise SystemExit(f"FAIL find {TARGET['code']['package']} in {tree}:\n{p.stderr[-2000:]}")
+    return list(dict.fromkeys(Path(line).resolve() for line in p.stdout.splitlines() if line.strip()))
+
+
 def run_pinned(tree: Path, cmd: list[str], python: Path, log: Path | None = None) -> int:
     tree = tree.resolve()
-    origin = which_swarms(tree, python)
-    if tree not in origin.parents:
-        raise SystemExit(f"FAIL swarms imports from {origin}, not from the tree under test {tree}")
-    print(f"swarms from {origin}", flush=True)
+    package = TARGET["code"]["package"]
+    if TARGET["proof"] == "api-tests" and (found := dotenv_files(tree)):
+        raise SystemExit(f"FAIL a .env would be loaded: {', '.join(map(str, found))}. Move it out of the tree "
+                         "and the folders above it; only the smoke test runs with real keys.")
+    origins = package_origin(tree, python)
+    outside = [o for o in origins if tree not in o.parents]
+    if not origins or outside:
+        raise SystemExit(f"FAIL {package} imports from {', '.join(map(str, outside)) or 'nowhere'}, "
+                         f"not from the tree under test {tree}")
+    origin = ", ".join(map(str, origins))
+    print(f"{package} from {origin}", flush=True)
     full = resolve_command(cmd, python)
     p = subprocess.run(full, cwd=tree, env=pinned_env(tree), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     output = p.stdout + p.stderr
     if log:
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(f"$ {' '.join(full)}\n# cwd {tree}\n# swarms from {origin}\n{output}\n# exit {p.returncode}\n", encoding="utf-8")
+        log.write_text(f"$ {' '.join(full)}\n# cwd {tree}\n# {package} from {origin}\n{output}\n# exit {p.returncode}\n", encoding="utf-8")
     sys.stdout.write(output[-6000:])
     print(f"exit {p.returncode}")
     return p.returncode
@@ -1785,7 +1815,11 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
                 entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": head}
                 if base_too:
                     # Queries run in the new worktree: the main clone only ever sees fetch and worktree.
-                    mb = git(wt, "merge-base", "HEAD", f"{remote}/{facts[ref]['baseRefName']}")
+                    on = f"{remote}/{facts[ref]['baseRefName']}"
+                    mb = git(wt, "merge-base", "HEAD", on)
+                    if mb == head:  # merged: the base is the branch as it was before the merge commit
+                        merges = git(wt, "rev-list", "--ancestry-path", "--merges", "--reverse", f"HEAD..{on}").split()
+                        mb = git(wt, "merge-base", "HEAD", f"{merges[0]}^1") if merges else mb
                     bwt = run / f"base-{SHORT[repo]}-{n}"
                     git(clone, "worktree", "add", "--detach", "--quiet", bwt, mb)
                     entry.update(base=str(bwt), base_sha=mb)
@@ -1798,10 +1832,16 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
     return made
 
 
+def every_clone() -> list[Path]:
+    """Every target's code and docs clone, so cleanup finds a run's worktrees whichever target made them."""
+    return list(dict.fromkeys(_home_path(r["clone"]["env"], r["clone"]["default"])
+                              for t in PROFILES.values() for r in (t["code"], t["docs"])))
+
+
 def cleanup(run: Path) -> list[str]:
     run = run.resolve()
     removed, problems = [], []
-    for clone in (swarms_clone(), docs_clone()):
+    for clone in every_clone():
         if not clone.exists():
             continue
         listing = git(clone, "worktree", "list", "--porcelain", check=False)
@@ -1813,7 +1853,7 @@ def cleanup(run: Path) -> list[str]:
                                          capture_output=True, text=True)
                     (removed if out.returncode == 0 else problems).append(str(path))
     shutil.rmtree(run, ignore_errors=True)
-    for clone in (swarms_clone(), docs_clone()):
+    for clone in every_clone():
         if clone.exists():
             for line in git(clone, "worktree", "list", "--porcelain", check=False).splitlines():
                 if line.startswith("worktree ") and (run == Path(line[9:]).resolve() or run in Path(line[9:]).resolve().parents):
@@ -1829,6 +1869,42 @@ PLACEHOLDER = re.compile(r"<(?!https?://|!--)(?:[A-Z]|model|url|link|number|date
 REF = re.compile(r"\{\{(\w+)\.(url|number)\}\}")
 # Kye asked on 2026-11-20 for an issue behind every PR, so people can see what's being worked on.
 ISSUE_REF = re.compile(r"(?i)\b(?:closes|fixes|resolves|part of)\s+#(\d+)")
+# A disclosure line that names the model ends with "(<model name>, <model id>)".
+MODEL_ID = re.compile(r"\([^(),]+,\s*[a-z0-9][a-z0-9._-]*\)\s*$")
+# Repo permissions that may set labels on an issue or a PR.
+LABELERS = ("triage", "push", "maintain", "admin")
+
+
+def disclosure_problem(text: str, line_start: bool = False) -> str:
+    """What's wrong with a text's AI disclosure line under the active target's rule, or an empty string."""
+    found = [line.strip() for line in text.splitlines()
+             if (line.strip().startswith(ROBOT_LINE) if line_start else ROBOT_LINE in line)]
+    if not found:
+        return f"has no '{ROBOT_LINE}' line; the repo requires AI disclosure"
+    if TARGET["disclosure"]["model_id"] and not MODEL_ID.search(found[-1]):
+        return ("has a disclosure line that names no model ID; end it with the model's name and ID, "
+                "such as (Claude Opus 5.5, claude-opus-5-5)")
+    return ""
+
+
+def labels_at_create_problem(title: str, labels: list[str]) -> str:
+    """What's wrong with the labels a PR gets at create (one category, at least one area), or an empty string."""
+    want = CATEGORY.get(pr_type(title))
+    if not want:
+        return f"the title's type {pr_type(title) or '(none)'} isn't one of {', '.join(CATEGORY)}"
+    categories = [label for label in labels if label in set(CATEGORY.values())]
+    if categories != [want]:
+        return f"needs the category label {want} for {pr_type(title)} and no other category, not {categories or 'none'}"
+    if not any(label in AREAS for label in labels):
+        return f"needs at least one area label: {', '.join(AREAS)}"
+    return ""
+
+
+def body_edit_args(repo: str, url: str, body_file: Path) -> list[str]:
+    """The gh arguments that replace a posted PR's body, the way the target's repo allows."""
+    if TARGET["body_edit"] == "gh-api-patch":  # gh pr edit fails there
+        return ["api", "-X", "PATCH", f"repos/{repo}/pulls/{url.rstrip('/').split('/')[-1]}", "-F", f"body=@{body_file}"]
+    return ["pr", "edit", url, "--body-file", str(body_file)]
 
 
 def load_manifest(task: Path) -> dict:
@@ -1836,6 +1912,8 @@ def load_manifest(task: Path) -> dict:
     if not path.exists():
         raise SystemExit(f"FAIL no publish.json in {task}")
     m = json.loads(path.read_text(encoding="utf-8"))
+    if m.get("target"):  # recorded by init and approved with the text, so it wins over the working tree
+        use_target(m["target"])
     ids = []
     for pr in m.get("prs") or []:
         for key in ("id", "repo", "head", "sha", "title", "body"):
@@ -1844,7 +1922,8 @@ def load_manifest(task: Path) -> dict:
         if ":" not in pr["head"]:
             raise SystemExit(f"FAIL publish.json: head must be owner:branch, got {pr['head']}")
         pr.setdefault("base", DEFAULT_BRANCH.get(pr["repo"], "main"))
-        pr.setdefault("label", pr["repo"] == SWARMS)
+        pr.setdefault("label", pr["repo"] == SWARMS and bool(AI_LABEL))  # wait for the labeler's AI label
+        pr.setdefault("labels", [])  # set at create when the target's labels.mode is at-create
         pr.setdefault("drift", "fail")
         ids.append(pr["id"])
     if not ids or len(ids) != len(set(ids)):
@@ -1957,8 +2036,14 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
             holes = sorted(set(PLACEHOLDER.findall(text)))
             if holes:
                 say("FAIL", f"{tag} {name} still has placeholders: {' '.join(holes)}")
-            if name != pr["title"] and ROBOT_LINE not in text:
-                say("FAIL", f"{tag} {name} has no '{ROBOT_LINE}' line; the repo requires AI disclosure")
+            problem = disclosure_problem(text) if name != pr["title"] else ""
+            if problem:
+                say("FAIL", f"{tag} {name} {problem}")
+        if repo == SWARMS and TARGET["labels"]["mode"] == "at-create":
+            problem = labels_at_create_problem(title, pr["labels"])
+            say("FAIL" if problem else "PASS", f"{tag} labels {problem or ', '.join(pr['labels'])}")
+        elif pr["labels"]:
+            say("FAIL", f"{tag} has labels to set at create, but {repo} takes them another way; remove them")
         try:
             live = gh("api", f"repos/{fork}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
         except GhError as e:
@@ -1974,7 +2059,7 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
         try:
             cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['sha']}")
             say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
-            if repo == SWARMS:
+            if repo == SWARMS and TARGET["labels"]["mode"] == "body-line":
                 paths = [f["filename"] for f in cmp.get("files") or []]
                 for name in texts(pr):
                     text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
@@ -2055,16 +2140,34 @@ def wait_for_label(url: str, seconds: int) -> bool:
 
 
 def create_pr(pr: dict, title: str, body_file: Path) -> str:
+    labels = [arg for label in pr["labels"] for arg in ("--label", label)]
     try:
         return gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
-                  "--title", title, "--body-file", body_file, json_out=False, tries=1).strip().splitlines()[-1]
+                  "--title", title, "--body-file", body_file, *labels, json_out=False, tries=1).strip().splitlines()[-1]
     except GhError as e:
         if "rate limit" not in str(e).lower():
             raise
-        # GraphQL is used up; REST has its own budget.
+        # GraphQL is used up; REST has its own budget, and takes the labels in a second call.
         data = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
                   "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)
+        if pr["labels"]:
+            gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{data['number']}/labels",
+               *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
         return data["html_url"]
+
+
+def check_labels(pr: dict, number: int) -> str:
+    """The LABEL or WARN line for the labels a PR was meant to get at create."""
+    try:
+        have = {label["name"] for label in gh("api", f"repos/{pr['repo']}/issues/{number}")["labels"]}
+    except GhError as e:
+        return f"WARN [{pr['id']}] could not read its labels: {e}"
+    missing = [label for label in pr["labels"] if label not in have]
+    if missing:
+        add = " ".join(f"-f 'labels[]={label}'" for label in missing)
+        return (f"WARN [{pr['id']}] labels missing after create: {', '.join(missing)}. Add them with "
+                f"gh api -X POST repos/{pr['repo']}/issues/{number}/labels {add}")
+    return f"LABEL [{pr['id']}] {', '.join(pr['labels'])} set"
 
 
 def publish_post(task: Path, m: dict, label_wait: int) -> int:
@@ -2091,6 +2194,8 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
             return 3
         posted[pr["id"]] = {"url": url, "number": int(url.rstrip("/").split("/")[-1]), "title": title}
         print(f"OPENED {pr['id']} {url}", flush=True)
+        if pr["labels"]:
+            print(check_labels(pr, posted[pr["id"]]["number"]), flush=True)
     # Bodies that named a PR posted after them get the real link now.
     unfinished: dict[str, str] = {}
     for pr in m["prs"]:
@@ -2099,13 +2204,13 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
             body_file = scratch / f"{pr['id']}.final.md"
             body_file.write_text(render(template, posted), encoding="utf-8")
             try:
-                gh("pr", "edit", posted[pr["id"]]["url"], "--body-file", body_file, json_out=False)
+                gh(*body_edit_args(pr["repo"], posted[pr["id"]]["url"], body_file), json_out=False)
                 print(f"LINKED {pr['id']} body now names the other PRs")
             except GhError as e:
                 keep = task / f"{pr['id']}.linked.md"
                 keep.write_text(body_file.read_text(encoding="utf-8"), encoding="utf-8")
                 print(f"WARN [{pr['id']}] could not fill the links: {e}")
-                unfinished[pr["id"]] = f"gh pr edit {posted[pr['id']]['url']} --body-file {keep}"
+                unfinished[pr["id"]] = "gh " + " ".join(body_edit_args(pr["repo"], posted[pr["id"]]["url"], keep))
     for pr in m["prs"]:
         if not pr["label"]:
             continue
@@ -2116,7 +2221,7 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
             body_file = scratch / f"{pr['id']}.relabel.md"
             body_file.write_text(render((task / pr["relabel_body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
             try:
-                gh("pr", "edit", url, "--body-file", body_file, json_out=False)
+                gh(*body_edit_args(pr["repo"], url, body_file), json_out=False)
                 if unfinished.pop(pr["id"], None):
                     print(f"LINKED {pr['id']} the wording edit filled the links")
                 got = wait_for_label(url, label_wait)
@@ -2866,23 +2971,28 @@ def cmd_publish(a):
     if a.action == "init":
         if (task / "publish.json").exists():
             raise SystemExit(f"FAIL {task}/publish.json exists already")
+        if a.docs_branch and TARGET["docs_rule"] != "docs-pr":
+            raise SystemExit(f"FAIL the {a.target} target takes no docs PR with the code PR ({TARGET['docs_rule']})")
         task.mkdir(parents=True, exist_ok=True)
         prs = []
+        at_create = TARGET["labels"]["mode"] == "at-create"
         for repo, branch in ((SWARMS, a.branch), (DOCS, a.docs_branch)):
             if not branch:
                 continue
             fork = f"{USER}/{repo.split('/')[1]}"
             sha = gh("api", f"repos/{fork}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
-            pid = "framework" if repo == SWARMS else "docs"
-            prs.append({"id": pid, "repo": repo, "head": f"{USER}:{branch}", "sha": sha,
-                        "title": "pr_title.txt" if pid == "framework" else "docs_title.txt",
-                        "body": "pr_body.md" if pid == "framework" else "docs_body.md",
-                        "relabel_body": "pr_body_relabel.md" if pid == "framework" else None,
+            code = repo == SWARMS
+            prs.append({"id": a.target if code else "docs", "repo": repo, "head": f"{USER}:{branch}", "sha": sha,
+                        "title": "pr_title.txt" if code else "docs_title.txt",
+                        "body": "pr_body.md" if code else "docs_body.md",
+                        "relabel_body": "pr_body_relabel.md" if code and AI_LABEL else None,
+                        **({"labels": []} if code and at_create else {}),
                         "competition": {"terms": [], "removed": None, "allow": []}})
-        manifest = {"item": a.item or "", "brief": a.brief or "", "source": a.source or "", "est_lines": a.est or "",
-                    "security": False, "prs": prs}
+        manifest = {"target": a.target, "item": a.item or "", "brief": a.brief or "", "source": a.source or "",
+                    "est_lines": a.est or "", "security": False, "prs": prs}
         (task / "publish.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        print(f"wrote {task / 'publish.json'}; fill in competition terms, then write the text files it names")
+        print(f"wrote {task / 'publish.json'}; fill in competition terms{' and labels' if at_create else ''}, "
+              "then write the text files it names")
         return 0
     m = load_manifest(task)
     if a.action == "approve":
@@ -2915,18 +3025,27 @@ def cmd_open_issue(a):
     holes = sorted(set(PLACEHOLDER.findall(strip_code(f"{title}\n{body}"))))
     if holes:
         fails.append(f"still has placeholders: {' '.join(holes)}")
-    if not any(line.startswith(ROBOT_LINE) for line in body.splitlines()):
-        fails.append(f"has no '{ROBOT_LINE}' line; the repo requires AI disclosure")
+    problem = disclosure_problem(body, line_start=True)
+    if problem:
+        fails.append(problem)
+    repo = DOCS if a.repo == "docs" else SWARMS
+    if a.label and fails == []:
+        # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
+        rights = gh("api", f"repos/{repo}").get("permissions") or {}
+        if not any(rights.get(p) for p in LABELERS):
+            fails.append(f"asks for {', '.join(a.label)}, but you can't set labels on {repo} (no triage rights); "
+                         "ask a maintainer to add them, or open it without --label and say so")
     if fails:
         print("\n".join(f"FAIL {a.draft} {f}" for f in fails))
         return 1
-    mine = gh("issue", "list", "--repo", SWARMS, "--author", USER, "--state", "open", "--limit", "300",
+    mine = gh("issue", "list", "--repo", repo, "--author", USER, "--state", "open", "--limit", "300",
               "--json", "title,url") or []
     same = next((i["url"] for i in mine if i["title"].strip() == title), None)
     if same:  # a retry after a dropped connection, say
         print(f"EXISTS {same}")
         return 0
-    out = gh("issue", "create", "--repo", SWARMS, "--title", title, "--body-file", "-",
+    labels = [arg for label in a.label or [] for arg in ("--label", label)]
+    out = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-", *labels,
              input=body, json_out=False, tries=1)
     print(f"OPENED {out.strip().splitlines()[-1]}")
     return 0
@@ -3151,7 +3270,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dest", required=True)
     p.set_defaults(func=cmd_snapshot)
 
-    p = sub.add_parser("run", help="run a command against a tree with the pinned offline environment")
+    p = sub.add_parser("run", help="run a command against a tree with the pinned offline environment, keys blanked")
     p.add_argument("--tree", required=True)
     p.add_argument("--python")
     p.add_argument("--log")
@@ -3181,12 +3300,14 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(flag)
     p.set_defaults(func=cmd_publish)
 
-    p = sub.add_parser("open-issue", help="open a swarms issue from a draft, unless I have an open one with its title")
+    p = sub.add_parser("open-issue", help="open an issue from a draft, unless I have an open one with its title")
     p.add_argument("draft", help="the title on the first line, then the body")
+    p.add_argument("--repo", choices=["code", "docs"], default="code", help="the target's code or docs repo")
+    p.add_argument("--label", action="append", help="a label to set; fails when you can't set labels there")
     p.set_defaults(func=cmd_open_issue)
 
-    p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under swarms/")
-    p.add_argument("number", type=int, nargs="?", help="a swarms PR; or use --tree for a local branch")
+    p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under the source folder")
+    p.add_argument("number", type=int, nargs="?", help="a PR on the code repo; or use --tree for a local branch")
     p.add_argument("--tree", help="a worktree whose commits since --base to count")
     p.add_argument("--base", help="default: upstream/<the target's base branch>")
     p.set_defaults(func=cmd_test_budget)
@@ -3230,7 +3351,7 @@ def main(argv=None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     a = build_parser().parse_args(argv)
-    tree = getattr(a, "tree", None)
+    tree = getattr(a, "tree", None) or getattr(a, "head", None)  # prove names its trees --base and --head
     a.target = a.target or detect_target(Path(tree) if tree else Path.cwd()) or DEFAULT_TARGET
     a.profile = use_target(a.target)
     if hasattr(a, "base") and a.command in ("test-budget", "copies", "style"):

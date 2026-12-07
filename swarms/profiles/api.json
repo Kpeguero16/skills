@@ -1,0 +1,54 @@
+{
+  "label": "API",
+  "maintainer": "kyegomez",
+  "code": {
+    "repo": "The-Swarm-Corporation/Swarms-API",
+    "label": "Swarms API",
+    "short": "swarms-api",
+    "base": "main",
+    "clone": {"env": "SWARMS_API_REPO", "default": "Documents/Programming/Swarms-API"},
+    "package": "api",
+    "marker": "api/deductions_utils.py",
+    "source": "api",
+    "tests": "tests",
+    "examples": "examples",
+    "noise_checks": []
+  },
+  "docs": {
+    "repo": "The-Swarm-Corporation/swarms-api-docs",
+    "label": "Swarms API docs",
+    "short": "swarms-api-docs",
+    "base": "main",
+    "clone": {"env": "SWARMS_API_DOCS_REPO", "default": "Documents/Programming/swarms-api-docs"},
+    "noise_checks": ["Check Accessibility", "Check External Links", "Check Internal Links", "Validate Docs Build"]
+  },
+  "title_types": {"BUGF": "bug", "FEAT": "enhancement", "IMPROVEMENT": "enhancement", "SECURITY": "security",
+                  "CLEANUP": "cleanup", "TEST": "tests", "CI": "github_actions", "DOCS": "documentation"},
+  "labels": {
+    "mode": "at-create",
+    "ai": null,
+    "areas": {
+      "billing": ["api/deductions_utils.py"],
+      "rate-limits": ["api/ratelimits_util.py", "api/rate_limit_headers_middleware.py"],
+      "caching": ["api/redis_cache.py"],
+      "mcp": ["api/mcp_server.py"],
+      "streaming": ["api/agent_streaming.py", "api/swarm_streaming.py"],
+      "openai-compat": ["api/openai_compat.py", "api/responses_compat.py", "api/anthropic_compat.py"],
+      "reasoning-agents": ["api/reasoning_agents.py"],
+      "workflows": ["api/graph_workflow.py", "api/batched_grid_workflow.py"],
+      "swarms": ["api/swarm_completions.py", "api/batched_swarm_completions.py", "api/swarm_architectures.py"],
+      "deploy": ["Dockerfile", "deploy/", "scripts/"],
+      "models": ["api/available_models.py"],
+      "auth": ["api/api_key_middleware.py"],
+      "errors": ["api/exception_handlers.py", "api/provider_errors.py"],
+      "validation": ["api/agent_validation.py", "api/swarm_validation.py"]
+    }
+  },
+  "issue_link": ["Closes", "Part of"],
+  "docs_rule": "docs-impact",
+  "proof": "api-tests",
+  "ci": "none",
+  "body_edit": "gh-api-patch",
+  "test_budget": {"floor": 20},
+  "disclosure": {"prefix": "🤖 Generated with", "model_id": true}
+}
