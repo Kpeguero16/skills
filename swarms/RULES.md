@@ -19,7 +19,7 @@ The skills and `swarms.py` handle the framework only. API PRs are done by hand u
 - Work in a T3 worktree or a detached worktree in a temp folder. `swarms-tools` makes and removes them.
 - Local base branches are often behind. Start from `git fetch upstream <base>` and `upstream/<base>`.
 - Push from a T3 worktree with `git push origin HEAD:refs/heads/<branch>`, and don't rename the worktree's branch. T3 has replaced worktrees after a rename.
-- `tasks/` in the swarms clone is git-ignored. It holds the daily reports, briefs, PR texts and the outcomes ledger.
+- `tasks/` in the swarms clone is git-ignored. It holds the daily reports, leads, item specs, PR texts and the outcomes ledger.
 
 ## What merges
 
@@ -35,8 +35,9 @@ What counts is merged PRs, and Kye is the only one who merges. I open 5 to 10 a 
 
 - Titles follow Kye's WARP format. The description says what the change does to the code in plain words. For a new class member, put the class in the symbol slot and name the kind of member, such as `[FEAT][IterativeReflectiveExpansion][Add a usage method]`. A fix leads with the corrected behavior, and keeps a short "instead of" clause when it names the old bug. Don't copy an issue title that describes a result. Kye missed #3707 on 2026-11-23 because its title, copied from his issue, did that.
 - A framework body starts with the labels line Kye's `AGENTS.md` asks for, which `publish check` enforces. It then opens with the problem as a user would see it, then the fix, then the evidence: the check that fails on the base and passes on the branch, or for a deletion, the search that shows nothing uses it. Use `Closes #N` for the issue.
-- Every PR has an issue, so people can see what I'm working on. Kye asked for this on 2026-11-20. `swarms-picks` opens an issue for each finding that has none, after a Sol review. The docs PR names the issue as `kyegomez/swarms#N`. A security fix gets no public issue. `publish check` fails a framework PR that doesn't close an open issue.
-- Nothing goes public until I've approved the exact title and body, with two exceptions that a Sol review approves instead. `swarms-picks` and `swarms-own` open issues without asking me. A small PR I pick from the shortlist runs "own it, full send" and posts on Sol's approval: a framework PR of 100 changed lines or fewer that isn't a security fix, which `publish check` enforces. Big PRs and security fixes run "own it, full stop" and wait for me.
+- Every PR has an issue, so people can see what I'm working on. Kye asked for this on 2026-11-20. The owner thread opens it after the direction gate. The docs PR names the issue as `kyegomez/swarms#N`. A security fix gets no public issue. `publish check` fails a framework PR that doesn't close an open issue.
+- No issue is opened and no code is written for an item until I've approved its item spec and issue text at the direction gate. A security fix, or an item from an existing issue, shows me the spec alone. An item whose problem can't be reproduced is dropped before that, with the reason in its `DROPPED.md` and the ledger.
+- No PR goes public until I've approved its exact title and body at the text gate, whatever its size. Sol reviews the code and the text first, but Sol's approval never posts a PR. `publish approve` takes the text gate question, which must show every title and body in full, and my reply, word for word. `publish check` and `post` refuse a task folder without them. "Own it, full send" runs the same two gates as "own it": the `full-send` skill's permission to post and merge never applies to Swarms work.
 - After a PR is posted, give me its title on one line and the URL on the next, for the Swarms Discord channel. A security PR goes only to "#management or product channel only", never to a public channel.
 
 ## Known noise
