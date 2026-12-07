@@ -1,0 +1,86 @@
+# Swarms contribution workflow
+
+The skills, CLI and guards that find, prove, post and track Khalil's pull requests to the Swarms repos that Kye maintains.
+
+## Language
+
+### Where the work goes
+
+**Swarms**:
+The whole programme of work for Kye across every repo. Never one repo.
+_Avoid_: using "swarms" for the framework repo alone
+
+**Target**:
+A code repo together with the docs repo that describes it. Work is picked, proved, posted and counted per target.
+_Avoid_: repo (a target is two repos), project, track
+
+**Framework**:
+The target made of `kyegomez/swarms` and `swarms-framework-docs`.
+_Avoid_: swarms, master repo, main repo
+
+**API**:
+The target made of `The-Swarm-Corporation/Swarms-API` and `swarms-api-docs`.
+_Avoid_: Swarms API repo, the backend
+
+**Code repo**:
+The repo of a target that holds the software.
+
+**Docs repo**:
+The repo of a target that holds its published documentation.
+
+**Mix**:
+The share of code PRs opened that go to each target, measured per day and reported over seven days. Docs PRs don't count. The goal is 4 API in every 10.
+_Avoid_: quota, split, 40% rule
+
+### Whose rule it is
+
+**Upstream guidance**:
+The contribution rules Kye keeps in a target's own files, such as its `AGENTS.md` and `CLAUDE.md`.
+_Avoid_: Kye's rules (also used for things he said aloud), master docs
+
+**House rules**:
+Khalil's own rules for Swarms work that upstream guidance doesn't state: what merges, who approves what, and known noise.
+_Avoid_: my layer, swarms rules, AGENTS.md rules
+
+**Profile**:
+The one file per target that holds every fact the checks need about it, including any copy of upstream guidance a check depends on.
+_Avoid_: config, constants
+
+**Rules watch**:
+The check that compares upstream guidance with the version last reviewed, and flags any change before a PR posts.
+_Avoid_: drift check, sync
+
+### How an item moves
+
+**Lead**:
+A short candidate for work that the picks run found by reading, not yet proven.
+_Avoid_: brief, opportunity, candidate
+
+**Item**:
+A lead Khalil has picked to run. One owner thread carries it to a posted PR or drops it.
+_Avoid_: task, ticket
+
+**Item spec**:
+The written statement of an item's proven problem, the exact change, its limits and why Kye would merge it, agreed before any code is written.
+_Avoid_: brief, plan, handoff
+
+**Direction gate**:
+Khalil's approval of an item spec and its issue text. Coding starts only after it.
+_Avoid_: issue approval, spec approval, gate 1
+
+**Text gate**:
+Khalil's approval of a PR's exact title and body. Posting happens only after it.
+_Avoid_: full stop, PR approval, gate 2
+
+**Owner thread**:
+The one thread that carries an item through both gates.
+
+### Where the records live
+
+**Tasks root**:
+The one folder outside every clone that holds reports, briefs, PR text and the ledger for all targets.
+_Avoid_: tasks folder (the old one inside the swarms clone)
+
+**Ledger**:
+The record of every picked item and posted PR, with its target and what became of it.
+_Avoid_: outcomes file, tracker
