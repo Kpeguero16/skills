@@ -49,6 +49,8 @@ class TasksRepo(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SWARMS_TASKS": "", "HOME": str(self.base), "USERPROFILE": str(self.base)}):
             self.assertEqual(swarms.tasks_dir(), self.base / "Documents/Programming/swarms-tasks")
             self.assertEqual(swarms.main(["ledger", "add", "--item", "x"]), 1)  # no clone there, and none made
+            with mock.patch("sys.stdout"), mock.patch("sys.stderr"):  # reads fail too, not an empty ledger
+                self.assertEqual(swarms.main(["ledger", "stats", "--repo", "all"]), 1)
             self.assertFalse(swarms.tasks_dir().exists())
 
     def test_two_clones_writing_at_once_both_keep_their_rows(self):

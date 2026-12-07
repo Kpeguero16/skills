@@ -1053,9 +1053,17 @@ def rebase_on_remote(root: Path) -> None:
                              f"stopped. Resolve it there by hand.\n{(done.stdout + done.stderr).strip()}")
 
 
+def require_tasks_root(root: Path) -> None:
+    """Fail when the default tasks root is missing, so a read doesn't see an empty ledger and a write doesn't
+    make a plain folder where the clone belongs. A SWARMS_TASKS root may be a plain folder."""
+    if not root.exists() and not os.environ.get("SWARMS_TASKS"):
+        raise TasksSyncError(f"no tasks root at {root}. Clone {TASKS_REPO} there, or set SWARMS_TASKS.")
+
+
 def tasks_pull(root: Path | None = None, again: bool = False) -> None:
     """Commit what's lying in the tasks clone, then rebase it on the remote. Once per process unless again."""
     root = (root or tasks_dir()).resolve()
+    require_tasks_root(root)
     if not is_clone(root) or (root in _PULLED and not again):
         return
     with tasks_lock(root):
@@ -1091,8 +1099,7 @@ def tasks_push(root: Path, tries: int = 5) -> bool:
 def tasks_write(message: str):
     """Hold the lock and pull, yield the tasks root, then commit everything under it and push."""
     root = tasks_dir()
-    if not root.exists() and not os.environ.get("SWARMS_TASKS"):  # a plain folder there would block the clone
-        raise TasksSyncError(f"no tasks root at {root}. Clone {TASKS_REPO} there, or set SWARMS_TASKS.")
+    require_tasks_root(root)
     root.mkdir(parents=True, exist_ok=True)
     with tasks_lock(root):
         tasks_pull(root, again=True)
