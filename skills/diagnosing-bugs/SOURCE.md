@@ -1,0 +1,1 @@
+Copied unchanged from `skills/engineering/diagnosing-bugs` in [Matt Pocock's skills](https://github.com/mattpocock/skills), version 1.3.1 of the `mattpocock-skills` plugin, under the MIT license in `LICENSE`. `swarms-own` holds how it runs on swarms, so this copy can be updated from upstream.

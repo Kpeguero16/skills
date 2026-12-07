@@ -946,7 +946,7 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
     marked = 0
     for row in rows:
         m = re.fullmatch(r"issue #(\d+)", row.get("source") or "")
-        if not m or row.get("pr") or row.get("state") == "taken" or (row.get("listed") or "") < since.isoformat():
+        if not m or row.get("pr") or row.get("state") in ("taken", "dropped") or (row.get("listed") or "") < since.isoformat():
             continue
         try:
             issue = gh("issue", "view", m.group(1), "--repo", SWARMS, "--json", "createdAt,closedByPullRequestsReferences")
@@ -1104,8 +1104,12 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     lines += [""] + table("Type", lambda r: r.get("type", ""))
     lines += [""] + table("Size (lines changed)", lambda r: size_bucket(int(r.get("lines") or 0)), [b for _, b in SIZE_BUCKETS])
     lines += [""] + table("Source", lambda r: ((r.get("source") or "unknown").split() or ["unknown"])[0])
-    never = [r for r in rows if not r.get("pr") and r.get("state") != "taken"]
+    never = [r for r in rows if not r.get("pr") and r.get("state") not in ("taken", "dropped")]
     lines += ["", f"Listed but never opened: {len(never)}."]
+    dropped = [r for r in rows if not r.get("pr") and r.get("state") == "dropped"]
+    if dropped:
+        lines += ["", f"Dropped at the spec step: {len(dropped)}."]
+        lines += [f"- {r['item']}: {r.get('reason', '')}" for r in dropped]
     taken = [r for r in rows if not r.get("pr") and r.get("state") == "taken"]
     if taken:
         waits = [float(r["hours"]) for r in taken if r.get("hours")]
@@ -2212,11 +2216,16 @@ def cmd_ledger(a):
               or f"No PR closed without a reason since {since}.")
     elif a.action == "reason":
         rows = read_ledger(path)
-        row = next((r for r in rows if a.pr and r.get("pr") == a.pr), None)
+        # --brief is an item dropped at the spec step: its DROPPED.md comes first, and the row becomes dropped.
+        row = (next((r for r in rows if a.pr and r.get("pr") == a.pr), None) if a.pr
+               else pick_for(rows, a.brief) if dropped_note(a.brief) else None)
         if row is None or not clean_cell(a.reason):
-            raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077: {a.pr!r}")
+            raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077, "
+                             f"or --brief for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
         reason = clean_cell(a.reason)
         row["reason"] = "unknown" if reason.lower().rstrip(".") == "unknown" else reason
+        if not a.pr:
+            row["state"] = "dropped"
         write_ledger(path, rows)
         print(f"{row['pr']}: {row['reason']}")
     elif a.action == "stats":
@@ -2706,7 +2715,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ledger")
     p.add_argument("--since", help="sync: first day to include (backfill); unexplained: first day of closes "
                                    "(default: the last status before today)")
-    p.add_argument("--reason", help="reason: why the PR named by --pr was closed, or unknown")
+    p.add_argument("--reason", help="reason: why the PR named by --pr was closed, or unknown; "
+                                    "with --brief, why that item was dropped")
     p.add_argument("--days", type=int, help="stats: only rows listed in the last N days")
     p.add_argument("--add", nargs="+", metavar="FILE", help="stats: also count other machines' outcomes.tsv files")
     p.add_argument("--repo", choices=["swarms", "docs", "all"], default="swarms")
