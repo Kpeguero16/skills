@@ -247,7 +247,8 @@ def default_branch_push(where: Path, rest: list[str]) -> str:
                 continue
             for spec in specs:
                 dest = spec.lstrip("+").rsplit(":", 1)[-1]
-                dest = current if dest == "HEAD" else dest.removeprefix("refs/heads/")
+                # git reads `main`, `heads/main` and `refs/heads/main` as the same branch
+                dest = current if dest == "HEAD" else re.sub(r"^(refs/)?heads/", "", dest)
                 if every or dest == block["base"]:
                     return (f"This push would change {block['base']}, the default branch of {block['repo']}. "
                             f"Only {t['maintainer']} changes it; push a branch and open a PR.")

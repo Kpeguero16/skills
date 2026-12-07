@@ -168,6 +168,8 @@ class ApiGuard(unittest.TestCase):
         self.assertIn(blocked, guard.check("git push -o ci.skip upstream +HEAD:refs/heads/main" + override, self.wt))
         self.assertIn(blocked, guard.check("git -C wt push git@github.com:The-Swarm-Corporation/Swarms-API main",
                                            self.wt.parent))
+        for spec in ("HEAD:heads/main", ":main", "+HEAD:heads/main"):  # git resolves each to main
+            self.assertIn(blocked, guard.check(f"git push upstream {spec}" + override, self.wt), spec)
         self.assertIn(blocked, guard.check("git push origin --delete main", self.docs_wt))
         self.assertIn(blocked, guard.check("git push --all origin", self.docs_wt))
         self.assertEqual(guard.check("git push origin dev", self.docs_wt), "")
