@@ -33,6 +33,10 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # load_targets imports it at run time, from the skills clone
+    import target
 
 ROOT = Path(__file__).resolve().parents[2]  # the skills clone; the hook is installed as a link to it
 SCRIPTS = ROOT / "skills/swarms-tools/scripts"
@@ -223,7 +227,7 @@ def is_main_clone(cwd: Path) -> bool:
     return len(dirs) == 2 and Path(dirs[0]) == Path(dirs[1]) and has_target_remote(cwd)
 
 
-def code_tree(cwd: Path):
+def code_tree(cwd: Path) -> target.Target | None:
     """The Target whose code tree holds cwd, where python would import its package, or None."""
     found, side = TARGETS.of_tree(cwd)
     return found if found and side is found.code else None
@@ -353,7 +357,7 @@ def python_target(words: list[str]) -> tuple[str, str]:
     return "", words[i] if i < len(words) else ""
 
 
-def python_tree(words: list[str], cwd: Path):
+def python_tree(words: list[str], cwd: Path) -> target.Target | None:
     """The code tree a python, pytest or uv call runs in: cwd's, or one a path argument or --directory names."""
     paths = []
     for prev, w in zip(words, words[1:]):
@@ -376,7 +380,7 @@ def python_tree(words: list[str], cwd: Path):
 
 
 def python_problem(words: list[str], exe: str, command: str, assigned: dict[str, str], cwd: Path,
-                   tree) -> bool:
+                   tree: target.Target) -> bool:
     """Whether this python, pytest or uv call in a target's code tree should go through swarms.py run."""
     package = tree.code.package
     if exe not in ("python", "py"):

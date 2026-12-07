@@ -170,12 +170,13 @@ def repo_of(spelling: str) -> str:
     drive = re.match(r"[A-Za-z]:/", text)
     url = None if drive else re.match(r"([a-z][a-z0-9+.-]*)://[^/]*/(.*)", text, re.I)
     scp = None if drive or url else re.match(r"(?:[^@/\s]+@)?[^/:\s]+:(?!/)(.*)", text)
+    web = lambda path: re.split(r"[?#]", path, maxsplit=1)[0].split("/")  # a URL's query or #fragment isn't the repo
     if url and url.group(1).lower() != "file":
-        parts = url.group(2).split("/")[:2]
+        parts = web(url.group(2))[:2]
     elif scp:
-        parts = scp.group(1).split("/")[:2]
+        parts = web(scp.group(1))[:2]
     elif text.lower().startswith("github.com/"):
-        parts = text.split("/")[1:3]
+        parts = web(text)[1:3]
     else:
         parts = [p for p in (url.group(2) if url else text).split("/") if p]
         parts = parts if len(parts) == 2 and not text.startswith("/") else parts[-2:]

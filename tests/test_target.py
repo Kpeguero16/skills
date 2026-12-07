@@ -29,6 +29,8 @@ class RepoIdentity(unittest.TestCase):
             "file:///tmp/base/Kpeguero16/swarms-tasks.git": "kpeguero16/swarms-tasks",
             "https://github.com/kyegomez/swarms-foo": "kyegomez/swarms-foo",
             "https://github.com/x/kyegomez-swarms": "x/kyegomez-swarms",
+            "https://github.com/kyegomez/swarms#readme": "kyegomez/swarms",
+            "https://github.com/kyegomez/swarms?tab=readme-ov-file": "kyegomez/swarms",
         }
         for spelling, want in spellings.items():
             with self.subTest(spelling):

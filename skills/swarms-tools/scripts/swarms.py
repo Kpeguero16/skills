@@ -1365,9 +1365,10 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
     return marked
 
 
-def maintainer_reason(repo: str, number: int) -> str:
+def maintainer_reason(t: Target, repo: str, number: int) -> str:
+    """The last thing t's maintainer wrote on a PR in one of t's repos, as the ledger's reason."""
     data = gh("pr", "view", str(number), "--repo", repo, "--json", "reviews,comments")
-    maintainer = (TARGETS.owning(repo)[0] or TARGETS[DEFAULT_TARGET]).maintainer
+    maintainer = t.maintainer
     said = [(c["createdAt"], c.get("body", "")) for c in data.get("comments") or [] if c["author"]["login"] == maintainer]
     said += [(r.get("submittedAt") or "", r.get("body", "")) for r in data.get("reviews") or [] if r["author"]["login"] == maintainer]
     said = [s for s in said if (s[1] or "").strip()]
@@ -1465,7 +1466,7 @@ def sync_repo(rows: list[dict], repo: str, t: Target, since: dt.date, follow_fro
         row["later"] = later.get(p["number"]) or row.get("later", "")
         # A stored reason stays: Kye's words, or Khalil's answer from the morning status.
         if not row.get("reason") and (state == "closed" or p.get("reviewDecision") == "CHANGES_REQUESTED"):
-            row["reason"] = maintainer_reason(repo, p["number"]) or (NO_COMMENT if state == "closed" else "")
+            row["reason"] = maintainer_reason(t, repo, p["number"]) or (NO_COMMENT if state == "closed" else "")
     return added, updated
 
 
