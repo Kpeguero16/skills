@@ -183,6 +183,13 @@ class ApiGuard(unittest.TestCase):
             self.assertIn("swarms.py run", guard.check("python -m uvicorn api.api:app", tree))
             self.assertEqual(guard.check('python -c "import apispec, json"', tree), "")
             self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {tree} -- pytest tests/unit", tree), "")
+            for command in ("python3.12 -m pytest tests/unit", "env -u X python -m pytest", "timeout 600 pytest -q",
+                            "bash -c 'pytest -q'", "nice -n 5 pytest", "fastapi run api/api.py",
+                            "gunicorn api.api:app", "python api/deductions_utils.py"):
+                self.assertIn("swarms.py run", guard.check(command, tree), command)
+        for command in (f"pytest {self.bare}/api", f"uv run --directory {self.bare} pytest", f"pytest --rootdir={self.bare}"):
+            self.assertIn("swarms.py run", guard.check(command, self.docs), command)
+        self.assertEqual(guard.check(f"python3 -m json.tool {self.bare}/api/deductions_utils.py", self.docs), "")
 
 
 if __name__ == "__main__":
