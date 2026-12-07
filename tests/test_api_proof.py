@@ -51,12 +51,12 @@ class ApiRun(unittest.TestCase):
 
     def test_blanks_provider_keys_and_runs_the_trees_package(self):
         tree = api_tree(self.tmp / "tree", 1)
-        code = "import os, api.thing; print([os.environ[k] for k in ('SUPABASE_KEY', 'SENTRY_DSN', 'HOME')])"
-        with mock.patch.dict(os.environ, {"SUPABASE_KEY": "sb", "SENTRY_DSN": "https://x"}):
+        code = "import os, api.thing; print([os.environ[k] for k in ('SUPABASE_KEY', 'SENTRY_DSN', 'PLAIN')])"
+        with mock.patch.dict(os.environ, {"SUPABASE_KEY": "sb", "SENTRY_DSN": "https://x", "PLAIN": "kept"}):
             rc, out = cli("run", "--tree", str(tree), "--python", sys.executable, "--", "python", "-c", code)
         self.assertEqual(rc, 0, out)
         self.assertIn(f"api from {tree / 'api'}", out)
-        self.assertIn(f"['', '', {os.environ['HOME']!r}]", out)
+        self.assertIn("['', '', 'kept']", out)
 
     def test_prove_needs_red_on_base_and_green_on_head(self):
         base, head = api_tree(self.tmp / "base", 1), api_tree(self.tmp / "head", 2)

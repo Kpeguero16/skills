@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -60,7 +61,7 @@ class Targets(unittest.TestCase):
             hooks.mkdir(parents=True)
             shutil.copy(ROOT / "claude/hooks/guard.py", hooks)
             run = lambda cmd: subprocess.run([sys.executable, str(hooks / "guard.py")], capture_output=True, text=True,
-                                             input=f'{{"tool_input": {{"command": "{cmd}"}}, "cwd": "{tmp}"}}')
+                                             input=json.dumps({"tool_input": {"command": cmd}, "cwd": tmp}))
             stash, ls = run("git stash"), run("ls")
         self.assertEqual(stash.returncode, 2)
         self.assertEqual(ls.returncode, 1)

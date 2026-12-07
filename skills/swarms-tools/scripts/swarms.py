@@ -982,10 +982,12 @@ def is_clone(root: Path) -> bool:
 
 
 def names_tasks_repo(root: Path) -> bool:
-    """Whether origin fetches from and pushes only to TASKS_REPO, as git resolves its URLs."""
-    urls = [tasks_git(root, "remote", "get-url", *flags, "origin").stdout.split() for flags in ([], ["--push", "--all"])]
-    return all(urls) and all(re.search(rf"(^|[/:]){re.escape(TASKS_REPO.lower())}(\.git)?/?$", u.lower())
-                             for u in sum(urls, []))
+    """Whether origin fetches from and pushes only to TASKS_REPO, as git resolves its URLs. A Windows path
+    such as C:\\...\\Kpeguero16\\swarms-tasks.git counts, as its POSIX form does."""
+    urls = [tasks_git(root, "remote", "get-url", *flags, "origin").stdout.splitlines()
+            for flags in ([], ["--push", "--all"])]
+    return all(urls) and all(re.search(rf"(^|[/:]){re.escape(TASKS_REPO.lower())}(\.git)?/?$",
+                                       u.strip().lower().replace("\\", "/")) for u in sum(urls, []))
 
 
 def synced_clone(root: Path) -> bool:
