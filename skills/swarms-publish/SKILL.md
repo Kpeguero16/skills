@@ -1,18 +1,18 @@
 ---
 name: swarms-publish
-description: Post swarms PRs whose exact title and body Khalil approved, or Sol approved in a full-send swarms-own run, from a task folder, now or at a scheduled time, after read-only checks. Start it only by name, after approval.
+description: Post swarms PRs whose exact title and body Khalil approved at the text gate, from a task folder, now or at a scheduled time, after read-only checks. Start it only by name, after approval.
 disable-model-invocation: true
 ---
 
 # Swarms publish
 
-Posts one PR, or a framework PR with its docs PR, whose exact text I approved, or Sol approved in a full-send `swarms-own` run. Every check before `gh pr create` is read-only, so a failed check posts nothing.
+Posts one PR, or a framework PR with its docs PR, whose exact text I approved at `swarms-own`'s text gate. Sol's review never counts as that approval. Every check before `gh pr create` is read-only, so a failed check posts nothing.
 
 `$T` is `../swarms-tools/scripts/swarms.py`, next to this skill's folder.
 
 ## The task folder
 
-`<swarms clone>/tasks/<slug>/`, where `<slug>` is the branch name without its prefix.
+`<swarms clone>/tasks/<slug>/`, where `<slug>` is the lead's file name without its number.
 
 | File | What it holds |
 | --- | --- |
@@ -20,13 +20,13 @@ Posts one PR, or a framework PR with its docs PR, whose exact text I approved, o
 | `pr_title.txt`, `pr_body.md` | The approved text |
 | `pr_body_relabel.md` | The same body with one real wording change, used once if the `ai-generated` label doesn't appear |
 | `docs_title.txt`, `docs_body.md` | The docs PR's text, when there is one |
-| `approved.sha256` | Written by `publish approve` when I approve, or Sol does in full send |
+| `approved.sha256` | Written by `publish approve` when I approve |
 
 Start it with:
 
 ```bash
 python3 $T publish init <task dir> --branch <branch> [--docs-branch <branch>] \
-  --item "<shortlist title>" --brief <brief path> --source "<source>" --est <lines>
+  --item "<shortlist title>" --brief <lead path> --source "<source>" --est <lines>
 ```
 
 `init` records each fork branch's current SHA. Then fill in `competition` for each PR:
@@ -43,8 +43,8 @@ A title or body can name another PR in the folder: `{{framework.url}}`, `{{frame
 
 ## Steps
 
-1. Only after I approve the exact text in this thread: `python3 $T publish approve <task dir>`. In a full-send `swarms-own` run, Sol's APPROVE on the final diff and text is the approval: `python3 $T publish approve <task dir> --by sol`. It records the hashes of the text and `publish.json`, and whose approval it was, so any later edit to either fails the checks.
-2. `python3 $T publish check <task dir>`. If fixing a failure changes the text, approve again the way you first did: show me the new text, or in full send, have Sol review the change.
+1. Only after I approve the exact text in this thread: `python3 $T publish approve <task dir>`. It records the hashes of the text and `publish.json`, so any later edit to either fails the checks. `check` also refuses a task folder whose approval was recorded as Sol's, from before full send was removed: ask me, then approve again.
+2. `python3 $T publish check <task dir>`. If fixing a failure changes the text, show me the new text and approve again only after I do.
 3. Post now, or schedule it (below). Now: run `python3 $T publish post <task dir>` once, with a 10-minute timeout. It reruns the checks, opens the PRs, waits for the `ai-generated` label and makes the relabel edit once if needed, records the ledger row, and prints the Discord lines.
 4. After `RESULT posted` or `RESULT PARTIAL`, call `link_pull_request` for each URL on an `OPENED` line, as your next call.
 5. Report the `FAIL`, `WARN` and `LABEL` lines, then end with the lines after `DISCORD`, exactly as printed.

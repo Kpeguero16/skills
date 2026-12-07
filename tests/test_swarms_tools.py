@@ -773,21 +773,15 @@ class PublishFlow(unittest.TestCase):
         fails = [line for line in self.checks() if line.startswith("FAIL")]
         self.assertTrue(any("pr_title.txt names docs, which posts after it" in f for f in fails), fails)
 
-    def test_sol_approves_only_a_small_pr_that_isnt_a_security_fix(self):
-        swarms.main(["publish", "approve", str(self.task), "--by", "sol"])
-        fails = lambda n: [line for line in self.checks(files=[{"filename": "x.py", "additions": n, "deletions": 1}]) if line.startswith("FAIL")]
-        self.assertEqual(fails(99), [])
-        self.assertTrue(any("101 changed lines" in f for f in fails(100)), fails(100))
-        self.manifest["security"] = True
-        (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
-        swarms.main(["publish", "approve", str(self.task), "--by", "sol"])
-        self.assertTrue(any("Sol approves only a framework PR" in f for f in fails(9)), fails(9))
-        swarms.main(["publish", "approve", str(self.task)])
-        self.assertEqual(fails(100), [])
-        self.manifest.update(security=False, prs=self.manifest["prs"][1:])  # a docs PR alone
-        (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
-        swarms.main(["publish", "approve", str(self.task), "--by", "sol"])
-        self.assertTrue(any("Sol approves only a framework PR" in f for f in fails(9)), fails(9))
+    def test_checks_refuse_an_approval_recorded_as_sols(self):
+        self.manifest["approved_by"] = "sol"  # a task folder approved before full send was removed
+        (self.task / "publish.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+        files = swarms.approved_files(swarms.load_manifest(self.task))
+        (self.task / "approved.sha256").write_text("".join(f"{swarms.sha256(self.task / f)}  {f}\n" for f in files), encoding="utf-8")
+        fails = [line for line in self.checks() if line.startswith("FAIL")]
+        self.assertTrue(any("approval is Sol's" in f for f in fails), fails)
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            swarms.main(["publish", "approve", str(self.task), "--by", "sol"])
 
     def test_checks_fail_a_pr_that_adds_a_copy(self):
         swarms.main(["publish", "approve", str(self.task)])
