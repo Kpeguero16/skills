@@ -33,6 +33,7 @@
       "telemetry": ["swarms/telemetry/"], "tools": ["swarms/tools/"], "utils": ["swarms/utils/"]
     }
   },
+  "issue_link": ["Closes"],
   "docs_rule": "docs-pr",
   "proof": "offline-run",
   "ci": "base",

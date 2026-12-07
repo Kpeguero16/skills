@@ -37,6 +37,14 @@ class Targets(unittest.TestCase):
             self.assertEqual(swarms.detect_target(tree / "swarms"), "framework")
             self.assertIsNone(swarms.detect_target(other))
 
+    def test_api_profile_loads_and_its_trees_are_found(self):
+        self.assertEqual(swarms.use_target("api")["code"]["source"], "api")
+        swarms.use_target("framework")
+        with tempfile.TemporaryDirectory() as tmp:
+            code = repo_with_remote(Path(tmp, "a"), "https://github.com/The-Swarm-Corporation/Swarms-API.git")
+            docs = repo_with_remote(Path(tmp, "b"), "git@github.com:The-Swarm-Corporation/swarms-api-docs.git")
+            self.assertEqual([swarms.detect_target(code), swarms.detect_target(docs)], ["api", "api"])
+
     def test_missing_profiles_folder_fails_clearly(self):
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp, "swarms.py")
