@@ -982,8 +982,10 @@ def is_clone(root: Path) -> bool:
 
 
 def names_tasks_repo(root: Path) -> bool:
-    return bool(re.search(rf"(^|[/:\s]){re.escape(TASKS_REPO.lower())}(\.git)?(/|\s|$)",
-                          read_remotes(root).get("origin", "").lower()))
+    """Whether origin fetches from and pushes only to TASKS_REPO, as git resolves its URLs."""
+    urls = [tasks_git(root, "remote", "get-url", *flags, "origin").stdout.split() for flags in ([], ["--push", "--all"])]
+    return all(urls) and all(re.search(rf"(^|[/:]){re.escape(TASKS_REPO.lower())}(\.git)?/?$", u.lower())
+                             for u in sum(urls, []))
 
 
 def synced_clone(root: Path) -> bool:

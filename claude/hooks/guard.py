@@ -231,8 +231,9 @@ def read_only(sub: str, rest: list[str]) -> bool:
 
 
 def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
-    """gh's target: --repo, GH_REPO, a PR or issue URL given as the target, else the repo in cwd."""
-    explicit = [env.get("GH_REPO") or os.environ.get("GH_REPO", "")]
+    """gh's target: --repo, else GH_REPO (the command's, else the inherited one), a PR or issue URL given as the
+    target, else the repo in cwd."""
+    explicit = []
     for i, w in enumerate(words):
         prev = words[i - 1]
         if w in ("-R", "--repo") and i + 1 < len(words):
@@ -242,6 +243,8 @@ def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
         elif (i >= 3 and "github.com/" in w and not w.startswith("-")
               and (not prev.startswith("-") or prev in GH_BOOL_FLAGS)):
             explicit.append(w.split("github.com/", 1)[1])
+    if not any(w in ("-R", "--repo") or w.startswith("--repo=") for w in words):
+        explicit.append(env["GH_REPO"] if "GH_REPO" in env else os.environ.get("GH_REPO", ""))
     explicit = [e for e in explicit if e]
     if explicit:
         return any(any_repo(e) for e in explicit)

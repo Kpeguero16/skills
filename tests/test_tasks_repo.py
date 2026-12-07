@@ -134,7 +134,7 @@ class TasksRepo(unittest.TestCase):
     def test_doctor_fails_a_tasks_root_that_isnt_a_clone_of_the_tasks_repo(self):
         self.assertEqual(swarms.tasks_root_check(self.base / "nowhere")[0], "FAIL")
         self.assertEqual(swarms.tasks_root_check(self.base / "seed")[0], "PASS")
-        git(self.base / "seed", "remote", "set-url", "origin", "git@github.com:Kpeguero16/swarms.git")
+        git(self.base / "seed", "remote", "set-url", "--push", "origin", "git@github.com:Kpeguero16/swarms.git")
         self.assertEqual(swarms.tasks_root_check(self.base / "seed")[0], "FAIL")
         with mock.patch.dict(os.environ, {"SWARMS_TASKS": str(self.base / "seed")}):  # and nothing is pushed there
             self.assertEqual(swarms.main(["ledger", "add", "--item", "x"]), 1)

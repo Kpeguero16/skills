@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("guard", ROOT / "claude/hooks/guard.py")
@@ -77,6 +79,9 @@ class Guard(unittest.TestCase):
         self.assertIn("open-issue", guard.check("GH_REPO=kyegomez/swarms gh issue create -t x", self.other))
         self.assertIn("open-issue", guard.check("$env:GH_REPO = 'kyegomez/swarms'; gh issue create -t x", self.other))
         self.assertIn("open-issue", guard.check("export GH_REPO=kyegomez/swarms; gh issue create -t x", self.other))
+        with mock.patch.dict(os.environ, {"GH_REPO": "kyegomez/swarms"}):  # inherited, and --repo wins over it
+            self.assertIn("open-issue", guard.check("gh issue create -t x", self.other))
+            self.assertEqual(guard.check("gh issue create -R Kpeguero16/skills -t x", self.other), "")
         self.assertIn("open-issue", guard.check(
             "$env:GH_REPO='kyegomez/swarms'; gh issue create -t x; $env:GH_REPO='Kpeguero16/skills'", self.other))
         self.assertEqual(guard.check(
