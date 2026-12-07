@@ -2060,7 +2060,9 @@ def lock_waits(root: Path, since: dt.date) -> list[str]:
     """How long each upstream guidance change waited for review: from its commit to the commit of `root`'s
     swarms/rules.lock that moved the lock past it, for each lock move since `since`."""
     lines = []
-    for entry in git(root, "log", f"--since={since}", "--reverse", "--format=%H %cI", "--", "swarms/rules.lock").splitlines():
+    # First parent: a lock PR counts when it merged, and each move compares with the lock before the merge.
+    for entry in git(root, "log", "--first-parent", f"--since={since}", "--reverse", "--format=%H %cI", "--",
+                     "swarms/rules.lock").splitlines():
         sha, moved = entry.split()
         moved_at = dt.datetime.fromisoformat(moved)
         before = json.loads(git(root, "show", f"{sha}^:swarms/rules.lock", check=False) or "{}")
@@ -2070,10 +2072,12 @@ def lock_waits(root: Path, since: dt.date) -> list[str]:
                 old = before.get(target, {}).get(repo)
                 if not old or old == new or not repo_target(repo)[1]:
                     continue
-                start = gh("api", f"repos/{repo}/commits/{old}")["commit"]["committer"]["date"]
+                # The commits the move added, so a change merged after `old` counts whatever its commit date.
+                added = set(gh("api", "--paginate", f"repos/{repo}/compare/{old}...{new}?per_page=100",
+                               "--jq", ".commits[].sha", json_out=False).split())
                 for path in repo_target(repo)[1]["guidance"]:
-                    for c in gh("api", f"repos/{repo}/commits?sha={new}&path={path}&since={start}") or []:
-                        if c["sha"] == old:
+                    for c in gh("api", f"repos/{repo}/commits?sha={new}&path={path}&per_page=100") or []:
+                        if c["sha"] not in added:
                             continue
                         at = dt.datetime.fromisoformat(c["commit"]["committer"]["date"].replace("Z", "+00:00"))
                         lines.append(f"waited {repo} {c['sha'][:12]} {path}: committed {at.date()}, lock moved "

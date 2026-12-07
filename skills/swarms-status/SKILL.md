@@ -29,7 +29,7 @@ Start with `python3 $T rules`. For each target's code and docs repo it prints th
 
 ## Report
 
-```
+````
 # PR status, <date>
 
 ## Upstream guidance
@@ -59,7 +59,7 @@ build (3.10), build (3.11), build (3.12), test and test-main-features fail on ma
 
 ## Other repos
 ...
-```
+````
 
 - **Needs you** lists PRs where I have something to do today: rework, rebase, close, and others' PRs waiting on me. It also lists skipped scheduled runs. Write "Nothing" when it's empty.
 - One line per PR: the number linked, the title without its `[TYPE][Symbol]` prefix, the verdict, and the reason in plain words. PRs with activity in the last 24 hours go first.
