@@ -233,17 +233,21 @@ def read_only(sub: str, rest: list[str]) -> bool:
 def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
     """gh's target: --repo, else GH_REPO (the command's, else the inherited one), a PR or issue URL given as the
     target, else the repo in cwd."""
-    explicit = []
+    explicit, repo_flag = [], False
     for i, w in enumerate(words):
         prev = words[i - 1]
-        if w in ("-R", "--repo") and i + 1 < len(words):
+        flag = not prev.startswith("-") or prev in GH_BOOL_FLAGS  # not the value of the flag before it
+        if flag and w in ("-R", "--repo") and i + 1 < len(words):
             explicit.append(words[i + 1])
-        elif w.startswith("--repo="):
-            explicit.append(w.split("=", 1)[1])
-        elif (i >= 3 and "github.com/" in w and not w.startswith("-")
-              and (not prev.startswith("-") or prev in GH_BOOL_FLAGS)):
+        elif flag and w.startswith(("--repo=", "-R")) and w not in ("--repo=", "-R"):
+            explicit.append(w.removeprefix("--repo=").removeprefix("-R"))
+        elif i >= 3 and "github.com/" in w and not w.startswith("-") and flag:
             explicit.append(w.split("github.com/", 1)[1])
-    if not any(w in ("-R", "--repo") or w.startswith("--repo=") for w in words):
+            continue
+        else:
+            continue
+        repo_flag = True
+    if not repo_flag:
         explicit.append(env["GH_REPO"] if "GH_REPO" in env else os.environ.get("GH_REPO", ""))
     explicit = [e for e in explicit if e]
     if explicit:

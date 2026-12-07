@@ -82,6 +82,8 @@ class Guard(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GH_REPO": "kyegomez/swarms"}):  # inherited, and --repo wins over it
             self.assertIn("open-issue", guard.check("gh issue create -t x", self.other))
             self.assertEqual(guard.check("gh issue create -R Kpeguero16/skills -t x", self.other), "")
+            self.assertEqual(guard.check("gh issue create -RKpeguero16/skills -t x", self.other), "")
+            self.assertIn("open-issue", guard.check("gh issue create -t x -b -R", self.other))  # -R is the body
         self.assertIn("open-issue", guard.check(
             "$env:GH_REPO='kyegomez/swarms'; gh issue create -t x; $env:GH_REPO='Kpeguero16/skills'", self.other))
         self.assertEqual(guard.check(
