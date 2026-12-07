@@ -12,7 +12,7 @@ Agents do the work, and I pick what runs and approve what goes out in my name. T
 4. **Owner threads.** Each thread runs `swarms-own` on its brief. It proves the problem on master with `verify-swarms`, makes the smallest change, and shows the same check failing on master and passing on the branch. For a deletion, the proof is a search that finds no users and the same test results on both. It runs the test budget, style and copies checks, writes the PR text, and adds a docs PR when users can see the change. Sol reviews the code and the text together for up to three rounds. In full send, Sol's approval lets `swarms-publish` post the PRs. In full stop, or when a full send run fails Sol's review, the test budget, or the size and security limits, the thread asks me to approve the exact titles and bodies first. Then it watches the PR through CI and review and stops with a verdict: ready for Kye, waiting, or blocked. Kye is the only one who merges.
 5. **13:30, 16:30 and 19:30, issue watch.** Kye posts most of his issues in the afternoon, and other contributors open PRs on them within hours. Scheduled jobs run the issue watch in `swarms-picks`. For each of Kye's issues from the last 4 hours that no PR names yet, it checks the competition and writes a brief, then sends a phone notification. When there are none, it says so and stops. I pick from the briefs the same way.
 6. **End of day.** "standup notes" runs `swarms-standup`: a fresh agent per PR I opened today explains it and runs its code to back it up. "swarms prs" runs `swarms-prs` for the list I post in Discord.
-7. **Once a week, the retro.** "swarms retro" runs `swarms-retro`. It reads the ledger and the week's Claude and Codex transcripts, from both machines when it can reach the other one, and proposes up to three changes to these skills, `swarms.py` or AGENTS.md. Each change I approve becomes a PR to this repo.
+7. **Once a week, the retro.** "swarms retro" runs `swarms-retro`. It reads the ledger and the week's Claude and Codex transcripts, from both machines when it can reach the other one, and proposes up to three changes to these skills, `swarms.py` or the instruction files. Each change I approve becomes a PR to this repo.
 
 The outcomes ledger, `tasks/daily-opportunities/outcomes.tsv`, connects the steps. Picks add a row per item, and `publish post` adds the PR to it. `ledger sync` records whether the PR merged and how long it took, and Kye's reason when he closes a PR or asks for changes. The next day's picks rank from it, and the retro reads it for what stalled.
 
@@ -53,20 +53,26 @@ Skills start in two ways. Most start when you say the phrase in their descriptio
 
 Each machine needs Python 3.10 or newer, `gh` logged in as `Kpeguero16`, clones of both swarms repos with `upstream` and `origin` remotes, and a `.venv` in the swarms clone. Set `SWARMS_REPO` and `SWARMS_DOCS_REPO` when the clones aren't in `~/Documents/Programming/`. From a clone of this repo, `python3 skills/swarms-tools/scripts/swarms.py doctor` checks the `gh` login, a remote pointing at each upstream repo, the venv and the tasks folder.
 
-## One instruction file
+## Instruction files
 
-`AGENTS.md` holds how I work and the swarms facts every agent needs, for both harnesses on both machines. Link it once per machine from a clone of this repo:
+Three files, so swarms rules stay out of my other projects:
+
+- [`global/AGENTS.md`](global/AGENTS.md) is how I work, for both harnesses on both machines. Its last line points to the house rules for sessions in a swarms repo.
+- [`swarms/RULES.md`](swarms/RULES.md) is my house rules for swarms work. It never repeats Kye's own `AGENTS.md` and `CLAUDE.md`, which agents read in the worktree. In Claude Code, the session hook prints it at the start of a session whose folder has a remote on one of the four swarms repos, and prints nothing anywhere else. A test keeps it under the hook's 10,000-character limit.
+- `AGENTS.md` at the root describes this repo only.
+
+Link the global file once per machine from a clone of this repo:
 
 ```bash
-printf '@%s\n' "$PWD/AGENTS.md" >> ~/.claude/CLAUDE.md  # Claude Code imports it
-ln -s "$PWD/AGENTS.md" ~/.codex/AGENTS.md                # Codex reads it directly
+printf '@%s\n' "$PWD/global/AGENTS.md" >> ~/.claude/CLAUDE.md  # Claude Code imports it
+ln -s "$PWD/global/AGENTS.md" ~/.codex/AGENTS.md                # Codex reads it directly
 ```
 
-The `>>` keeps anything already in `CLAUDE.md`. On Windows, add the same `@<path>` line to `%USERPROFILE%\.claude\CLAUDE.md`, and copy `AGENTS.md` to `%USERPROFILE%\.codex\AGENTS.md` (or link it with `New-Item -ItemType SymbolicLink` in Developer Mode).
+The `>>` keeps anything already in `CLAUDE.md`. On Windows, add the same `@<path>` line to `%USERPROFILE%\.claude\CLAUDE.md`, and copy `global/AGENTS.md` to `%USERPROFILE%\.codex\AGENTS.md` (or link it with `New-Item -ItemType SymbolicLink` in Developer Mode).
 
 ## Claude Code guards
 
-The AGENTS.md rules that can't be undone are enforced in Claude Code, not only written down. Merge them into `~/.claude/settings.json` once per machine, and again after `claude/settings.json` changes:
+The house rules that can't be undone are enforced in Claude Code, not only written down. Merge them into `~/.claude/settings.json` once per machine, and again after `claude/settings.json` changes:
 
 ```bash
 python3 scripts/install_claude.py --dry-run   # print the merged settings
@@ -75,9 +81,10 @@ python3 scripts/install_claude.py             # write them, with a .bak copy
 
 - Deny rules block `git stash` and reading `.env` files and `~/.ssh`.
 - [`claude/hooks/guard.py`](claude/hooks/guard.py) runs before every Bash and PowerShell call. It blocks `git stash`, git that changes a swarms main clone, merging or `gh ... create` on the swarms repos outside `swarms.py`, and python, python3, py, pytest, uv or uvx in a swarms tree, except a python, python3 or py command that runs `swarms.py`, whose `run` keeps telemetry off and model keys blank. A `git push` of `HEAD` from a swarms worktree first runs `swarms.py test-budget` and `style` and is blocked when either fails. A full stop run can end the push command with `# budget-override: <reason>` to skip them.
+- [`claude/hooks/session.py`](claude/hooks/session.py) runs when a session starts. In a clone or worktree of a swarms repo it prints `swarms/RULES.md` into the session, and elsewhere it prints nothing.
 - `autoMode` tells the auto-mode classifier which repos, folders and hosts are trusted, and what to never do. It applies only in auto mode, not in full access.
 
-The hook reads the command text, so it catches mistakes, not a script that runs git on its own. Codex runs none of this, so AGENTS.md still states each rule.
+The hook reads the command text, so it catches mistakes, not a script that runs git on its own. Codex runs none of this, the session hook included, so the house rules still state each rule, and Codex finds them through the pointer line in `global/AGENTS.md`.
 
 ## Skills
 
