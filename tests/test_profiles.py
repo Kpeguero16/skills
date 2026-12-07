@@ -65,7 +65,7 @@ class Targets(unittest.TestCase):
             stash, ls = run("git stash"), run("ls")
         self.assertEqual(stash.returncode, 2)
         self.assertEqual(ls.returncode, 1)
-        self.assertIn("swarms/profiles", ls.stderr)
+        self.assertIn("swarms/profiles", ls.stderr.replace("\\", "/"))
 
     def test_guard_matches_a_profile_repo_whatever_its_case(self):
         spec = importlib.util.spec_from_file_location("guard_profiles", ROOT / "claude/hooks/guard.py")
