@@ -2056,8 +2056,6 @@ def cleanup(run: Path) -> list[str]:
 PLACEHOLDER = re.compile(r"<(?!https?://|!--)(?:[A-Z]|model|url|link|number|date|sha|n|m|[^<>\n]*\s[^<>\n]*)>")
 REF = re.compile(r"\{\{(\w+)\.(url|number)\}\}")
 # Kye asked on 2026-11-20 for an issue behind every PR, so people can see what's being worked on.
-# A docs-impact target's code PR says what its change means for the docs, in a Docs section or line.
-DOCS_LINE = re.compile(r"(?im)^\s*(?:#{1,6}\s*|\*\*)?Docs\b")
 # A disclosure line that names the model ends with "(<model name>, <model id>)".
 MODEL_ID = re.compile(r"\([^(),]+,\s*[a-z0-9][a-z0-9._-]*\)\s*$")
 # Repo permissions that may set labels on an issue or a PR.
@@ -2193,7 +2191,7 @@ def issue_checks(task: Path, m: dict) -> list[str]:
             else:
                 lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
                              "or Part of #N for one PR of a split")
-            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not DOCS_LINE.search(read(name)):
+            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not docs_sections(read(name)):
                 lines.append(f"FAIL [{pr['id']}] {name} has no Docs line: list the docs pages to change, "
                              "or write 'Docs: checked, no update needed'")
     if len(numbers) > 1:
@@ -3353,32 +3351,42 @@ def cmd_open_issue(a):
 # A docs-impact target takes no docs PR with the code PR. Its PR body names the docs pages to change,
 # and after the merge one docs issue per PR asks for them, opened only on Khalil's approval.
 
-# "no docs-repo update is needed", "no hand-written page changes", or a section that starts "None."
+# A docs-impact target's code PR says what its change means for the docs, in a Docs section or line.
+# A section that starts "no docs-repo update is needed", "no hand-written page changes", "None" or "N/A".
 NO_DOCS_UPDATE = re.compile(r"\bno (?:[\w-]+ ){0,2}(?:update|change)s? (?:is |are )?needed\b"
-                            r"|\bno (?:[\w-]+ ){0,2}pages? (?:changes|needs)\b|^\W*none\b", re.I)
+                            r"|\bno (?:[\w-]+ ){0,2}pages? (?:changes|needs)\b|^\W*(?:none|n/?a)\b", re.I)
 # A Docs heading or line: "## Docs", "Docs impact:", "**Docs**:", but not "Docs only: no code changed".
 DOCS_SECTION = re.compile(r"^\s*(?:#{1,6}\s*|\*\*)?Docs(?: impact)?\b(?:\*\*)?\s*(?:[:(]|$)", re.I)
+DOCS_LABEL = re.compile(r"^\s*(?:\*\*)?Docs(?: impact)?\s*:?\s*(?:\*\*)?\s*:?\s*", re.I)
+HEADING = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*]+\*\*:?\s*$)")  # a "#" heading, or a line that is only bold text
 DOCS_PAGE = re.compile(r"[\w./-]+\.mdx?\b")
 DOCS_ISSUE_DAYS = 7  # merges this recent get a draft; older ones were drafted by an earlier status
 DOCS_ISSUES = "docs-issues"  # the folder under the tasks root
 
 
-def docs_impact(body: str) -> str:
-    """What an API PR body's Docs sections or lines ask of the docs, or "" when they say no update is needed."""
+def docs_sections(body: str) -> list[str]:
+    """The text of each Docs section or line in a PR body: a "## Docs" or "**Docs**" heading up to the next
+    heading, or a "Docs:" line and the list or indented lines under it. publish check wants one."""
     lines, found = body.splitlines(), []
     for start in (i for i, line in enumerate(lines) if DOCS_SECTION.match(line)):
-        heading = lines[start].lstrip().startswith("#")
-        first = "" if heading else re.sub(r"^\W*Docs(?: impact)?\W*", "", lines[start], flags=re.I).strip()
-        section = [first] if first else []
+        heading = bool(HEADING.match(lines[start]))
+        section = [] if heading else [DOCS_LABEL.sub("", lines[start]).strip()]
         for line in lines[start + 1:]:
-            if line.strip().startswith(ROBOT_LINE) or (line.lstrip().startswith("#") if heading else
+            if line.strip().startswith(ROBOT_LINE) or (HEADING.match(line) if heading else
                                                        not re.match(r"\s+\S|\s*(?:[-*]|\d+\.)\s", line)):
                 break
             section.append(line)
         text = "\n".join(section).strip()
-        if text and not NO_DOCS_UPDATE.search(text):
+        if text:
             found.append(text)
-    return "\n".join(found)
+    return found
+
+
+def docs_impact(body: str) -> str:
+    """What a PR body's Docs sections ask of the docs, or "" when each says no update is needed.
+    Only a section's first sentence can say so: "Update pricing.mdx. No other page changes needed." asks."""
+    return "\n".join(text for text in docs_sections(body)
+                     if not NO_DOCS_UPDATE.search(re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0]))
 
 
 def docs_issue_names_pr(issue: dict, repo: str, number: int) -> bool:

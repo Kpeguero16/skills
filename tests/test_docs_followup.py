@@ -92,6 +92,11 @@ class DocsFollowup(unittest.TestCase):
             ("Docs: the guide should say max_loops is at most 50.\n\nDocs: the max_loops row now states it.\n",
              "the guide should say max_loops is at most 50.\nthe max_loops row now states it."),  # 1046
             (PAGES + "\n## How verified\n- a test\n", PAGES.partition("\n\n")[2].strip()),
+            ("Docs: update pricing.mdx. No other page changes needed.\n",  # only the first sentence can say "none"
+             "update pricing.mdx. No other page changes needed."),
+            ("**Docs**\n\nUpdate pricing.mdx for the 402.\n\n" + ROBOT, "Update pricing.mdx for the 402."),
+            ("Docs impact: N/A\n", ""),
+            ("Docs: `docs/a.mdx:1` says x.\n", "`docs/a.mdx:1` says x."),
         ]:
             self.assertEqual(swarms.docs_impact(body), pages, body)
 
