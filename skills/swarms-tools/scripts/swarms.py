@@ -3403,14 +3403,16 @@ def related_issues(issues: list[dict], pages: str) -> list[str]:
 
 
 def docs_issue_draft(p: dict, pages: str, model: str) -> str:
+    """A WARP title whose description, left for the drafting agent, says what the pages should say,
+    not what the code PR changed. The body names the PR, which is how a rerun finds the issue."""
     parts = re.match(r"\[[^\]]+\]\[([^\]]+)\]\[(.+)\]\s*$", p["title"])
-    symbol, what = parts.groups() if parts else ("", p["title"])
+    symbol = parts.group(1) if parts else ""
     area = next((label["name"] for label in p.get("labels") or [] if label["name"] in AREAS), symbol or "API")
     merged = parse_ts(p["mergedAt"]).astimezone().date()
-    return (f"# [Docs][{area}][{what}] (tracks API #{p['number']})\n\n"
+    return (f"# [DOCS][{area}][<what the pages should say, in the imperative>]\n\n"
             f"## API change\n\n{SWARMS}#{p['number']} merged on {merged}: {p['title']}\n\n"
             f"## Pages to update\n\n{pages}\n\n"
-            "## New behaviour\n\n<what a reader of these pages sees now, from the PR body>\n\n"
+            "## New behavior\n\n<what a reader of these pages sees now, from the PR body>\n\n"
             f"{ROBOT_LINE} [Claude Code](https://claude.com/claude-code) ({model})\n")
 
 

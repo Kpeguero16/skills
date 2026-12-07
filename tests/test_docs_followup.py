@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,7 +76,9 @@ class DocsFollowup(unittest.TestCase):
         drafts = sorted(p.name for p in (self.tasks / "docs-issues").glob("*.md"))
         self.assertEqual(drafts, ["api-5.md"])
         text = (self.tasks / "docs-issues/api-5.md").read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("# [Docs][billing][Send the 402 body #5] (tracks API #5)\n"), text)
+        self.assertTrue(text.startswith("# [DOCS][billing][<"), text)  # WARP, with the docs change to write
+        self.assertIn(f"{API}#5 merged on 2026-12-06", text)
+        self.assertIn("## New behavior\n", text)
         self.assertIn("decision-models.mdx:200", text)
         self.assertIn("docs/errors.mdx", text)
         self.assertTrue(text.rstrip().endswith(ROBOT))
@@ -102,8 +105,9 @@ class DocsFollowup(unittest.TestCase):
 
     def fill(self, ident):
         draft = self.tasks / f"docs-issues/{ident}.md"
-        draft.write_text(draft.read_text(encoding="utf-8").replace(
-            "<what a reader of these pages sees now, from the PR body>", "A 402 has a body."), encoding="utf-8")
+        text = re.sub(r"\]\[<[^>]+>\]", "][Say a 402 has a body]", draft.read_text(encoding="utf-8"), count=1)
+        draft.write_text(text.replace("<what a reader of these pages sees now, from the PR body>", "A 402 has a body."),
+                         encoding="utf-8")
 
     def approve(self, fake, *ids, answer="Approve all"):
         question = self.tasks / "question.md"
