@@ -128,6 +128,14 @@ def clone_for(repo: str) -> Path:
     return swarms_clone() if repo == SWARMS else docs_clone()
 
 
+def repo_clone(repo: str) -> Path:
+    """The local clone of any target's code or docs repo, whichever target is active."""
+    block = repo_target(repo)[1]
+    if block is None:
+        raise SystemExit(f"FAIL {repo} isn't a code or docs repo of any target")
+    return _home_path(block["clone"]["env"], block["clone"]["default"])
+
+
 TASKS_REPO = f"{USER}/swarms-tasks"  # private; one clone per machine
 
 
@@ -341,16 +349,28 @@ def discord_escape(title: str) -> str:
     return DISCORD_SPECIAL.sub(lambda m: "\\" + m.group(1), title)
 
 
-def discord_message(groups: dict[str, list[dict]]) -> str:
-    parts = []
+DISCORD_LIMIT = 2000  # Discord rejects a message of this many characters or more
+
+
+def discord_messages(groups: dict[str, list[dict]], limit: float = DISCORD_LIMIT) -> list[str]:
+    """The list as messages under the limit, split at line breaks. A section that goes on in the next
+    message repeats its heading there. A repo with no PRs gets no heading."""
+    messages: list[str] = []
+    lines: list[str] = []
     for repo, prs in groups.items():
-        if not prs:
-            continue
-        lines = [f"**{REPO_LABEL.get(repo, repo)}**"]
-        for pr in sorted(prs, key=lambda p: p["createdAt"]):
-            lines.append(f"- {discord_escape(pr['title'])} - <{pr['url']}>")
-        parts.append("\n".join(lines))
-    return "\n\n".join(parts)
+        heading = f"**{(repo_target(repo)[1] or {}).get('label', repo)}**"
+        for i, pr in enumerate(sorted(prs, key=lambda p: p["createdAt"])):
+            item = f"- {discord_escape(pr['title'])} - <{pr['url']}>"
+            add = [item] if i else ([""] if lines else []) + [heading, item]
+            if lines and len("\n".join(lines + add)) >= limit:
+                messages.append("\n".join(lines))
+                lines, add = [], [heading, item]
+            lines += add
+    return messages + (["\n".join(lines)] if lines else [])
+
+
+def discord_message(groups: dict[str, list[dict]]) -> str:
+    return "".join(discord_messages(groups, float("inf")))
 
 
 # ---------------------------------------------------------------- lint
@@ -523,10 +543,17 @@ def search_prs(*filters: str, fields: str = "url,number,title,createdAt,state,re
     return gh("search", "prs", *filters, "--limit", "1000", "--json", fields) or []
 
 
+def report_repos() -> list[str]:
+    """Every target's code and docs repo, the default target first: the order of the Discord list and the standup."""
+    names = [DEFAULT_TARGET] + [n for n in PROFILES if n != DEFAULT_TARGET]
+    return [PROFILES[n][side]["repo"] for n in names for side in ("code", "docs")]
+
+
 def prs_on_day(day: dt.date) -> dict[str, list[dict]]:
+    """My PRs created on day, per repo of every target."""
     start, end = day_range(day)
     out = {}
-    for repo in REPO_LABEL:
+    for repo in report_repos():
         out[repo] = search_prs("--author=@me", "--repo", repo, f"--created={start}..{end}",
                                fields="number,title,url,createdAt,state")
     return out
@@ -1524,23 +1551,29 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
         rows = [r for r in rows if (r.get("listed") or "") >= start]
     with_pr = [r for r in rows if r.get("pr") and (not repo or r["pr"].startswith(repo + "#"))]
 
-    def table(title: str, key, order: list[str] | None = None) -> list[str]:
+    def table(title: str, key, order: list[str] | None = None, among: list[dict] | None = None, rate: bool = False) -> list[str]:
         groups: dict[str, list[dict]] = collections.defaultdict(list)
-        for r in with_pr:
+        for r in with_pr if among is None else among:
             groups[key(r)].append(r)
-        out = [f"| {title} | PRs | merged | open | closed | median hours to merge |", "| --- | --- | --- | --- | --- | --- |"]
+        out = [f"| {title} | PRs | merged | open | closed |{' merge rate |' if rate else ''} median hours to merge |",
+               "| --- " * (7 if rate else 6) + "|"]
         rank = {name: i for i, name in enumerate(order or [])}
         for name, group in sorted(groups.items(), key=lambda kv: (rank.get(kv[0], len(rank)), kv[0])):
             merged = [r for r in group if r["state"] == "merged"]
             hours = [float(r["hours"]) for r in merged if r.get("hours")]
             med = f"{statistics.median(hours):.1f}" if hours else ""
             out.append(f"| {name or '?'} | {len(group)} | {len(merged)} | "
-                       f"{sum(r['state'] == 'open' for r in group)} | {sum(r['state'] == 'closed' for r in group)} | {med} |")
+                       f"{sum(r['state'] == 'open' for r in group)} | {sum(r['state'] == 'closed' for r in group)} | "
+                       + (f"{len(merged) / len(group):.0%} | " if rate else "") + f"{med} |")
         return out
 
     lines = [f"{len(with_pr)} PRs, {sum(r['state'] == 'merged' for r in with_pr)} merged."]
     # The mix covers every target, whatever --repo picks; docs PRs don't count.
     lines += [f"Code PRs opened: {mix_text(code_mix(r['pr'].rsplit('#', 1)[0] for r in rows if r.get('pr')))}."]
+    # So do merge rate and hours per repo, named as the Discord list names them.
+    label = lambda r: (repo_target(r["pr"].rsplit("#", 1)[0])[1] or {}).get("label", r["pr"].rsplit("#", 1)[0])
+    lines += [""] + table("Repo", label, [repo_target(r)[1]["label"] for r in report_repos()],
+                          [r for r in rows if r.get("pr")], rate=True)
     lines += [""] + table("Type", lambda r: r.get("type", ""))
     lines += [""] + table("Size (lines changed)", lambda r: size_bucket(int(r.get("lines") or 0)), [b for _, b in SIZE_BUCKETS])
     lines += [""] + table("Source", lambda r: ((r.get("source") or "unknown").split() or ["unknown"])[0])
@@ -1548,7 +1581,9 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     lines += ["", f"Listed but never opened: {len(never)}."]
     dropped = [r for r in rows if r.get("state") == "dropped"]
     if dropped:
-        lines += ["", f"Dropped at the spec step: {len(dropped)}."]
+        per = collections.Counter(r.get("target") or DEFAULT_TARGET for r in dropped)
+        split = f" ({', '.join(f'{t} {n}' for t, n in per.items())})" if set(per) != {DEFAULT_TARGET} else ""
+        lines += ["", f"Dropped at the spec step: {len(dropped)}{split}."]
         lines += [f"- {r['pr'] + ' ' if r.get('pr') else ''}{r['item']}: {r.get('reason', '')}" for r in dropped]
     taken = [r for r in rows if not r.get("pr") and r.get("state") == "taken"]
     if taken:
@@ -1938,15 +1973,15 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
         by_repo[repo].append(ref)
     made = []
     for repo, refs in by_repo.items():
-        clone = clone_for(repo)
+        clone, short = repo_clone(repo), repo_target(repo)[1]["short"]  # a standup run holds every target's PRs
         remote = upstream_remote(clone, repo)
-        base = DEFAULT_BRANCH[repo]
+        base = repo_target(repo)[1]["base"]
         specs = [f"+refs/heads/{base}:refs/remotes/{remote}/{base}"]
         facts = {}
         for ref in refs:
             if ref.startswith("pr:"):
                 n = ref[3:]
-                path = run / f"{SHORT[repo]}-{n}.json"
+                path = run / f"{short}-{n}.json"
                 if path.exists():
                     facts[ref] = json.loads(path.read_text(encoding="utf-8"))
                 else:
@@ -1963,7 +1998,7 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
             if ref.startswith("pr:"):
                 n = ref[3:]
                 head = facts[ref]["headRefOid"]
-                wt = run / f"wt-{SHORT[repo]}-{n}"
+                wt = run / f"wt-{short}-{n}"
                 git(clone, "worktree", "add", "--detach", "--quiet", wt, head)
                 entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": head}
                 if base_too:
@@ -1973,11 +2008,11 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
                     if mb == head:  # merged: the base is the branch as it was before the merge commit
                         merges = git(wt, "rev-list", "--ancestry-path", "--merges", "--reverse", f"HEAD..{on}").split()
                         mb = git(wt, "merge-base", "HEAD", f"{merges[0]}^1") if merges else mb
-                    bwt = run / f"base-{SHORT[repo]}-{n}"
+                    bwt = run / f"base-{short}-{n}"
                     git(clone, "worktree", "add", "--detach", "--quiet", bwt, mb)
                     entry.update(base=str(bwt), base_sha=mb)
             else:
-                wt = run / f"wt-{SHORT[repo]}-{re.sub(r'[^A-Za-z0-9._-]', '-', ref)}"
+                wt = run / f"wt-{short}-{re.sub(r'[^A-Za-z0-9._-]', '-', ref)}"
                 start = ref if re.fullmatch(r"[0-9a-f]{7,40}", ref) else f"{remote}/{ref}"
                 git(clone, "worktree", "add", "--detach", "--quiet", wt, start)
                 entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": git(wt, "rev-parse", "HEAD")}
@@ -2570,16 +2605,20 @@ def cmd_today(a):
 
 def cmd_discord(a):
     groups = prs_on_day(parse_day(a.date))
-    message = discord_message(groups)
-    counts = ", ".join(f"{REPO_LABEL[r]}: {len(p)}" for r, p in groups.items())
-    if not message:
-        print(f"No PRs opened on {parse_day(a.date)}. ({counts})")
+    messages = discord_messages(groups)
+    counts = ", ".join(f"{repo_target(r)[1]['label']}: {len(p)}" for r, p in groups.items() if p)
+    if not messages:
+        print(f"No PRs opened on {parse_day(a.date)}.")
         return 0
-    if a.out:
-        Path(a.out).write_text(message + "\n", encoding="utf-8")
-    print(message)
-    over = " OVER THE LIMIT, shorten titles or split" if len(message) >= 2000 else ""
-    print(f"\n# {len(message)} characters.{over} {counts}", file=sys.stderr)
+    mix = mix_text(code_mix(r for r, prs in groups.items() for _ in prs))
+    for i, message in enumerate(messages, 1):
+        if a.out:  # the first message at --out, the next ones beside it as <name>-2, <name>-3
+            out = Path(a.out)
+            (out if i == 1 else out.with_name(f"{out.stem}-{i}{out.suffix}")).write_text(message + "\n", encoding="utf-8")
+        print(message if i == 1 else f"\n----- message {i} of {len(messages)} -----\n{message}")
+    sizes = " and ".join(str(len(m)) for m in messages)
+    split = f"{len(messages)} messages, " if len(messages) > 1 else ""
+    print(f"\n# {split}{sizes} characters. {counts}. Day's mix: {mix}", file=sys.stderr)
     return 0
 
 
@@ -2590,7 +2629,7 @@ def cmd_prs_today(a):
     for repo, prs in groups.items():
         for p in prs:
             facts = gh("pr", "view", str(p["number"]), "--repo", repo, "--json", VIEW_FIELDS)
-            path = out / f"{SHORT[repo]}-{p['number']}.json"
+            path = out / f"{repo_target(repo)[1]['short']}-{p['number']}.json"
             path.write_text(json.dumps(facts, indent=1), encoding="utf-8")
             print(path)
     if not any(groups.values()):
@@ -2603,13 +2642,12 @@ def cmd_checkout(a):
         repo = DOCS if target.startswith("docs#") else SWARMS
         ref = target.split("#", 1)[1] if "#" in target else target
         items.append((repo, f"pr:{ref}" if ref.isdigit() else ref))
-    if not items:
+    if not items:  # every target's facts JSON in the run, as prs-today names them
+        repos = {repo_target(r)[1]["short"]: r for r in report_repos()}
         for path in sorted(Path(a.run).glob("*.json")):
             short, _, n = path.stem.rpartition("-")
-            if not n.isdigit() or short not in SHORT.values():
-                continue
-            repo = DOCS if short == SHORT[DOCS] else SWARMS
-            items.append((repo, f"pr:{n}"))
+            if n.isdigit() and short in repos:
+                items.append((repos[short], f"pr:{n}"))
     print(json.dumps(checkout(Path(a.run), items, base_too=not a.no_base), indent=1))
 
 
