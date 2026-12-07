@@ -151,19 +151,24 @@ class LockWaits(unittest.TestCase):
                     subprocess.run(["git", "-C", tmp, "-c", "commit.gpgsign=false", *args], check=True, env={**os.environ, **env})
             subprocess.run(["git", "init", "-q", tmp], check=True)
             commit({CODE: OLD, DOCS: OLD}, "2026-12-01T00:00:00+00:00")
-            commit({CODE: NEW, DOCS: OLD}, "2026-12-04T12:00:00+00:00")
+            subprocess.run(["git", "-C", tmp, "checkout", "-qb", "pr"], check=True)  # the PR's commit predates its merge
+            commit({CODE: NEW, DOCS: OLD}, "2026-12-03T00:00:00+00:00")
+            subprocess.run(["git", "-C", tmp, "checkout", "-q", "-"], check=True)
+            subprocess.run(["git", "-C", tmp, "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", "merge", "pr"], check=True,
+                           env={**os.environ, "GIT_COMMITTER_DATE": "2026-12-04T12:00:00+00:00", "GIT_AUTHOR_NAME": "t",
+                                "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
 
             def gh(*args, **kwargs):
                 path = args[-1]
-                if path == f"repos/{CODE}/commits/{OLD}":
-                    return {"commit": {"committer": {"date": "2026-11-30T00:00:00Z"}}}
+                if "--paginate" in args:  # the commits OLD...NEW added; NEW was committed before OLD, then merged
+                    return NEW + "\n"
                 if path.startswith(f"repos/{CODE}/commits?sha={NEW}&path=AGENTS.md"):
-                    return [{"sha": NEW, "commit": {"committer": {"date": "2026-12-02T12:00:00Z"}}},
+                    return [{"sha": NEW, "commit": {"committer": {"date": "2026-11-29T12:00:00Z"}}},
                             {"sha": OLD, "commit": {"committer": {"date": "2026-11-30T00:00:00Z"}}}]
                 return []
             with mock.patch.object(swarms, "gh", gh):
                 self.assertEqual(swarms.lock_waits(root, swarms.dt.date(2026, 12, 1)),
-                                 [f"waited {CODE} {NEW[:12]} AGENTS.md: committed 2026-12-02, lock moved 2026-12-04, 2.0 days"])
+                                 [f"waited {CODE} {NEW[:12]} AGENTS.md: committed 2026-11-29, lock moved 2026-12-04, 5.0 days"])
 
 
 if __name__ == "__main__":
