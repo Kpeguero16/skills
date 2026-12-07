@@ -9,6 +9,12 @@ description: Reference for swarms.py, the command-line helper the swarms skills 
 
 Run it as `python3 <this folder>/scripts/swarms.py <command>`, or `py -3 ...` on Windows. In Claude Code this folder is `${CLAUDE_SKILL_DIR}`. Other swarms skills reach it at `../swarms-tools/scripts/swarms.py`, next to their own folder.
 
+## Targets
+
+A target is a code repo and the docs repo that describes it. Each target's repos, base branches, folders, title types and labels live in `swarms/profiles/<target>.json` at the root of the skills clone, and `swarms.py` reads them from there, so it stops with a message naming that folder when the skills are installed as copies instead of links to the clone. Today the only target is `framework`.
+
+Every command takes `--target NAME`. Without it, the target is the one whose code or docs repo a remote of the working tree names, or of `--tree` when the command has one. Outside any target's tree it is `framework`. An unknown name fails with a list of the known ones. The `--repo swarms` choice means the target's code repo.
+
 ## Commands
 
 | Command | What it does |
@@ -21,7 +27,7 @@ Run it as `python3 <this folder>/scripts/swarms.py <command>`, or `py -3 ...` on
 | `cleanup --run DIR` | Removes every worktree under DIR, then DIR. It touches no other worktree. |
 | `run --tree T [--log F] -- CMD` | Runs CMD in T with the pinned offline environment, after checking that `swarms` imports from T. `python`, `pytest`, `black` and `ruff` run from the swarms venv. |
 | `prove --base B --head H [--copy F...] [--evidence DIR] -- CMD` | Runs CMD in both trees. It prints `PROOF` and exits 0 only when CMD fails on base and passes on head. |
-| `test-budget [N] [--tree T] [--base REF]` | Non-blank test lines added, against the larger of 20 and the non-blank lines added under `swarms/`, for PR N or for T's commits since `upstream/master`. Exits 1 when the tests are over. |
+| `test-budget [N] [--tree T] [--base REF]` | Non-blank test lines added, against the larger of 20 and the non-blank lines added under `swarms/`, for PR N or for T's commits since `upstream/<the target's base branch>`. Exits 1 when the tests are over. |
 | `copies [N] [--tree T] [--base REF] [--allow NAME...]` | Functions that PR N or T's commits add under `swarms/` when the same name is already defined in another file on the base, added by another of my open swarms PRs, or added to two files at once. A private or module-level function is compared with all three, and a public method only with the open PRs and the change itself, since classes share names like `run`. Exits 1 on any finding. The fix is one shared helper that every place calls, in one PR, never a new name for the copy. `publish check` runs it too. |
 | `style [N] [--tree T] [--base REF] [--all PATH...] [--only KIND]` | The style rules in the swarms `CLAUDE.md`, checked on the lines that PR N or T's commits add: a backtick in a docstring, a comment block or a divider comment, and under `swarms/` a new definition with no docstring, or with a parameter or return value that has no type. Each finding names the fix. Exits 1 on any finding. `--all` checks every line of the paths inside T, which lists old code to clean up, and `--only` keeps one kind: `backtick`, `comment`, `docstring` or `type`. |
 | `status [--out F]` | Facts, signals and a verdict hint (wait, nudge, rebase, rework, close) for every open PR, plus PRs merged in the last 24 hours. |
@@ -46,7 +52,7 @@ Exit 0 is success and 1 is a failed check or missing proof. Exit 2 is a gh error
 
 ## Paths
 
-The defaults are the Mac layout. Set these to override them, for example on the PC:
+The defaults are the Mac layout, from the framework profile. Set these to override them, for example on the PC:
 
 | Variable | Default |
 | --- | --- |
