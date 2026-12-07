@@ -1102,7 +1102,7 @@ def tasks_push(root: Path, tries: int = 5) -> bool:
         done = tasks_git(root, "push", "-q", "-u", "origin", "HEAD")
         if done.returncode == 0:
             return True
-        if not re.search(r"rejected|fetch first|non-fast-forward", done.stderr):
+        if not re.search(r"rejected|fetch first|non-fast-forward|cannot lock ref|failed to update ref", done.stderr):
             break
         time.sleep(random.uniform(0, 0.3 * (attempt + 1)))
         tasks_git(root, "fetch", "-q", "origin")

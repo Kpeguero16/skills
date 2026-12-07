@@ -38,6 +38,7 @@ class Targets(unittest.TestCase):
             self.assertIsNone(swarms.detect_target(other))
 
     def test_api_profile_loads_and_its_trees_are_found(self):
+        self.addCleanup(swarms.use_target, "framework")
         self.assertEqual(swarms.use_target("api")["code"]["source"], "api")
         swarms.use_target("framework")
         with tempfile.TemporaryDirectory() as tmp:
