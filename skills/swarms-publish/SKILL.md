@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Swarms publish
 
-Posts one PR, or a code PR with its docs PR, to any target, whose exact text I approved at `swarms-own`'s text gate. Sol's review never counts as that approval. Every check before `gh pr create` is read-only, so a failed check posts nothing.
+Posts one PR, or a code PR with its docs PR, to any target, whose exact text I approved at `swarms-own`'s text gate, as the house rules' PRs section says. Every check before `gh pr create` is read-only, so a failed check posts nothing.
 
 `$T` is `../swarms-tools/scripts/swarms.py`, next to this skill's folder.
 
@@ -20,13 +20,14 @@ Posts one PR, or a code PR with its docs PR, to any target, whose exact text I a
 | `pr_title.txt`, `pr_body.md` | The approved text |
 | `pr_body_relabel.md` | The same body with one real wording change, used once if the labeler's AI label doesn't appear. Only for a target whose profile has one (`labels.ai`) |
 | `docs_title.txt`, `docs_body.md` | The docs PR's text, when there is one |
+| `text-gate.md` | The text gate question I answered, copied in by `publish approve` |
 | `approved.sha256` | Written by `publish approve` when I approve |
 
 Start it with:
 
 ```bash
 python3 $T publish init <task dir> --branch <branch> [--docs-branch <branch>] \
-  --item "<shortlist title>" --brief <lead path> --source "<source>" --est <lines> [--target api]
+  --item "<shortlist title>" --lead <lead path> --source "<source>" --est <lines> [--target api]
 ```
 
 `init` records the target and each fork branch's current SHA, and the other commands read the target from `publish.json`. It refuses `--docs-branch` for a target whose docs rule isn't a docs PR. Then fill in `competition` for each PR:
@@ -50,7 +51,7 @@ A title or body can name another PR in the folder: `{{framework.url}}`, `{{frame
 
 ## Steps
 
-1. Only after I approve the exact text in this thread: `python3 $T publish approve <task dir>`. It records the hashes of the text and `publish.json`, so any later edit to either fails the checks. `check` also refuses a task folder whose approval was recorded as Sol's, from before full send was removed: ask me, then approve again.
+1. Only after I approve the exact text in this thread: `python3 $T publish approve <task dir> --question <question file> --answer "<my reply, word for word>"`. It refuses a question that doesn't show every title and body in full. It stores my reply in `publish.json`, copies the question to `text-gate.md`, and records the hashes of the text, the question and `publish.json`, so any later edit fails the checks. `check` and `post` refuse a folder with no recorded reply, such as one approved before this rule: ask me, then approve again.
 2. `python3 $T publish check <task dir>`. If fixing a failure changes the text, show me the new text and approve again only after I do.
 3. Post now, or schedule it (below). Now: run `python3 $T publish post <task dir>` once, with a 10-minute timeout. It reruns the checks, opens the PRs with their labels, waits for the AI label and makes the relabel edit once if needed, records the ledger row, and prints the Discord lines. Body edits go through `gh pr edit` or `gh api -X PATCH`, as the profile's `body_edit` says.
 4. After `RESULT posted` or `RESULT PARTIAL`, call `link_pull_request` for each URL on an `OPENED` line, as your next call.
