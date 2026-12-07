@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("guard", ROOT / "claude/hooks/guard.py")
@@ -58,6 +60,17 @@ class Guard(unittest.TestCase):
         self.assertEqual(guard.check("git checkout -b fix", self.wt), "")
         self.assertEqual(guard.check("git checkout main", self.other), "")
 
+    def test_git_runs_in_the_tasks_repo_even_inside_a_main_clone(self):
+        tasks = self.main / "tasks"
+        tasks.mkdir()
+        self.addCleanup(__import__("shutil").rmtree, tasks)
+        git(tasks, "init", "-q")
+        git(tasks, "remote", "add", "origin", "https://github.com/Kpeguero16/swarms-tasks.git")
+        for command in ("git add -A", "git commit -qm x", "git pull --rebase", "git push origin main"):
+            self.assertEqual(guard.check(command, tasks), "")
+        self.assertIn("main clone", guard.check("git -C .. add -A", tasks))
+        self.assertIn("stash", guard.check("git stash", tasks))
+
     def test_gh_merge_and_create_on_swarms(self):
         self.assertIn("Kye", guard.check("gh pr merge 3900 --repo kyegomez/swarms", self.other))
         self.assertIn("publish", guard.check("gh pr create --fill", self.wt))
@@ -65,6 +78,13 @@ class Guard(unittest.TestCase):
         self.assertIn("Kye", guard.check("gh pr merge https://github.com/kyegomez/swarms/pull/1", self.other))
         self.assertIn("open-issue", guard.check("GH_REPO=kyegomez/swarms gh issue create -t x", self.other))
         self.assertIn("open-issue", guard.check("$env:GH_REPO = 'kyegomez/swarms'; gh issue create -t x", self.other))
+        self.assertIn("open-issue", guard.check("export GH_REPO=kyegomez/swarms; gh issue create -t x", self.other))
+        with mock.patch.dict(os.environ, {"GH_REPO": "kyegomez/swarms"}):  # inherited, and --repo wins over it
+            self.assertIn("open-issue", guard.check("gh issue create -t x", self.other))
+            self.assertEqual(guard.check("gh issue create -R Kpeguero16/skills -t x", self.other), "")
+            self.assertEqual(guard.check("gh issue create -RKpeguero16/skills -t x", self.other), "")
+            self.assertIn("open-issue", guard.check("gh issue create -t x -b -R", self.other))  # -R is the body
+            self.assertEqual(guard.check("gh issue create --body=x --repo Kpeguero16/skills", self.other), "")
         self.assertIn("open-issue", guard.check(
             "$env:GH_REPO='kyegomez/swarms'; gh issue create -t x; $env:GH_REPO='Kpeguero16/skills'", self.other))
         self.assertEqual(guard.check(
@@ -109,6 +129,82 @@ class Guard(unittest.TestCase):
         two = "git -C . push origin HEAD:b\ngit push origin HEAD:a  # budget-override: why"
         self.assertIn("test-budget", guard.check(two, self.wt))
         self.assertEqual(guard.check("git push origin main", self.other), "")
+        self.assertIn("default branch", guard.check("git push upstream HEAD:master  # budget-override: why", self.wt))
+
+
+class ApiGuard(unittest.TestCase):
+    """The same rules on throwaway repos with Swarms-API and swarms-api-docs remotes."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name).resolve()
+        cls.main, cls.docs, cls.wt, cls.bare = root / "api", root / "docs", root / "wt", root / "bare"
+        for d, remote, url in ((cls.main, "upstream", "git@github.com:The-Swarm-Corporation/Swarms-API.git"),
+                               (cls.docs, "origin", "https://github.com/The-Swarm-Corporation/swarms-api-docs"),
+                               (cls.bare, "", "")):
+            d.mkdir()
+            git(d, "init", "-q", "-b", "main")
+            if remote:
+                git(d, "remote", "add", remote, url)
+            git(d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        git(cls.main, "worktree", "add", "-q", "-b", "fix", str(cls.wt))
+        cls.docs_wt = root / "docs-wt"
+        git(cls.docs, "branch", "-q", "dev")
+        git(cls.docs, "worktree", "add", "-q", str(cls.docs_wt), "dev")
+        (cls.bare / "api").mkdir()
+        (cls.bare / "api/deductions_utils.py").write_text("", encoding="utf-8")  # the marker, with no remote
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_main_clones_allow_only_fetch_and_worktree(self):
+        self.assertIn("main clone", guard.check("git checkout -b fix", self.main))
+        self.assertIn("main clone", guard.check("git pull", self.docs))
+        self.assertEqual(guard.check("git fetch upstream main", self.main), "")
+        self.assertEqual(guard.check("git log -1", self.docs), "")
+        self.assertEqual(guard.check("git commit -m x", self.wt), "")
+
+    def test_gh_create_on_either_repo(self):
+        self.assertIn("publish", guard.check("gh pr create -R The-Swarm-Corporation/Swarms-API --fill", self.bare))
+        self.assertIn("open-issue", guard.check("gh issue create -t x", self.docs))
+        self.assertIn("publish", guard.check("gh pr create --fill", self.wt))
+        api = "repos/The-Swarm-Corporation/Swarms-API"
+        self.assertIn("publish", guard.check(f"gh api -X POST {api}/pulls -f title=x", self.bare))
+        self.assertIn("open-issue", guard.check(f"gh api /{api}/issues -f title=x", self.bare))  # -f means POST
+        self.assertIn("merges", guard.check(f"gh api --method=PUT {api}/pulls/3/merge", self.bare))
+        self.assertEqual(guard.check(f"gh api -X PATCH {api}/pulls/3 -F body=@b.md", self.bare), "")
+        self.assertEqual(guard.check(f"gh api {api}/issues", self.bare), "")
+
+    def test_push_to_the_default_branch(self):
+        override, blocked = "  # budget-override: why", "default branch"
+        self.assertIn(blocked, guard.check("git push upstream HEAD:main" + override, self.wt))
+        self.assertIn(blocked, guard.check("git push -o ci.skip upstream +HEAD:refs/heads/main" + override, self.wt))
+        self.assertIn(blocked, guard.check("git -C wt push git@github.com:The-Swarm-Corporation/Swarms-API main",
+                                           self.wt.parent))
+        for spec in ("HEAD:heads/main", ":main", "+HEAD:heads/main"):  # git resolves each to main
+            self.assertIn(blocked, guard.check(f"git push upstream {spec}" + override, self.wt), spec)
+        self.assertIn(blocked, guard.check("git push origin --delete main", self.docs_wt))
+        self.assertIn(blocked, guard.check("git push --all origin", self.docs_wt))
+        self.assertEqual(guard.check("git push origin dev", self.docs_wt), "")
+        self.assertEqual(guard.check("git push upstream HEAD:refs/heads/fix" + override, self.wt), "")
+
+    def test_python_in_an_api_tree_goes_through_run(self):
+        for tree in (self.wt, self.bare):
+            self.assertIn("swarms.py run", guard.check("python3 -m pytest tests/unit -q", tree))
+            self.assertIn("swarms.py run", guard.check("pytest -q", tree))
+            self.assertIn("swarms.py run", guard.check('python -c "from api.api import app"', tree))
+            self.assertIn("swarms.py run", guard.check("python -m uvicorn api.api:app", tree))
+            self.assertEqual(guard.check('python -c "import apispec, json"', tree), "")
+            self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {tree} -- pytest tests/unit", tree), "")
+            for command in ("python3.12 -m pytest tests/unit", "env -u X python -m pytest", "timeout 600 pytest -q",
+                            "bash -c 'pytest -q'", "nice -n 5 pytest", "fastapi run api/api.py",
+                            "gunicorn api.api:app", "python api/deductions_utils.py"):
+                self.assertIn("swarms.py run", guard.check(command, tree), command)
+        for command in (f"pytest {self.bare}/api", f"uv run --directory {self.bare} pytest", f"pytest --rootdir={self.bare}"):
+            self.assertIn("swarms.py run", guard.check(command, self.docs), command)
+        self.assertEqual(guard.check(f"python3 -m json.tool {self.bare}/api/deductions_utils.py", self.docs), "")
 
 
 if __name__ == "__main__":

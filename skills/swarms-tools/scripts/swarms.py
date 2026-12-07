@@ -12,12 +12,14 @@ import argparse
 import ast
 import collections
 import concurrent.futures as cf
+import contextlib
 import datetime as dt
 import hashlib
 import io
 import json
 import os
 import platform
+import random
 import re
 import shutil
 import statistics
@@ -29,20 +31,82 @@ import tokenize
 from pathlib import Path
 
 USER = "Kpeguero16"
-MAINTAINER = "kyegomez"
-SWARMS = "kyegomez/swarms"
-DOCS = "The-Swarm-Corporation/swarms-framework-docs"
-REPO_LABEL = {SWARMS: "Swarms", DOCS: "Swarms docs"}
-SHORT = {SWARMS: "swarms", DOCS: "swarms-framework-docs"}
-DEFAULT_BRANCH = {SWARMS: "master", DOCS: "main"}
-# "Bounty guard" has failed on every docs PR since 2026-10-28 without starting a step,
-# because the org's Actions billing is locked. It never blocks readiness.
-NOISE_CHECKS = {DOCS: {"Bounty guard"}}
-AI_LABEL = "ai-generated"
-ROBOT_LINE = "🤖 Generated with"
 SIZE_BUCKETS = ((30, "under 30"), (100, "30 to 99"), (300, "100 to 299"), (None, "300 and up"))
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILLS_DIR = SCRIPT_DIR.parent.parent
+
+
+# ---------------------------------------------------------------- targets
+
+# Each target's repos, branches, folders and labels live in swarms/profiles/<target>.json at the
+# root of the skills repo. The skills are installed as links to the clone, so resolve() gets there.
+PROFILES_DIR = SKILLS_DIR.parent / "swarms" / "profiles"
+DEFAULT_TARGET = "framework"  # when neither --target nor the working tree names one
+
+
+def load_profiles(folder: Path = PROFILES_DIR) -> dict[str, dict]:
+    if not folder.is_dir():
+        raise SystemExit(f"FAIL no target profiles at {folder}. swarms.py reads swarms/profiles/ from the skills "
+                         "clone it runs from; install the skills as links to the clone, not copies.")
+    profiles = {f.stem: {**json.loads(f.read_text(encoding="utf-8")), "name": f.stem} for f in sorted(folder.glob("*.json"))}
+    for p in profiles.values():  # a title type may allow several category labels, such as enhancement or performance
+        p["title_types"] = {t: v if isinstance(v, list) else [v] for t, v in p["title_types"].items()}
+    return profiles
+
+
+PROFILES = load_profiles()
+
+
+def use_target(name: str) -> dict:
+    """Make `name` the active target: the module names below read from its profile."""
+    global TARGET, MAINTAINER, SWARMS, DOCS, REPO_LABEL, SHORT, DEFAULT_BRANCH, NOISE_CHECKS, AI_LABEL, ROBOT_LINE
+    global CATEGORY, AREAS, TEST_FLOOR, SOURCE, TESTS, EXAMPLES
+    if name not in PROFILES:
+        raise SystemExit(f"FAIL unknown target {name!r}; the known targets are {', '.join(PROFILES)}")
+    TARGET = PROFILES[name]
+    code, docs = TARGET["code"], TARGET["docs"]
+    MAINTAINER = TARGET["maintainer"]
+    SWARMS, DOCS = code["repo"], docs["repo"]  # the code repo and the docs repo
+    REPO_LABEL = {SWARMS: code["label"], DOCS: docs["label"]}
+    SHORT = {SWARMS: code["short"], DOCS: docs["short"]}
+    DEFAULT_BRANCH = {SWARMS: code["base"], DOCS: docs["base"]}
+    # Checks that fail on every PR without starting a step never block readiness.
+    NOISE_CHECKS = {r["repo"]: set(r["noise_checks"]) for r in (code, docs) if r["noise_checks"]}
+    AI_LABEL = TARGET["labels"]["ai"]
+    ROBOT_LINE = TARGET["disclosure"]["prefix"]
+    CATEGORY = TARGET["title_types"]
+    AREAS = TARGET["labels"]["areas"]
+    TEST_FLOOR = TARGET["test_budget"]["floor"]
+    SOURCE, TESTS, EXAMPLES = code["source"], code["tests"], code["examples"]
+    return TARGET
+
+
+def detect_target(where: Path) -> str | None:
+    """The target whose code or docs repo a remote of the git tree holding `where` names."""
+    where = Path(where).resolve()
+    top = next((d for d in (where, *where.parents) if (d / ".git").exists()), None)
+    urls = " ".join(read_remotes(top).values()).lower() if top else ""
+    for name, profile in PROFILES.items():
+        for repo in (profile["code"]["repo"], profile["docs"]["repo"]):
+            if re.search(rf"(^|[/:\s]){re.escape(repo.lower())}(\.git)?(/|\s|$)", urls):
+                return name
+    return None
+
+
+def repo_target(repo: str) -> tuple[dict | None, dict | None]:
+    """The profile that names `repo` as its code or docs repo, and that repo's block; (None, None) for any other repo.
+
+    Commands that cover every target (status, ledger sync, doctor) look a PR's facts up here instead of in
+    the active target's names, so one run can handle PRs from several targets.
+    """
+    for profile in PROFILES.values():
+        for side in ("code", "docs"):
+            if profile[side]["repo"].lower() == (repo or "").lower():
+                return profile, profile[side]
+    return None, None
+
+
+use_target(DEFAULT_TARGET)
 
 
 # ---------------------------------------------------------------- paths
@@ -53,25 +117,36 @@ def _home_path(var: str, default: str) -> Path:
 
 
 def swarms_clone() -> Path:
-    return _home_path("SWARMS_REPO", "Documents/Programming/swarms")
+    return _home_path(TARGET["code"]["clone"]["env"], TARGET["code"]["clone"]["default"])
 
 
 def docs_clone() -> Path:
-    return _home_path("SWARMS_DOCS_REPO", "Documents/Programming/swarms-framework-docs")
+    return _home_path(TARGET["docs"]["clone"]["env"], TARGET["docs"]["clone"]["default"])
 
 
 def clone_for(repo: str) -> Path:
     return swarms_clone() if repo == SWARMS else docs_clone()
 
 
+TASKS_REPO = f"{USER}/swarms-tasks"  # private; one clone per machine
+
+
 def tasks_dir() -> Path:
-    return Path(os.environ.get("SWARMS_TASKS") or swarms_clone() / "tasks").expanduser()
+    """The tasks root: a clone of TASKS_REPO holding reports, leads, specs, PR text, evidence and the ledger."""
+    return _home_path("SWARMS_TASKS", "Documents/Programming/swarms-tasks")
+
+
+def machine() -> str:
+    """This machine's name, which names its ledger file."""
+    system = platform.system()
+    return os.environ.get("SWARMS_MACHINE") or {"Darwin": "mac", "Windows": "pc"}.get(system, system.lower())
 
 
 def dropped_note(brief: str | None) -> Path | None:
     """The DROPPED.md an owner thread left in the task folder of this brief's item, if there is one."""
     if not brief:
         return None
+    tasks_pull()
     note = tasks_dir() / re.sub(r"^\d+-", "", Path(brief).stem) / "DROPPED.md"
     return note if note.is_file() else None
 
@@ -83,7 +158,8 @@ def lead_slug(lead) -> str:
 
 
 def ledger_path() -> Path:
-    return tasks_dir() / "daily-opportunities" / "outcomes.tsv"
+    """This machine's ledger file. ledger_rows() reads every machine's file as one ledger."""
+    return tasks_dir() / "ledger" / f"{machine()}.tsv"
 
 
 def venv_python() -> Path:
@@ -200,18 +276,16 @@ def pr_type(title: str) -> str:
 
 
 # Kye's #3841 table and #4044 rule: without triage rights, every label goes in the body's first line.
-CATEGORY = {"FIX": "bug", "FEAT": "enhancement", "PERF": "performance", "REFACTOR": "tech-debt",
-            "CHORE": "tech-debt", "DOCS": "documentation", "TEST": "tests"}
-# The swarms/ subpackages with an area label in the repo's .github/labeler.yml.
-AREAS = {"agents", "artifacts", "memory", "models", "prompts", "structs", "telemetry", "tools", "utils"}
+# CATEGORY (title type to category label) and AREAS (area label to the path prefixes the repo's
+# .github/labeler.yml gives it) come from the target's profile.
 
 
 def labels_line(title: str, paths: list[str]) -> str:
     """The 'Labels:' line a swarms PR body starts with, or an empty string when the title has no category."""
-    category = CATEGORY.get(pr_type(title))
+    category = CATEGORY.get(pr_type(title), [""])[0]
     if not category:
         return ""
-    areas = sorted({p.split("/")[1] for p in paths if p.startswith("swarms/") and p.count("/") > 1} & AREAS)
+    areas = sorted(area for area, prefixes in AREAS.items() if any(p.startswith(tuple(prefixes)) for p in paths))
     return "Labels: " + ", ".join([category, *areas, AI_LABEL])
 
 
@@ -234,7 +308,7 @@ def size_bucket(lines: int) -> str:
 # Kye, 2026-10-29: "you're changing five lines of code ... and then you're adding, like, 50 lines of tests".
 # 20 non-blank lines: Kye merged tests of 13 and under without comment and flagged 28 and up.
 # At 15 with blank lines counted, agents packed statements onto lines to fit (#3337, #3314).
-TEST_FLOOR = 20
+# TEST_FLOOR comes from the target's profile.
 
 
 def diff_files(text: str) -> list[tuple[str, int]]:
@@ -254,8 +328,8 @@ def diff_files(text: str) -> list[tuple[str, int]]:
 
 def budget_for(files: list[tuple[str, int]]) -> tuple[int, int, int]:
     """(lines added under swarms/, lines added under tests/, the test budget)."""
-    source = sum(n for path, n in files if path.startswith("swarms/"))
-    tests = sum(n for path, n in files if path.startswith("tests/"))
+    source = sum(n for path, n in files if path.startswith(f"{SOURCE}/"))
+    tests = sum(n for path, n in files if path.startswith(f"{TESTS}/"))
     return source, tests, max(TEST_FLOOR, source)
 
 
@@ -409,7 +483,7 @@ def style_findings(path: str, text: str, added: set[int] | None,
         if doc:
             found += [(n, "backtick in a docstring; write the name as plain words")
                       for n in range(doc.lineno, doc.end_lineno + 1) if n in added and "`" in lines[n - 1]]
-        if isinstance(node, ast.Module) or not path.startswith("swarms/") or node.lineno not in added:
+        if isinstance(node, ast.Module) or not path.startswith(f"{SOURCE}/") or node.lineno not in added:
             continue
         is_class = isinstance(node, ast.ClassDef)
         keyword = "class" if is_class else "def"
@@ -473,7 +547,7 @@ def check_results(rollup: list[dict] | None, repo: str) -> list[dict]:
             else:
                 conclusion = (item.get("conclusion") or "").upper()
                 result = {"SUCCESS": "pass", "NEUTRAL": "pass", "SKIPPED": "skip"}.get(conclusion, "fail")
-        if name in NOISE_CHECKS.get(repo, set()):
+        if name in (repo_target(repo)[1] or {}).get("noise_checks", ()):
             result = "noise"
         # A rerun shows up twice; any pass among them wins over an older failure.
         if results.get(name) != "pass":
@@ -490,7 +564,7 @@ def default_branch_checks(repo: str) -> dict[str, str]:
         return _branch_checks[repo]
     seen: dict[str, str] = {}
     try:
-        commits = gh("api", f"repos/{repo}/commits?sha={DEFAULT_BRANCH.get(repo, 'main')}&per_page=10") or []
+        commits = gh("api", f"repos/{repo}/commits?sha={(repo_target(repo)[1] or {}).get('base', 'main')}&per_page=10") or []
         for c in commits:
             runs = gh("api", f"repos/{repo}/commits/{c['sha']}/check-runs?per_page=100") or {}
             for run in runs.get("check_runs", []):
@@ -549,7 +623,7 @@ def added_defs(diff: str) -> dict[str, dict]:
             path = line.rsplit(" b/", 1)[-1]
             continue
         m = DEF_CHANGE.match(line)
-        if not m or not (path.startswith("swarms/") and path.endswith(".py")):
+        if not m or not (path.startswith(f"{SOURCE}/") and path.endswith(".py")):
             continue
         sign, indent, name = m.groups()
         if sign == "-":
@@ -571,7 +645,7 @@ def defs_on_base(where: Path, ref: str, names: list[str]) -> dict[str, set[str]]
     sp = "[[:space:]]"
     pattern = f"^{sp}*(async{sp}+)?def{sp}+({'|'.join(names)}){sp}*\\("
     out: dict[str, set[str]] = collections.defaultdict(set)
-    for line in git(where, "grep", "-E", pattern, ref, "--", "swarms", check=False).splitlines():
+    for line in git(where, "grep", "-E", pattern, ref, "--", SOURCE, check=False).splitlines():
         path, _, text = line[len(ref) + 1:].partition(":")
         m = DEF_CHANGE.match("+" + text)
         if m and path.endswith(".py"):
@@ -643,15 +717,18 @@ def pr_facts(url: str) -> dict:
     repo = "/".join(url.split("/")[3:5])
     n = pr["number"]
     me = USER.lower()
-    pr["repo"] = repo
+    profile, block = repo_target(repo)
+    pr["repo"], pr["target"] = repo, profile["name"] if profile else ""
     pr["checks"] = check_results(pr.pop("statusCheckRollup", None), repo)
     signals: list[str] = []
     hint = "wait"
 
-    failing = [c["name"] for c in pr["checks"] if c["result"] == "fail"]
-    pending = [c["name"] for c in pr["checks"] if c["result"] == "pending"]
+    # A target whose profile says ci "none" has no CI that runs, so checks count neither for nor against a PR.
+    counted = not profile or profile["ci"] != "none"
+    failing = [c["name"] for c in pr["checks"] if c["result"] == "fail" and counted]
+    pending = [c["name"] for c in pr["checks"] if c["result"] == "pending" and counted]
     pr_caused, also_on_base = [], []
-    if failing and repo in DEFAULT_BRANCH:
+    if failing and block:
         base_checks = default_branch_checks(repo)
         for name in failing:
             (also_on_base if base_checks.get(name) == "fail" else pr_caused).append(name)
@@ -689,7 +766,8 @@ def pr_facts(url: str) -> dict:
     last = parse_ts(humans[-1][2]) if humans else parse_ts(pr["updatedAt"])
     pr["age_days"] = round((now_utc() - parse_ts(pr["createdAt"])).total_seconds() / 86400, 1)
     pr["idle_days"] = round((now_utc() - last).total_seconds() / 86400, 1)
-    pr["has_ai_label"] = any(label["name"] == AI_LABEL for label in pr.get("labels") or [])
+    ai_label = profile["labels"]["ai"] if profile else None  # null when the repo has no AI label
+    pr["has_ai_label"] = any(label["name"] == ai_label for label in pr.get("labels") or []) if ai_label else None
 
     # Drift: commits on the base since the branch point that touch this PR's files.
     base = pr["baseRefName"]
@@ -706,21 +784,22 @@ def pr_facts(url: str) -> dict:
 
     # A docs PR waits for the swarms PR it documents.
     pr["waits_on"] = []
-    if repo == DOCS:
+    code_repo = profile["code"]["repo"] if profile else None
+    if profile and block is profile["docs"]:
         body = pr.get("body") or ""
-        nums = set(re.findall(r"github\.com/kyegomez/swarms/pull/(\d+)", body))
-        nums |= set(re.findall(r"\bkyegomez/swarms#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
+        nums = set(re.findall(rf"github\.com/{re.escape(code_repo)}/pull/(\d+)", body))
+        nums |= set(re.findall(rf"\b{re.escape(code_repo)}#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
         for num in sorted(nums, key=int):
             try:
-                state = gh("pr", "view", num, "--repo", SWARMS, "--json", "state")["state"]
+                state = gh("pr", "view", num, "--repo", code_repo, "--json", "state")["state"]
             except GhError as e:
                 if "Could not resolve to a PullRequest" in str(e):
                     continue  # an issue, such as the one the framework PR closes; nothing waits on it
                 state = "UNKNOWN"
-            pr["waits_on"].append({"pr": f"{SWARMS}#{num}", "state": state})
+            pr["waits_on"].append({"pr": f"{code_repo}#{num}", "state": state})
 
     gone = None
-    if pr.get("deletions", 0) >= 3 and repo in DEFAULT_BRANCH:
+    if pr.get("deletions", 0) >= 3 and block:
         try:
             gone = superseded(repo, n, base)
         except GhError as e:
@@ -748,8 +827,8 @@ def pr_facts(url: str) -> dict:
     if pr["base_touched_files"]:
         # Master moves daily, so this alone isn't a rebase; GitHub's mergeable state decides that.
         signals.append(f"{base} changed {', '.join(pr['base_touched_files'])} since the branch point")
-    if repo == SWARMS and not pr["has_ai_label"]:
-        signals.append(f"missing the {AI_LABEL} label")
+    if profile and block is profile["code"] and pr["has_ai_label"] is False:
+        signals.append(f"missing the {ai_label} label")
     pr["ready"] = (
         not pr.get("isDraft") and pr.get("mergeable") == "MERGEABLE"
         and pr.get("mergeStateStatus") not in ("BLOCKED", "DIRTY")
@@ -761,6 +840,25 @@ def pr_facts(url: str) -> dict:
     for key in ("comments", "reviews", "commits", "body"):
         pr.pop(key, None)
     return pr
+
+
+MIX_DAYS = 7  # the status reports the mix over this many days
+
+
+def code_mix(repos) -> dict[str, int]:
+    """Code PRs per target, given the repo of each PR. Docs PRs and repos no profile names don't count."""
+    counts = {name: 0 for name in PROFILES}
+    for repo in repos:
+        profile, block = repo_target(repo)
+        if profile and block is profile["code"]:
+            counts[profile["name"]] += 1
+    return counts
+
+
+def mix_text(counts: dict[str, int]) -> str:
+    """'api 1 (25%), framework 3 (75%)': each target's count and share."""
+    total = sum(counts.values())
+    return ", ".join(f"{name} {n} ({n / total:.0%})" if total else f"{name} 0" for name, n in counts.items())
 
 
 def collect_status(workers: int = 4) -> dict:
@@ -778,6 +876,12 @@ def collect_status(workers: int = 4) -> dict:
         merged = search_prs("--author=@me", f"--merged-at=>={since}", fields="url,number,title,repository,closedAt")
     except GhError as e:
         merged, errors = [], errors + [f"listing merged PRs failed: {e}"]
+    week = (dt.date.today() - dt.timedelta(days=MIX_DAYS)).isoformat()
+    try:
+        opened = search_prs("--author=@me", f"--created=>={week}", fields="url,repository")
+        mix = code_mix(p["repository"]["nameWithOwner"] for p in opened)
+    except GhError as e:
+        mix, errors = None, errors + [f"listing this week's PRs for the mix failed: {e}"]
     urls = [(p["url"], "mine") for p in mine] + [(p["url"], "theirs") for p in theirs]
     prs = []
     with cf.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -794,6 +898,7 @@ def collect_status(workers: int = 4) -> dict:
     return {
         "generated": local(now_utc()),
         "counts": {"open": len(prs), "repos": len({p["repo"] for p in prs})},
+        "mix": mix,
         "merged_24h": [{"pr": f"{p['repository']['nameWithOwner']}#{p['number']}", "title": p["title"], "url": p["url"]} for p in merged],
         "errors": errors,
         "prs": prs,
@@ -803,7 +908,7 @@ def collect_status(workers: int = 4) -> dict:
 # ---------------------------------------------------------------- ledger
 
 LEDGER_COLUMNS = ["listed", "item", "source", "type", "est_lines", "pr", "opened", "lines",
-                  "state", "merged", "hours", "reason", "brief", "later", "closed"]
+                  "state", "merged", "hours", "reason", "brief", "later", "closed", "target", "updated"]
 # sync writes this when Kye closed a PR without a word; the morning status asks Khalil for the reason.
 NO_COMMENT = "closed with no comment from Kye"
 
@@ -856,6 +961,231 @@ def write_ledger(path: Path, rows: list[dict]) -> None:
         raise
 
 
+# ---------------------------------------------------------------- tasks repo
+
+# swarms.py pulls the tasks clone before it reads and commits and pushes after it writes. Each machine writes
+# only its own ledger file, so two machines' commits never touch the same lines and a rejected push is
+# fixed by a rebase and another push.
+
+class TasksSyncError(RuntimeError):
+    pass
+
+
+TASKS_MAX_BYTES = 2_000_000  # bigger files, such as full test logs, stay on the machine that wrote them
+STALE_LOCK = 1800  # seconds; a lock this old belongs to a swarms.py that died
+_HELD: dict[Path, int] = {}  # lock depth per tasks root, so a write inside a write doesn't wait on itself
+_PULLED: set[Path] = set()
+
+
+def is_clone(root: Path) -> bool:
+    return (root / ".git").exists()
+
+
+def names_tasks_repo(root: Path) -> bool:
+    """Whether origin fetches from and pushes only to TASKS_REPO, as git resolves its URLs. A Windows path
+    such as C:\\...\\Kpeguero16\\swarms-tasks.git counts, as its POSIX form does."""
+    urls = [tasks_git(root, "remote", "get-url", *flags, "origin").stdout.splitlines()
+            for flags in ([], ["--push", "--all"])]
+    return all(urls) and all(re.search(rf"(^|[/:]){re.escape(TASKS_REPO.lower())}(\.git)?/?$",
+                                       u.strip().lower().replace("\\", "/")) for u in sum(urls, []))
+
+
+def synced_clone(root: Path) -> bool:
+    """Whether swarms.py commits and pulls in this root. A git checkout of another repo fails, so its files
+    are never pushed to the wrong place."""
+    if not is_clone(root):
+        return False
+    if not names_tasks_repo(root):
+        raise TasksSyncError(f"tasks: {root}'s origin isn't {TASKS_REPO}, so nothing there is committed or pushed. "
+                             "Set SWARMS_TASKS to a clone of it.")
+    return True
+
+
+def tasks_git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+@contextlib.contextmanager
+def tasks_lock(root: Path, wait: float = 300):
+    """One swarms.py at a time in a tasks root on this machine."""
+    root = root.resolve()
+    if _HELD.get(root):
+        _HELD[root] += 1
+        try:
+            yield
+        finally:
+            _HELD[root] -= 1
+        return
+    lock = root / ".git" / "swarms.lock" if (root / ".git").is_dir() else root / ".swarms.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - lock.stat().st_mtime > STALE_LOCK:
+                    lock.unlink()
+                    continue
+            if time.monotonic() > deadline:
+                raise TasksSyncError(f"{lock} was held for {wait:.0f}s. Delete it if no swarms.py is running.")
+            time.sleep(0.1)
+    _HELD[root] = 1
+    try:
+        yield
+    finally:
+        _HELD.pop(root, None)
+        lock.unlink(missing_ok=True)
+
+
+def gitignore_escape(path: str) -> str:
+    return "/" + re.sub(r"([\\\[\]*?!# ])", r"\\\1", path)
+
+
+def commit_all(root: Path, message: str) -> bool:
+    """Commit every change under the root, leaving out files over TASKS_MAX_BYTES. Returns whether it committed.
+
+    A new big file is ignored on this machine. A tracked file that grew past the limit keeps its last committed
+    copy in the repo, and git stops looking at this machine's bigger copy (skip-worktree), so it is never
+    committed as a deletion and doesn't block a rebase."""
+    tasks_git(root, "add", "-A")
+    big = {}
+    for kind in "AM":
+        staged = tasks_git(root, "diff", "--cached", "--name-only", "-z", f"--diff-filter={kind}").stdout.split("\0")
+        big.update({f: kind for f in staged
+                    if f and (root / f).is_file() and (root / f).stat().st_size > TASKS_MAX_BYTES})
+    if big:
+        new = [f for f, kind in big.items() if kind == "A"]
+        for f, kind in big.items():
+            if kind == "A":
+                tasks_git(root, "rm", "-q", "--cached", "--", f)
+            else:
+                tasks_git(root, "restore", "-q", "--staged", "--", f)
+                tasks_git(root, "update-index", "--skip-worktree", "--", f)
+        exclude = root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as out:
+            out.write("".join(gitignore_escape(f) + "\n" for f in new))
+        names = list(big)
+        print(f"WARN tasks: {len(names)} files over {TASKS_MAX_BYTES // 1_000_000} MB stay on {machine()} only; "
+              "the repo keeps the last committed copy of any that were already in it: "
+              + ", ".join(names[:5]) + (" ..." if len(names) > 5 else ""), file=sys.stderr)
+    if tasks_git(root, "diff", "--cached", "--quiet").returncode == 0:
+        return False
+    done = tasks_git(root, "commit", "-q", "-m", message)
+    if done.returncode:
+        raise TasksSyncError(f"tasks: git commit failed in {root}: {(done.stdout + done.stderr).strip()}")
+    return True
+
+
+def rebase_on_remote(root: Path) -> None:
+    if tasks_git(root, "rev-parse", "-q", "--verify", "@{u}").returncode:
+        return  # the remote branch doesn't exist yet
+    done = tasks_git(root, "rebase", "-q", "@{u}")
+    if done.returncode:
+        tasks_git(root, "rebase", "--abort")
+        raise TasksSyncError(f"tasks: this machine and {TASKS_REPO} changed the same file, so the rebase in {root} "
+                             f"stopped. Resolve it there by hand.\n{(done.stdout + done.stderr).strip()}")
+
+
+def require_tasks_root(root: Path) -> None:
+    """Fail when the default tasks root is missing, so a read doesn't see an empty ledger and a write doesn't
+    make a plain folder where the clone belongs. A SWARMS_TASKS root may be a plain folder."""
+    if not root.exists() and not os.environ.get("SWARMS_TASKS"):
+        raise TasksSyncError(f"no tasks root at {root}. Clone {TASKS_REPO} there, or set SWARMS_TASKS.")
+
+
+def tasks_pull(root: Path | None = None, again: bool = False) -> None:
+    """Commit what's lying in the tasks clone, then rebase it on the remote. Once per process unless again."""
+    root = (root or tasks_dir()).resolve()
+    require_tasks_root(root)
+    if not synced_clone(root) or (root in _PULLED and not again):
+        return
+    with tasks_lock(root):
+        commit_all(root, f"Files written on {machine()}")
+        fetched = tasks_git(root, "fetch", "-q", "origin")
+        if fetched.returncode:
+            print(f"WARN tasks: couldn't fetch, so {root} reads its last copy: {fetched.stderr.strip()}",
+                  file=sys.stderr)
+            return
+        rebase_on_remote(root)
+    _PULLED.add(root)
+
+
+def tasks_push(root: Path, tries: int = 5) -> bool:
+    """Push the tasks clone. A rejected push is rebased on the remote and pushed again."""
+    if tasks_git(root, "rev-list", "--count", "@{u}..HEAD").stdout.strip() == "0":
+        return True
+    for attempt in range(tries):
+        done = tasks_git(root, "push", "-q", "-u", "origin", "HEAD")
+        if done.returncode == 0:
+            return True
+        if not re.search(r"rejected|fetch first|non-fast-forward|cannot lock ref|failed to update ref", done.stderr):
+            break
+        time.sleep(random.uniform(0, 0.3 * (attempt + 1)))
+        tasks_git(root, "fetch", "-q", "origin")
+        rebase_on_remote(root)
+    print(f"WARN tasks: committed in {root} but not pushed; the next write sends it. "
+          f"{(done.stdout + done.stderr).strip()}", file=sys.stderr)
+    return False
+
+
+@contextlib.contextmanager
+def tasks_write(message: str):
+    """Hold the lock and pull, yield the tasks root, then commit everything under it and push."""
+    root = tasks_dir()
+    require_tasks_root(root)
+    root.mkdir(parents=True, exist_ok=True)
+    with tasks_lock(root):
+        tasks_pull(root, again=True)
+        yield root
+        if synced_clone(root):
+            commit_all(root, message)
+            tasks_push(root)
+
+
+def ledger_files() -> list[Path]:
+    """Every machine's ledger file, this machine's first."""
+    mine = ledger_path()
+    return sorted(mine.parent.glob("*.tsv"), key=lambda f: (f != mine, f.name))
+
+
+def ledger_rows() -> list[dict]:
+    """The ledger: every machine's file, pulled first, as one list of rows."""
+    tasks_pull()
+    return ledger_union([read_ledger(f) for f in ledger_files()])
+
+
+def row_signature(row: dict) -> tuple:
+    return tuple(clean_cell(row.get(c)) for c in LEDGER_COLUMNS if c != "updated")
+
+
+@contextlib.contextmanager
+def ledger_edit(message: str, path: Path | None = None):
+    """Yield the ledger's rows to change in place, then write them to this machine's file, commit and push.
+    Changed and new rows get a fresh `updated` stamp. With `path`, that one file: no union and no git."""
+    if path is not None:
+        rows = read_ledger(path)
+        yield rows
+        write_ledger(path, rows)
+        return
+    with tasks_write(message):
+        rows = ledger_union([read_ledger(f) for f in ledger_files()])
+        before = {id(r): row_signature(r) for r in rows}
+        yield rows
+        stamp = now_utc().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        changed = {id(r) for r in rows} != set(before) or not ledger_path().exists()
+        for row in rows:
+            row["target"] = target_of(row)
+            if before.get(id(row)) != row_signature(row):
+                row["updated"] = stamp
+                changed = True
+        if changed:
+            write_ledger(ledger_path(), rows)
+
+
 PICK_FIELDS = ("listed", "item", "source", "est_lines")
 # A pick in one of these states is settled: nobody opens a PR for it, and nobody looks it up again.
 CLOSED_PICK_STATES = ("taken", "dropped")
@@ -864,7 +1194,7 @@ CLOSED_PICK_STATES = ("taken", "dropped")
 SOURCE_FORMS = [r"issue #\d+", r"old issue #\d+", r"meeting \d{4}-\d{2}-\d{2}", "bounty", "kye request",
                 "bug found by reading", "bug found by running", "deletion", "lint lead", r"sibling of #\d+",
                 "style rule", "speed"]
-SOURCE_ALIASES = re.compile(r"(?:kye(?:'s)?[ -]issue|kyegomez/swarms|issue)\s*#\s*(\d+)")
+SOURCE_ALIASES = re.compile(rf"(?:kye(?:'s)?[ -]issue|{re.escape(SWARMS.lower())}|issue)\s*#\s*(\d+)")
 
 
 def source_form(text) -> str:
@@ -890,7 +1220,7 @@ def dropped_row(rows: list[dict], source, lead) -> dict | None:
     issue = re.search(r"issue #(\d+)", source_form(source))
     slug = lead_slug(lead)
     return next((r for r in rows if r.get("state") == "dropped" and (
-        (issue and re.search(rf"issue #{issue.group(1)}$", r.get("source") or ""))
+        (issue and re.search(rf"issue #{issue.group(1)}$", r.get("source") or "") and target_of(r) == TARGET["name"])
         or (slug and lead_slug(r.get("brief")) == slug))), None)
 
 
@@ -937,24 +1267,64 @@ def ledger_upsert(rows: list[dict], **fields) -> dict:
 GITHUB_FIELDS = ("pr", "type", "opened", "lines", "state", "merged", "hours", "later", "reason", "closed")
 
 
+def same_row(rows: list[dict], other: dict) -> dict | None:
+    """The row in `rows` that records the same PR or item as `other`."""
+    issue = re.fullmatch(r"issue #\d+", other.get("source") or "")
+    return next((r for r in rows if other.get("pr") and r.get("pr") == other["pr"]), None) or next(
+        (r for r in rows if not (r.get("pr") and other.get("pr")) and (
+            (other.get("item") and r.get("item") == other["item"])
+            or (issue and not r.get("pr") and not other.get("pr") and r.get("source") == other["source"]
+                and target_of(r) == target_of(other)))), None)
+
+
+def fill_row(row: dict, other: dict) -> None:
+    """Fill the row's gaps from another copy of it; a pick takes the GitHub columns of its PR."""
+    if not row.get("pr") and (other.get("pr") or other.get("state") == "taken"):
+        row.update({k: other[k] for k in GITHUB_FIELDS if other.get(k)})
+    for key, value in other.items():
+        if value and (not row.get(key) or (key == "source" and row[key] == "unknown")):
+            row[key] = value
+
+
 def merge_ledgers(rows: list[dict], others: list[dict]) -> list[dict]:
     """This ledger plus another machine's: one row per PR or item, each gap filled from either copy."""
     out = [dict(r) for r in rows]
     for other in others:
-        issue = re.fullmatch(r"issue #\d+", other.get("source") or "")
-        row = next((r for r in out if other.get("pr") and r.get("pr") == other["pr"]), None) or next(
-            (r for r in out if not (r.get("pr") and other.get("pr")) and (
-                (other.get("item") and r.get("item") == other["item"])
-                or (issue and not r.get("pr") and not other.get("pr") and r.get("source") == other["source"]))), None)
+        row = same_row(out, other)
         if row is None:
             out.append(dict(other))
-            continue
-        if not row.get("pr") and (other.get("pr") or other.get("state") == "taken"):
-            row.update({k: other[k] for k in GITHUB_FIELDS if other.get(k)})
-        for key, value in other.items():
-            if value and (not row.get(key) or (key == "source" and row[key] == "unknown")):
-                row[key] = value
+        else:
+            fill_row(row, other)
     return out
+
+
+def target_of(row: dict) -> str:
+    """The target whose code or docs repo the row's PR is in. A row with no PR keeps the target it has, or
+    belongs to the active target."""
+    repo = (row.get("pr") or "").partition("#")[0].lower()
+    return next((name for name, p in PROFILES.items()
+                 if repo and repo in (p["code"]["repo"].lower(), p["docs"]["repo"].lower())),
+                row.get("target") or TARGET["name"])
+
+
+def ledger_union(tables: list[list[dict]]) -> list[dict]:
+    """Every machine's ledger file as one ledger. Each row is its newest copy (by `updated`), with gaps filled
+    from older copies in other files. Rows of one file are never merged with each other."""
+    copies = sorted(((r.get("updated") or "", i, r) for i, rows in enumerate(tables) for r in rows),
+                    key=lambda c: c[0], reverse=True)
+    out, files = [], {}  # files[id(row)]: the files that row has a copy from
+    for _, i, other in copies:
+        row = same_row([r for r in out if i not in files[id(r)]], other)
+        if row is None:
+            row = dict(other)
+            out.append(row)
+            files[id(row)] = set()
+        else:
+            fill_row(row, other)
+        files[id(row)].add(i)
+    for row in out:
+        row["target"] = target_of(row)
+    return sorted(out, key=lambda r: (r.get("listed") or "", r.get("opened") or "", r.get("pr") or ""))
 
 
 def taken_by_others(rows: list[dict], since: dt.date) -> int:
@@ -962,10 +1332,13 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
     marked = 0
     for row in rows:
         m = re.fullmatch(r"issue #(\d+)", row.get("source") or "")
-        if not m or row.get("pr") or row.get("state") in CLOSED_PICK_STATES or (row.get("listed") or "") < since.isoformat():
+        profile = PROFILES.get(row.get("target") or DEFAULT_TARGET)  # the issue number is in the row's target
+        if not m or not profile or row.get("pr") or row.get("state") in CLOSED_PICK_STATES \
+                or (row.get("listed") or "") < since.isoformat():
             continue
         try:
-            issue = gh("issue", "view", m.group(1), "--repo", SWARMS, "--json", "createdAt,closedByPullRequestsReferences")
+            issue = gh("issue", "view", m.group(1), "--repo", profile["code"]["repo"],
+                       "--json", "createdAt,closedByPullRequestsReferences")
             prs = [gh("pr", "view", ref["url"], "--json", "number,author,createdAt")
                    for ref in issue.get("closedByPullRequestsReferences") or []]
         except GhError:
@@ -982,14 +1355,15 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
 
 def maintainer_reason(repo: str, number: int) -> str:
     data = gh("pr", "view", str(number), "--repo", repo, "--json", "reviews,comments")
-    said = [(c["createdAt"], c.get("body", "")) for c in data.get("comments") or [] if c["author"]["login"] == MAINTAINER]
-    said += [(r.get("submittedAt") or "", r.get("body", "")) for r in data.get("reviews") or [] if r["author"]["login"] == MAINTAINER]
+    maintainer = (repo_target(repo)[0] or TARGET)["maintainer"]
+    said = [(c["createdAt"], c.get("body", "")) for c in data.get("comments") or [] if c["author"]["login"] == maintainer]
+    said += [(r.get("submittedAt") or "", r.get("body", "")) for r in data.get("reviews") or [] if r["author"]["login"] == maintainer]
     said = [s for s in said if (s[1] or "").strip()]
     return clean_cell(sorted(said)[-1][1])[:300] if said else ""
 
 
 def infer_source(body: str) -> str:
-    m = re.search(r"(?i)\b(?:closes|fixes|resolves)\s+#(\d+)", body or "")
+    m = re.search(r"(?i)\b(?:closes|fixes|resolves|part of)\s+#(\d+)", body or "")
     return f"issue #{m.group(1)}" if m else ""
 
 
@@ -998,7 +1372,7 @@ REVERTS = re.compile(r"\bReverts (?:[\w.-]+/[\w.-]+)?#(\d+)")
 FOLLOW_UP_DAYS = 14
 
 
-def undone_later(mine: list[dict], merged: list[dict], diffs_of) -> dict[int, str]:
+def undone_later(mine: list[dict], merged: list[dict], diffs_of, profile: dict | None = None) -> dict[int, str]:
     """What became of my merged PRs: {number: "reverted by #N" or "changed by fix #N"}.
 
     merged is every PR merged in the repo since the oldest of mine, with its author and files, and
@@ -1008,14 +1382,17 @@ def undone_later(mine: list[dict], merged: list[dict], diffs_of) -> dict[int, st
     rework, so the result is a lead to read. Counting lines put back, or my own later fixes, added only
     coincidences.
     """
+    profile = profile or TARGET
+    tests, examples = profile["code"]["tests"], profile["code"]["examples"]
     out: dict[int, str] = {}
     for p in merged:
         m = REVERTS.search(p.get("body") or "")
         if m and p["title"].startswith("Revert"):
             out[int(m.group(1))] = f"reverted by #{p['number']}"
-    files = {p["number"]: {f["path"] for f in p.get("files") or [] if not f["path"].startswith(("tests/", "examples/"))}
+    files = {p["number"]: {f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{tests}/", f"{examples}/"))}
              for p in merged}
-    fixes = sorted((p for p in merged if pr_type(p["title"]) == "FIX" and p["author"]["login"] != USER),
+    fix_types = {t for t, labels in profile["title_types"].items() if "bug" in labels}  # FIX on the framework, BUGF on the API
+    fixes = sorted((p for p in merged if pr_type(p["title"]) in fix_types and p["author"]["login"] != USER),
                    key=lambda p: p["mergedAt"])
     pairs = []
     for pr in mine:
@@ -1033,8 +1410,61 @@ def undone_later(mine: list[dict], merged: list[dict], diffs_of) -> dict[int, st
     return out
 
 
-def ledger_sync(path: Path, since: dt.date | None) -> tuple[int, int]:
-    rows = read_ledger(path)
+def sync_repo(rows: list[dict], repo: str, profile: dict, since: dt.date, follow_from: dt.date) -> tuple[int, int]:
+    """Bring the ledger rows for my PRs in one of a target's repos up to date with GitHub: (added, updated)."""
+    added = updated = 0
+    prs = gh("pr", "list", "--repo", repo, "--author", USER, "--state", "all", "--limit", "1000", "--json",
+             "number,title,state,createdAt,mergedAt,closedAt,additions,deletions,url,reviewDecision,body")
+    # Every sync asks: a revert that merged this fortnight can undo a PR of any age.
+    merged = gh("pr", "list", "--repo", repo, "--state", "merged", "--limit", "1000", "--search",
+                f"merged:>={follow_from.isoformat()}", "--json", "number,title,body,author,mergedAt,files") or []
+    mine = [p for p in prs if p.get("mergedAt") and parse_ts(p["mergedAt"]).astimezone().date() >= follow_from]
+
+    def diffs_of(numbers: list[int], repo: str = repo) -> dict[int, str]:
+        with cf.ThreadPoolExecutor(max_workers=4) as pool:
+            return dict(zip(numbers, pool.map(
+                lambda n: gh("pr", "diff", str(n), "--repo", repo, json_out=False), numbers)))
+
+    later = undone_later(mine, merged, diffs_of, profile)
+    for p in prs:
+        created = parse_ts(p["createdAt"])
+        if created.astimezone().date() < since:
+            continue
+        key = f"{repo}#{p['number']}"
+        row = next((r for r in rows if r.get("pr") == key), None) or \
+            next((r for r in rows if r.get("item") == p["title"] and not r.get("pr")), None)
+        if row is None:
+            row = {c: "" for c in LEDGER_COLUMNS}
+            rows.append(row)
+            added += 1
+        else:
+            updated += 1
+        merged_at = parse_ts(p.get("mergedAt"))
+        state = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}[p["state"]]
+        # GitHub owns these columns, except that an owner thread's drop stands until the PR merges.
+        kept = "dropped" if row.get("state") == "dropped" and state != "merged" else state
+        row.update(pr=key, type=pr_type(p["title"]), opened=local(created),
+                   lines=str(p["additions"] + p["deletions"]), state=kept, merged=local(merged_at),
+                   hours=str(round((merged_at - created).total_seconds() / 3600, 1)) if merged_at else "",
+                   closed=local(parse_ts(p.get("closedAt"))) if state == "closed" else "")
+        # These only fill gaps, so the picks run's values and hand edits survive.
+        row["item"] = row.get("item") or p["title"]
+        row["listed"] = row.get("listed") or local(created, "%Y-%m-%d")
+        row["source"] = row.get("source") or infer_source(p.get("body", "")) or "unknown"
+        row["later"] = later.get(p["number"]) or row.get("later", "")
+        # A stored reason stays: Kye's words, or Khalil's answer from the morning status.
+        if not row.get("reason") and (state == "closed" or p.get("reviewDecision") == "CHANGES_REQUESTED"):
+            row["reason"] = maintainer_reason(repo, p["number"]) or (NO_COMMENT if state == "closed" else "")
+    return added, updated
+
+
+def ledger_sync(path: Path | None, since: dt.date | None) -> tuple[int, int, list[str]]:
+    """Bring the ledger up to date with GitHub: the tasks repo's ledger, or the one file at `path`."""
+    with ledger_edit("ledger sync", path) as rows:
+        return sync_rows(rows, since)
+
+
+def sync_rows(rows: list[dict], since: dt.date | None) -> tuple[int, int, list[str]]:
     follow_from = since or dt.date.today() - dt.timedelta(days=FOLLOW_UP_DAYS + 1)
     if since is None:
         dates = [r["listed"] for r in rows if r.get("listed")] + [r["opened"][:10] for r in rows if r.get("opened")]
@@ -1042,49 +1472,14 @@ def ledger_sync(path: Path, since: dt.date | None) -> tuple[int, int]:
             raise SystemExit("The ledger is empty. Backfill it first with --since YYYY-MM-DD.")
         since = dt.date.fromisoformat(min(dates))
     added = updated = 0
-    for repo in REPO_LABEL:
-        prs = gh("pr", "list", "--repo", repo, "--author", USER, "--state", "all", "--limit", "1000", "--json",
-                 "number,title,state,createdAt,mergedAt,closedAt,additions,deletions,url,reviewDecision,body")
-        # Every sync asks: a revert that merged this fortnight can undo a PR of any age.
-        merged = gh("pr", "list", "--repo", repo, "--state", "merged", "--limit", "1000", "--search",
-                    f"merged:>={follow_from.isoformat()}", "--json", "number,title,body,author,mergedAt,files") or []
-        mine = [p for p in prs if p.get("mergedAt") and parse_ts(p["mergedAt"]).astimezone().date() >= follow_from]
-
-        def diffs_of(numbers: list[int], repo: str = repo) -> dict[int, str]:
-            with cf.ThreadPoolExecutor(max_workers=4) as pool:
-                return dict(zip(numbers, pool.map(
-                    lambda n: gh("pr", "diff", str(n), "--repo", repo, json_out=False), numbers)))
-
-        later = undone_later(mine, merged, diffs_of)
-        for p in prs:
-            created = parse_ts(p["createdAt"])
-            if created.astimezone().date() < since:
-                continue
-            key = f"{repo}#{p['number']}"
-            row = next((r for r in rows if r.get("pr") == key), None) or \
-                next((r for r in rows if r.get("item") == p["title"] and not r.get("pr")), None)
-            if row is None:
-                row = {c: "" for c in LEDGER_COLUMNS}
-                rows.append(row)
-                added += 1
-            else:
-                updated += 1
-            merged_at = parse_ts(p.get("mergedAt"))
-            state = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}[p["state"]]
-            # GitHub owns these columns, except that an owner thread's drop stands until the PR merges.
-            kept = "dropped" if row.get("state") == "dropped" and state != "merged" else state
-            row.update(pr=key, type=pr_type(p["title"]), opened=local(created),
-                       lines=str(p["additions"] + p["deletions"]), state=kept, merged=local(merged_at),
-                       hours=str(round((merged_at - created).total_seconds() / 3600, 1)) if merged_at else "",
-                       closed=local(parse_ts(p.get("closedAt"))) if state == "closed" else "")
-            # These only fill gaps, so the picks run's values and hand edits survive.
-            row["item"] = row.get("item") or p["title"]
-            row["listed"] = row.get("listed") or local(created, "%Y-%m-%d")
-            row["source"] = row.get("source") or infer_source(p.get("body", "")) or "unknown"
-            row["later"] = later.get(p["number"]) or row.get("later", "")
-            # A stored reason stays: Kye's words, or Khalil's answer from the morning status.
-            if not row.get("reason") and (state == "closed" or p.get("reviewDecision") == "CHANGES_REQUESTED"):
-                row["reason"] = maintainer_reason(repo, p["number"]) or (NO_COMMENT if state == "closed" else "")
+    failed: list[str] = []
+    for profile in PROFILES.values():  # every target's code and docs repo, whichever target is active
+        for side in ("code", "docs"):
+            try:
+                counts = sync_repo(rows, profile[side]["repo"], profile, since, follow_from)
+                added, updated = added + counts[0], updated + counts[1]
+            except GhError as e:  # reported; the other repos still sync
+                failed.append(f"{profile[side]['repo']}: {e}")
     updated += fold_by_brief(rows)
     for row in rows:
         form = source_form(row.get("source"))
@@ -1093,8 +1488,7 @@ def ledger_sync(path: Path, since: dt.date | None) -> tuple[int, int]:
             updated += 1
     updated += taken_by_others(rows, follow_from)
     rows.sort(key=lambda r: (r.get("listed", ""), r.get("opened", ""), r.get("pr", "")))
-    write_ledger(path, rows)
-    return added, updated
+    return added, updated, failed
 
 
 def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
@@ -1118,6 +1512,8 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
         return out
 
     lines = [f"{len(with_pr)} PRs, {sum(r['state'] == 'merged' for r in with_pr)} merged."]
+    # The mix covers every target, whatever --repo picks; docs PRs don't count.
+    lines += [f"Code PRs opened: {mix_text(code_mix(r['pr'].rsplit('#', 1)[0] for r in rows if r.get('pr')))}."]
     lines += [""] + table("Type", lambda r: r.get("type", ""))
     lines += [""] + table("Size (lines changed)", lambda r: size_bucket(int(r.get("lines") or 0)), [b for _, b in SIZE_BUCKETS])
     lines += [""] + table("Source", lambda r: ((r.get("source") or "unknown").split() or ["unknown"])[0])
@@ -1176,7 +1572,7 @@ def area_of(path: Path, tree: Path, docs: Path | None) -> str:
     if docs and docs in path.parents:
         return "docs"
     rel = path.relative_to(tree).parts
-    return rel[0] if rel and rel[0] in ("swarms", "tests", "examples") else "other"
+    return rel[0] if rel and rel[0] in (SOURCE, TESTS, EXAMPLES) else "other"
 
 
 def roots(tree: Path, docs: Path | None) -> list[Path]:
@@ -1215,7 +1611,7 @@ def telemetry_readers(names: list[str], tree: Path) -> list[str]:
     capture_init reads every constructor parameter off self with getattr, which a text search can't see.
     """
     found = []
-    for path in sorted((tree / "swarms").rglob("*.py")):
+    for path in sorted((tree / SOURCE).rglob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "capture_init" not in text:
             continue
@@ -1380,10 +1776,15 @@ PINNED_ENV = {
 }
 
 
+# The API reads its provider and database keys from names like SUPABASE_KEY and SENTRY_DSN, not only *_API_KEY.
+SECRET_NAME = re.compile(r"(?:^|_)(?:KEYS?|TOKEN|SECRET|PASSWORD|DSN)(?:_|$)", re.I)
+
+
 def pinned_env(tree: Path) -> dict[str, str]:
     env = dict(os.environ)
+    secret = SECRET_NAME.search if TARGET["proof"] == "api-tests" else (lambda key: key.endswith("_API_KEY"))
     for key in list(env):
-        if key.endswith("_API_KEY"):
+        if secret(key):
             env[key] = ""
     env.update({"OPENAI_API_KEY": "", "ANTHROPIC_API_KEY": "", "GEMINI_API_KEY": ""})
     env.update(PINNED_ENV)
@@ -1412,19 +1813,44 @@ def resolve_command(cmd: list[str], python: Path) -> list[str]:
     return [found, *cmd[1:]] if found else cmd
 
 
+def dotenv_files(tree: Path) -> list[Path]:
+    """The .env files python-dotenv could load for code in tree: in its source folder, the tree or any folder above."""
+    return [d / ".env" for d in (tree / SOURCE, tree, *tree.parents) if (d / ".env").is_file()]
+
+
+def package_origin(tree: Path, python: Path) -> list[Path]:
+    """Where the target's package imports from in tree. The API's package is only located: importing it loads a .env."""
+    if TARGET["proof"] == "offline-run":
+        return [which_swarms(tree, python)]
+    probe = ("import importlib.util as u, sys; s = u.find_spec(sys.argv[1]); "
+             "print(*(s.submodule_search_locations or [s.origin]) if s else [], sep='\\n')")
+    p = subprocess.run([str(python), "-c", probe, TARGET["code"]["package"]], cwd=tree, env=pinned_env(tree),
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    if p.returncode != 0:
+        raise SystemExit(f"FAIL find {TARGET['code']['package']} in {tree}:\n{p.stderr[-2000:]}")
+    return list(dict.fromkeys(Path(line).resolve() for line in p.stdout.splitlines() if line.strip()))
+
+
 def run_pinned(tree: Path, cmd: list[str], python: Path, log: Path | None = None) -> int:
     tree = tree.resolve()
-    origin = which_swarms(tree, python)
-    if tree not in origin.parents:
-        raise SystemExit(f"FAIL swarms imports from {origin}, not from the tree under test {tree}")
-    print(f"swarms from {origin}", flush=True)
+    package = TARGET["code"]["package"]
+    if TARGET["proof"] == "api-tests" and (found := dotenv_files(tree)):
+        raise SystemExit(f"FAIL a .env would be loaded: {', '.join(map(str, found))}. Move it out of the tree "
+                         "and the folders above it; only the smoke test runs with real keys.")
+    origins = package_origin(tree, python)
+    outside = [o for o in origins if tree not in o.parents]
+    if not origins or outside:
+        raise SystemExit(f"FAIL {package} imports from {', '.join(map(str, outside)) or 'nowhere'}, "
+                         f"not from the tree under test {tree}")
+    origin = ", ".join(map(str, origins))
+    print(f"{package} from {origin}", flush=True)
     full = resolve_command(cmd, python)
     p = subprocess.run(full, cwd=tree, env=pinned_env(tree), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     output = p.stdout + p.stderr
     if log:
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(f"$ {' '.join(full)}\n# cwd {tree}\n# swarms from {origin}\n{output}\n# exit {p.returncode}\n", encoding="utf-8")
+        log.write_text(f"$ {' '.join(full)}\n# cwd {tree}\n# {package} from {origin}\n{output}\n# exit {p.returncode}\n", encoding="utf-8")
     sys.stdout.write(output[-6000:])
     print(f"exit {p.returncode}")
     return p.returncode
@@ -1515,7 +1941,11 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
                 entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": head}
                 if base_too:
                     # Queries run in the new worktree: the main clone only ever sees fetch and worktree.
-                    mb = git(wt, "merge-base", "HEAD", f"{remote}/{facts[ref]['baseRefName']}")
+                    on = f"{remote}/{facts[ref]['baseRefName']}"
+                    mb = git(wt, "merge-base", "HEAD", on)
+                    if mb == head:  # merged: the base is the branch as it was before the merge commit
+                        merges = git(wt, "rev-list", "--ancestry-path", "--merges", "--reverse", f"HEAD..{on}").split()
+                        mb = git(wt, "merge-base", "HEAD", f"{merges[0]}^1") if merges else mb
                     bwt = run / f"base-{SHORT[repo]}-{n}"
                     git(clone, "worktree", "add", "--detach", "--quiet", bwt, mb)
                     entry.update(base=str(bwt), base_sha=mb)
@@ -1528,10 +1958,16 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
     return made
 
 
+def every_clone() -> list[Path]:
+    """Every target's code and docs clone, so cleanup finds a run's worktrees whichever target made them."""
+    return list(dict.fromkeys(_home_path(r["clone"]["env"], r["clone"]["default"])
+                              for t in PROFILES.values() for r in (t["code"], t["docs"])))
+
+
 def cleanup(run: Path) -> list[str]:
     run = run.resolve()
     removed, problems = [], []
-    for clone in (swarms_clone(), docs_clone()):
+    for clone in every_clone():
         if not clone.exists():
             continue
         listing = git(clone, "worktree", "list", "--porcelain", check=False)
@@ -1543,7 +1979,7 @@ def cleanup(run: Path) -> list[str]:
                                          capture_output=True, text=True)
                     (removed if out.returncode == 0 else problems).append(str(path))
     shutil.rmtree(run, ignore_errors=True)
-    for clone in (swarms_clone(), docs_clone()):
+    for clone in every_clone():
         if clone.exists():
             for line in git(clone, "worktree", "list", "--porcelain", check=False).splitlines():
                 if line.startswith("worktree ") and (run == Path(line[9:]).resolve() or run in Path(line[9:]).resolve().parents):
@@ -1558,7 +1994,45 @@ def cleanup(run: Path) -> list[str]:
 PLACEHOLDER = re.compile(r"<(?!https?://|!--)(?:[A-Z]|model|url|link|number|date|sha|n|m|[^<>\n]*\s[^<>\n]*)>")
 REF = re.compile(r"\{\{(\w+)\.(url|number)\}\}")
 # Kye asked on 2026-11-20 for an issue behind every PR, so people can see what's being worked on.
-ISSUE_REF = re.compile(r"(?i)\b(?:closes|fixes|resolves|part of)\s+#(\d+)")
+# A docs-impact target's code PR says what its change means for the docs, in a Docs section or line.
+DOCS_LINE = re.compile(r"(?im)^\s*(?:#{1,6}\s*|\*\*)?Docs\b")
+# A disclosure line that names the model ends with "(<model name>, <model id>)".
+MODEL_ID = re.compile(r"\([^(),]+,\s*[a-z0-9][a-z0-9._-]*\)\s*$")
+# Repo permissions that may set labels on an issue or a PR.
+LABELERS = ("triage", "push", "maintain", "admin")
+
+
+def disclosure_problem(text: str, line_start: bool = False) -> str:
+    """What's wrong with a text's AI disclosure line under the active target's rule, or an empty string."""
+    found = [line.strip() for line in text.splitlines()
+             if (line.strip().startswith(ROBOT_LINE) if line_start else ROBOT_LINE in line)]
+    if not found:
+        return f"has no '{ROBOT_LINE}' line; the repo requires AI disclosure"
+    if TARGET["disclosure"]["model_id"] and not MODEL_ID.search(found[-1]):
+        return ("has a disclosure line that names no model ID; end it with the model's name and ID, "
+                "such as (Claude Opus 5.5, claude-opus-5-5)")
+    return ""
+
+
+def labels_at_create_problem(title: str, labels: list[str]) -> str:
+    """What's wrong with the labels a PR gets at create (one category, at least one area), or an empty string."""
+    want = CATEGORY.get(pr_type(title))
+    if not want:
+        return f"the title's type {pr_type(title) or '(none)'} isn't one of {', '.join(CATEGORY)}"
+    categories = [label for label in labels if any(label in v for v in CATEGORY.values())]
+    if len(categories) != 1 or categories[0] not in want:
+        return (f"needs the category label {' or '.join(want)} for {pr_type(title)} and no other category, "
+                f"not {categories or 'none'}")
+    if not any(label in AREAS for label in labels):
+        return f"needs at least one area label: {', '.join(AREAS)}"
+    return ""
+
+
+def body_edit_args(repo: str, url: str, body_file: Path) -> list[str]:
+    """The gh arguments that replace a posted PR's body, the way the target's repo allows."""
+    if TARGET["body_edit"] == "gh-api-patch":  # gh pr edit fails there
+        return ["api", "-X", "PATCH", f"repos/{repo}/pulls/{url.rstrip('/').split('/')[-1]}", "-F", f"body=@{body_file}"]
+    return ["pr", "edit", url, "--body-file", str(body_file)]
 
 
 def load_manifest(task: Path) -> dict:
@@ -1566,6 +2040,8 @@ def load_manifest(task: Path) -> dict:
     if not path.exists():
         raise SystemExit(f"FAIL no publish.json in {task}")
     m = json.loads(path.read_text(encoding="utf-8"))
+    if m.get("target"):  # recorded by init and approved with the text, so it wins over the working tree
+        use_target(m["target"])
     ids = []
     for pr in m.get("prs") or []:
         for key in ("id", "repo", "head", "sha", "title", "body"):
@@ -1574,7 +2050,8 @@ def load_manifest(task: Path) -> dict:
         if ":" not in pr["head"]:
             raise SystemExit(f"FAIL publish.json: head must be owner:branch, got {pr['head']}")
         pr.setdefault("base", DEFAULT_BRANCH.get(pr["repo"], "main"))
-        pr.setdefault("label", pr["repo"] == SWARMS)
+        pr.setdefault("label", pr["repo"] == SWARMS and bool(AI_LABEL))  # wait for the labeler's AI label
+        pr.setdefault("labels", [])  # set at create when the target's labels.mode is at-create
         pr.setdefault("drift", "fail")
         ids.append(pr["id"])
     if not ids or len(ids) != len(set(ids)):
@@ -1619,8 +2096,18 @@ def render(text: str, posted: dict[str, dict], pending: str = "(linked in a mome
     return REF.sub(sub, text)
 
 
+def issue_ref(text: str) -> re.Match | None:
+    """The body's link to its issue, in one of the profile's `issue_link` words and, when the profile sets
+    `issue_link_lines`, within that many first non-blank lines."""
+    words = "|".join(re.escape(w).replace("\\ ", r"\s+") for w in TARGET["issue_link"])
+    lines = TARGET.get("issue_link_lines")
+    if lines:
+        text = "\n".join([line for line in text.splitlines() if line.strip()][:lines])
+    return re.search(rf"(?i)\b(?:{words})\s+#(\d+)", text)
+
+
 def issue_checks(task: Path, m: dict) -> list[str]:
-    """Each framework PR closes an open issue, and each docs PR names it. A security fix gets no public issue."""
+    """Each code PR closes an open issue, and each docs PR names it. A security fix gets no public issue."""
     if m.get("security"):
         return []
     lines, numbers = [], set()
@@ -1630,13 +2117,18 @@ def issue_checks(task: Path, m: dict) -> list[str]:
 
     for pr in (p for p in m["prs"] if p["repo"] == SWARMS):
         for name in texts(pr)[1:]:
-            found = ISSUE_REF.search(strip_code(read(name)))
+            found = issue_ref(strip_code(read(name)))
+            where = f" in its first {TARGET['issue_link_lines']} lines" if TARGET.get("issue_link_lines") else ""
             if found:
                 numbers.add(int(found.group(1)))
             else:
-                lines.append(f"FAIL [{pr['id']}] {name} closes no issue: write Closes #N, or Part of #N for one PR of a split")
+                lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
+                             "or Part of #N for one PR of a split")
+            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not DOCS_LINE.search(read(name)):
+                lines.append(f"FAIL [{pr['id']}] {name} has no Docs line: list the docs pages to change, "
+                             "or write 'Docs: checked, no update needed'")
     if len(numbers) > 1:
-        return lines + [f"FAIL the framework bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
+        return lines + [f"FAIL the {TARGET['code']['label']} bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
     for number in numbers:
         try:
             issue = gh("api", f"repos/{SWARMS}/issues/{number}")
@@ -1645,8 +2137,8 @@ def issue_checks(task: Path, m: dict) -> list[str]:
         except GhError as e:
             lines.append(f"FAIL could not read issue #{number}: {e}")
         for pr in (p for p in m["prs"] if p["repo"] != SWARMS):
-            if not re.search(rf"kyegomez/swarms(?:#|/issues/){number}\b", read(pr["body"])):
-                lines.append(f"FAIL [{pr['id']}] {pr['body']} doesn't name kyegomez/swarms#{number}")
+            if not re.search(rf"{re.escape(SWARMS)}(?:#|/issues/){number}\b", read(pr["body"])):
+                lines.append(f"FAIL [{pr['id']}] {pr['body']} doesn't name {SWARMS}#{number}")
     return lines
 
 
@@ -1700,8 +2192,14 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
             holes = sorted(set(PLACEHOLDER.findall(text)))
             if holes:
                 say("FAIL", f"{tag} {name} still has placeholders: {' '.join(holes)}")
-            if name != pr["title"] and ROBOT_LINE not in text:
-                say("FAIL", f"{tag} {name} has no '{ROBOT_LINE}' line; the repo requires AI disclosure")
+            problem = disclosure_problem(text) if name != pr["title"] else ""
+            if problem:
+                say("FAIL", f"{tag} {name} {problem}")
+        if repo == SWARMS and TARGET["labels"]["mode"] == "at-create":
+            problem = labels_at_create_problem(title, pr["labels"])
+            say("FAIL" if problem else "PASS", f"{tag} labels {problem or ', '.join(pr['labels'])}")
+        elif pr["labels"]:
+            say("FAIL", f"{tag} has labels to set at create, but {repo} takes them another way; remove them")
         try:
             live = gh("api", f"repos/{fork}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
         except GhError as e:
@@ -1717,7 +2215,7 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
         try:
             cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['sha']}")
             say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
-            if repo == SWARMS:
+            if repo == SWARMS and TARGET["labels"]["mode"] == "body-line":
                 paths = [f["filename"] for f in cmp.get("files") or []]
                 for name in texts(pr):
                     text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
@@ -1798,16 +2296,34 @@ def wait_for_label(url: str, seconds: int) -> bool:
 
 
 def create_pr(pr: dict, title: str, body_file: Path) -> str:
+    labels = [arg for label in pr["labels"] for arg in ("--label", label)]
     try:
         return gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
-                  "--title", title, "--body-file", body_file, json_out=False, tries=1).strip().splitlines()[-1]
+                  "--title", title, "--body-file", body_file, *labels, json_out=False, tries=1).strip().splitlines()[-1]
     except GhError as e:
         if "rate limit" not in str(e).lower():
             raise
-        # GraphQL is used up; REST has its own budget.
+        # GraphQL is used up; REST has its own budget, and takes the labels in a second call.
         data = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
                   "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)
+        if pr["labels"]:
+            gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{data['number']}/labels",
+               *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
         return data["html_url"]
+
+
+def check_labels(pr: dict, number: int) -> str:
+    """The LABEL or WARN line for the labels a PR was meant to get at create."""
+    try:
+        have = {label["name"] for label in gh("api", f"repos/{pr['repo']}/issues/{number}")["labels"]}
+    except GhError as e:
+        return f"WARN [{pr['id']}] could not read its labels: {e}"
+    missing = [label for label in pr["labels"] if label not in have]
+    if missing:
+        add = " ".join(f"-f 'labels[]={label}'" for label in missing)
+        return (f"WARN [{pr['id']}] labels missing after create: {', '.join(missing)}. Add them with "
+                f"gh api -X POST repos/{pr['repo']}/issues/{number}/labels {add}")
+    return f"LABEL [{pr['id']}] {', '.join(pr['labels'])} set"
 
 
 def publish_post(task: Path, m: dict, label_wait: int) -> int:
@@ -1834,6 +2350,8 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
             return 3
         posted[pr["id"]] = {"url": url, "number": int(url.rstrip("/").split("/")[-1]), "title": title}
         print(f"OPENED {pr['id']} {url}", flush=True)
+        if pr["labels"]:
+            print(check_labels(pr, posted[pr["id"]]["number"]), flush=True)
     # Bodies that named a PR posted after them get the real link now.
     unfinished: dict[str, str] = {}
     for pr in m["prs"]:
@@ -1842,13 +2360,13 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
             body_file = scratch / f"{pr['id']}.final.md"
             body_file.write_text(render(template, posted), encoding="utf-8")
             try:
-                gh("pr", "edit", posted[pr["id"]]["url"], "--body-file", body_file, json_out=False)
+                gh(*body_edit_args(pr["repo"], posted[pr["id"]]["url"], body_file), json_out=False)
                 print(f"LINKED {pr['id']} body now names the other PRs")
             except GhError as e:
                 keep = task / f"{pr['id']}.linked.md"
                 keep.write_text(body_file.read_text(encoding="utf-8"), encoding="utf-8")
                 print(f"WARN [{pr['id']}] could not fill the links: {e}")
-                unfinished[pr["id"]] = f"gh pr edit {posted[pr['id']]['url']} --body-file {keep}"
+                unfinished[pr["id"]] = "gh " + " ".join(body_edit_args(pr["repo"], posted[pr["id"]]["url"], keep))
     for pr in m["prs"]:
         if not pr["label"]:
             continue
@@ -1859,7 +2377,7 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
             body_file = scratch / f"{pr['id']}.relabel.md"
             body_file.write_text(render((task / pr["relabel_body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
             try:
-                gh("pr", "edit", url, "--body-file", body_file, json_out=False)
+                gh(*body_edit_args(pr["repo"], url, body_file), json_out=False)
                 if unfinished.pop(pr["id"], None):
                     print(f"LINKED {pr['id']} the wording edit filled the links")
                 got = wait_for_label(url, label_wait)
@@ -1888,18 +2406,17 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
 
 def record_post(m: dict, posted: dict[str, dict]) -> None:
     """The ledger row for the lead PR, written as soon as it exists."""
-    path = ledger_path()
-    rows = read_ledger(path)
     first = m["prs"][0]
     lead = posted[first["id"]]
-    ledger_upsert(rows, item=m.get("item") or lead["title"], pr=f"{first['repo']}#{lead['number']}",
-                  brief=m.get("brief"), source=m.get("source"), type=pr_type(lead["title"]),
-                  est_lines=m.get("est_lines"), listed=m.get("listed"), state="open",
-                  opened=local(now_utc()))
+    pr = f"{first['repo']}#{lead['number']}"
     try:
-        write_ledger(path, rows)
-        print(f"LEDGER {path}")
-    except OSError as e:
+        with ledger_edit(f"Posted {pr}") as rows:
+            ledger_upsert(rows, item=m.get("item") or lead["title"], pr=pr,
+                          brief=m.get("brief"), source=m.get("source"), type=pr_type(lead["title"]),
+                          est_lines=m.get("est_lines"), listed=m.get("listed"), state="open",
+                          opened=local(now_utc()))
+        print(f"LEDGER {ledger_path()}")
+    except (OSError, TasksSyncError) as e:
         print(f"WARN ledger not written: {e}")
 
 
@@ -2187,9 +2704,12 @@ def cmd_ci(a):
 def cmd_status(a):
     data = collect_status()
     out = Path(a.out) if a.out else tasks_dir() / "pr-status" / f"{dt.date.today()}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    with contextlib.nullcontext() if a.out else tasks_write(f"status {dt.date.today()}"):  # --out: no git
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(data, indent=1), encoding="utf-8")
     print(f"# {data.get('generated', '')}: {len(data['prs'])} open PRs -> {out}")
+    if data.get("mix"):
+        print(f"Code PRs opened in the last {MIX_DAYS} days: {mix_text(data['mix'])}")
     for e in data["errors"]:
         print(f"ERROR {e}")
     shared: dict[str, set] = {}
@@ -2198,7 +2718,7 @@ def cmd_status(a):
         shared[p["repo"]] &= set(p["ci"]["failing_also_on_base"])
     for repo, names in shared.items():
         if names:
-            print(f"{repo}: {', '.join(sorted(names))} fail on {DEFAULT_BRANCH.get(repo, 'the default branch')} too, on every PR")
+            print(f"{repo}: {', '.join(sorted(names))} fail on {(repo_target(repo)[1] or {}).get('base', 'the default branch')} too, on every PR")
     for p in data["prs"]:
         extra = sorted(set(p["ci"]["failing_also_on_base"]) - shared.get(p["repo"], set()))
         flags = p["signals"] + ([f"also failing on the base: {', '.join(extra)}"] if extra else [])
@@ -2209,52 +2729,53 @@ def cmd_status(a):
 
 
 def cmd_ledger(a):
-    path = Path(a.ledger) if a.ledger else ledger_path()
+    path = Path(a.ledger) if a.ledger else None  # --ledger: that one file, outside the tasks repo
     if a.action == "sync":
-        added, updated = ledger_sync(path, dt.date.fromisoformat(a.since) if a.since else None)
-        print(f"{path}: {added} rows added, {updated} updated")
+        added, updated, failed = ledger_sync(path, dt.date.fromisoformat(a.since) if a.since else None)
+        print(f"{path or ledger_path()}: {added} rows added, {updated} updated")
+        for problem in failed:
+            print(f"WARN not synced, rows left as they were: {problem}")
+        return 1 if failed else 0
     elif a.action == "add":
         if a.source and not source_form(a.source):
             raise SystemExit(f"FAIL source {a.source!r} isn't one of the swarms-picks forms: "
                              "issue #N, old issue #N, meeting YYYY-MM-DD, bounty, kye request, bug found by reading, "
                              "bug found by running, deletion, lint lead, sibling of #N, style rule, speed")
-        rows = read_ledger(path)
-        dropped = None if a.pr else dropped_row(rows, a.source, a.brief)
-        note = None if a.pr else dropped_note(a.brief)
-        if dropped or note:
-            why = f"{dropped.get('pr') or dropped['item']}: {dropped.get('reason')}" if dropped else f"the reason in {note}"
-            raise SystemExit(f"FAIL this item was dropped before ({why}). "
-                             "Take it out of the report and delete its lead, unless that reason is gone.")
-        row = ledger_upsert(rows, listed=a.listed or dt.date.today().isoformat(), item=a.item, source=a.source,
-                            type=a.type or pr_type(a.item or ""), est_lines=a.est, pr=a.pr, brief=a.brief,
-                            state="listed" if not a.pr else None)
-        write_ledger(path, rows)
+        with ledger_edit(f"Listed {a.item or a.pr}", path) as rows:
+            dropped = None if a.pr else dropped_row(rows, a.source, a.brief)
+            note = None if a.pr else dropped_note(a.brief)
+            if dropped or note:
+                why = f"{dropped.get('pr') or dropped['item']}: {dropped.get('reason')}" if dropped else f"the reason in {note}"
+                raise SystemExit(f"FAIL this item was dropped before ({why}). "
+                                 "Take it out of the report and delete its lead, unless that reason is gone.")
+            row = ledger_upsert(rows, listed=a.listed or dt.date.today().isoformat(), item=a.item, source=a.source,
+                                type=a.type or pr_type(a.item or ""), est_lines=a.est, pr=a.pr, brief=a.brief,
+                                state="listed" if not a.pr else None)
         print("\t".join(row.get(c, "") for c in LEDGER_COLUMNS))
     elif a.action == "unexplained":
         since = dt.date.fromisoformat(a.since) if a.since else REASONS_START
-        found = unexplained(read_ledger(path), since)
+        found = unexplained(read_ledger(path) if path else ledger_rows(), since)
         print("\n".join(f"{r['pr']} closed {r['closed']}: {r.get('item', '')}" for r in found)
               or f"No PR closed without a reason since {since}.")
     elif a.action == "reason":
-        rows = read_ledger(path)
-        if a.pr:
-            row = next((r for r in rows if r.get("pr") == a.pr), None)
-        else:  # an item dropped at the spec step: its DROPPED.md comes first
-            row = pick_for(rows, a.brief) if dropped_note(a.brief) else None
-        if row is None or not clean_cell(a.reason):
-            raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077, "
-                             f"or --lead for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
-        if row.get("reason") not in ("", NO_COMMENT) and not a.force:
-            raise SystemExit(f"FAIL {a.pr or row['item']} already has a reason: {row['reason']!r}. "
-                             "Add --force to replace it.")
-        reason = clean_cell(a.reason)
-        row["reason"] = "unknown" if reason.lower().rstrip(".") == "unknown" else reason
-        if a.dropped or not a.pr:
-            row["state"] = "dropped"
-        write_ledger(path, rows)
+        with ledger_edit(f"Reason for {a.pr or a.brief}", path) as rows:
+            if a.pr:
+                row = next((r for r in rows if r.get("pr") == a.pr), None)
+            else:  # an item dropped at the spec step: its DROPPED.md comes first
+                row = pick_for(rows, a.brief) if dropped_note(a.brief) else None
+            if row is None or not clean_cell(a.reason):
+                raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077, "
+                                 f"or --lead for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
+            if row.get("reason") not in ("", NO_COMMENT) and not a.force:
+                raise SystemExit(f"FAIL {a.pr or row['item']} already has a reason: {row['reason']!r}. "
+                                 "Add --force to replace it.")
+            reason = clean_cell(a.reason)
+            row["reason"] = "unknown" if reason.lower().rstrip(".") == "unknown" else reason
+            if a.dropped or not a.pr:
+                row["state"] = "dropped"
         print(f"{row.get('pr') or row['item']}: {row['reason']}")
     elif a.action == "stats":
-        rows = read_ledger(path)
+        rows = read_ledger(path) if path else ledger_rows()
         for other in a.add or []:
             rows = merge_ledgers(rows, read_ledger(Path(other)))
         print(ledger_stats(rows, a.days, {"swarms": SWARMS, "docs": DOCS}.get(a.repo)))
@@ -2305,7 +2826,7 @@ def cmd_merged(a):
     prs = [p for p in merged_prs(repo, a.days) if not types or pr_type(p["title"]) in types]
     print(f"# {len(prs)} PRs merged into {repo} in the last {a.days} days, newest first; tests and examples left out of the files")
     for p in prs:
-        paths = [f["path"] for f in p.get("files") or [] if not f["path"].startswith(("tests/", "examples/"))]
+        paths = [f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{TESTS}/", f"{EXAMPLES}/"))]
         print(f"#{p['number']} {p['mergedAt'][:10]} {p['author']['login']} {p['title']}")
         if paths:
             print(f"  {', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''}")
@@ -2473,6 +2994,92 @@ def cmd_prove(a):
     return 1
 
 
+def tasks_root_check(root: Path) -> tuple[str, str]:
+    """doctor's line for the tasks root: PASS only for a writable clone of TASKS_REPO."""
+    if not (is_clone(root) and names_tasks_repo(root)):
+        return "FAIL", (f"tasks root {root} isn't a clone of {TASKS_REPO}. Clone it there "
+                        f"(git clone https://github.com/{TASKS_REPO}.git \"{root}\"), or set SWARMS_TASKS to the clone.")
+    if not os.access(root, os.W_OK):
+        return "FAIL", f"tasks root {root} isn't writable"
+    return "PASS", f"tasks root {root}, a clone of {TASKS_REPO}; this machine is {machine()!r}"
+
+
+TASKS_SKIP = {".git", "__pycache__", ".venv", "node_modules", ".DS_Store", "Thumbs.db"}
+TASKS_GITIGNORE = ".DS_Store\nThumbs.db\n__pycache__/\n*.pyc\n.swarms.lock\n"
+
+
+def migrate_tasks(source: Path, ledger_only: bool) -> list[str]:
+    """Copy an old tasks folder into the tasks root, and its outcomes.tsv into this machine's ledger file
+    with each row's target filled. Files over TASKS_MAX_BYTES and git checkouts stay behind."""
+    root, mine = tasks_dir(), ledger_path()
+    old_ledger = source / "daily-opportunities" / "outcomes.tsv"
+    if mine.exists():
+        raise SystemExit(f"FAIL {mine} exists already; the migration runs once per machine")
+    copy, big, checkouts = [], [], []
+    for folder, dirs, files in ([] if ledger_only else os.walk(source)):
+        folder = Path(folder)
+        if folder != source and (folder / ".git").exists():
+            checkouts.append(folder)
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(d for d in dirs if d not in TASKS_SKIP)
+        for name in sorted(files):
+            f = folder / name
+            if f == old_ledger or name in TASKS_SKIP or name.endswith(".pyc") or name.startswith(".outcomes.") \
+                    or f.is_symlink():
+                continue
+            if f.stat().st_size > TASKS_MAX_BYTES:
+                big.append(f)
+                continue
+            copy.append((f, root / f.relative_to(source)))
+    rows = read_ledger(old_ledger)
+    if not rows:
+        raise SystemExit(f"FAIL no ledger rows at {old_ledger}")
+    with tasks_write(f"Move {'the ledger' if ledger_only else 'the tasks folder'} of {machine()} into the tasks repo"):
+        # checked after the pull, so a file the other machine pushed isn't overwritten
+        clash = [dest for f, dest in copy if dest.exists() and dest.read_bytes() != f.read_bytes()]
+        if clash or mine.exists():
+            raise SystemExit(f"FAIL {len(clash)} files in {root} differ from the old folder's, such as {clash[0]}"
+                             if clash else f"FAIL {mine} exists already; the migration runs once per machine")
+        for f, dest in copy:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, dest)
+        if not (root / ".gitignore").exists():
+            (root / ".gitignore").write_text(TASKS_GITIGNORE, encoding="utf-8")
+        for row in rows:
+            row["target"] = target_of(row)
+        write_ledger(mine, rows)
+    targets = collections.Counter(r["target"] for r in rows)
+    out = [f"COPIED {len(copy)} files ({sum(f.stat().st_size for f, _ in copy) / 1e6:.0f} MB) to {root}",
+           f"LEDGER {len(rows)} rows to {mine}: " + ", ".join(f"{t} {n}" for t, n in targets.most_common())]
+    if big:
+        out.append(f"LEFT {len(big)} files over {TASKS_MAX_BYTES // 1_000_000} MB "
+                   f"({sum(f.stat().st_size for f in big) / 1e6:.0f} MB) in {source}, such as {big[0]}")
+    if checkouts:
+        out.append(f"LEFT {len(checkouts)} git checkouts in {source}: " + ", ".join(map(str, checkouts)))
+    return out
+
+
+def cmd_tasks(a):
+    root = tasks_dir()
+    if a.action == "migrate":
+        if not a.source:
+            raise SystemExit("FAIL give --source, the old tasks folder")
+        print("\n".join(migrate_tasks(Path(a.source).expanduser().resolve(), a.ledger_only)))
+        return 0
+    if not (is_clone(root) and names_tasks_repo(root)):
+        raise SystemExit(f"FAIL {root} isn't a clone of {TASKS_REPO}; run doctor")
+    if a.action == "pull":
+        tasks_pull(root, again=True)
+    else:
+        with tasks_lock(root):
+            commit_all(root, a.message or f"Files written on {machine()}")
+            with tasks_write(a.message or f"Files written on {machine()}"):
+                pass
+    print(tasks_git(root, "status", "-sb").stdout.splitlines()[0])
+    return 0
+
+
 def skills_clone_checks(home: Path) -> list[tuple[str, str]]:
     """doctor's lines about the installed skills clone: the one ~/.agents/skills/swarms-tools links into, wherever
     this copy of swarms.py runs from, such as a worktree."""
@@ -2507,23 +3114,26 @@ def cmd_doctor(a):
             say("PASS" if left > 200 else "WARN", f"gh {name} rate limit: {left} left")
     except GhError as e:
         say("FAIL", f"gh: {e}")
-    for repo in REPO_LABEL:
-        clone = clone_for(repo)
-        if not clone.exists():
-            say("FAIL", f"{repo}: no clone at {clone} (set {'SWARMS_REPO' if repo == SWARMS else 'SWARMS_DOCS_REPO'})")
-            continue
-        remotes = read_remotes(clone)
-        up = [n for n, u in remotes.items() if repo.lower() in u.lower() and USER.lower() not in u.lower()]
-        say("PASS" if up else "FAIL", f"{repo}: clone {clone}, remotes {', '.join(f'{n}={redact(u)}' for n, u in remotes.items())}")
-    py = venv_python()
-    if py.exists():
-        p = subprocess.run([str(py), "--version"], capture_output=True, text=True)
-        say("PASS", f"venv {py} ({(p.stdout or p.stderr).strip()}); CI runs 3.10 to 3.12")
-    else:
-        say("FAIL", f"no venv python at {py}")
-    t = tasks_dir()
-    say("PASS" if t.exists() and os.access(t, os.W_OK) else "FAIL", f"tasks folder {t}")
-    say("PASS" if ledger_path().exists() else "WARN", f"ledger {ledger_path()}")
+    for profile in PROFILES.values():  # every target, whichever one is active
+        for side in ("code", "docs"):
+            repo, env = profile[side]["repo"], profile[side]["clone"]["env"]
+            clone = _home_path(env, profile[side]["clone"]["default"])
+            if not clone.exists():
+                say("FAIL", f"{repo}: no clone at {clone} (set {env})")
+                continue
+            remotes = read_remotes(clone)
+            # The org's repo under any remote name: the API docs clone has only origin, and no fork.
+            up = [n for n, u in remotes.items() if repo.lower() in u.lower() and USER.lower() not in u.lower()]
+            say("PASS" if up else "FAIL", f"{repo}: clone {clone}, remotes {', '.join(f'{n}={redact(u)}' for n, u in remotes.items())}")
+        code = profile["code"]["clone"]
+        py = _home_path(code["env"], code["default"]) / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if py.exists():
+            p = subprocess.run([str(py), "--version"], capture_output=True, text=True)
+            say("PASS", f"{profile['name']} venv {py} ({(p.stdout or p.stderr).strip()})")
+        else:
+            say("FAIL", f"no {profile['name']} venv python at {py}")
+    say(*tasks_root_check(tasks_dir()))
+    say("PASS" if ledger_path().exists() else "WARN", f"this machine's ledger {ledger_path()}")
     say("PASS" if shutil.which("npx") else "WARN", "npx for the docs checks (mint)")
     say("PASS" if (SKILLS_DIR / "unslop" / "SKILL.md").exists() else "WARN", "unslop installed next to swarms-tools")
     for status, text in skills_clone_checks(Path.home()):
@@ -2536,23 +3146,28 @@ def cmd_publish(a):
     if a.action == "init":
         if (task / "publish.json").exists():
             raise SystemExit(f"FAIL {task}/publish.json exists already")
+        if a.docs_branch and TARGET["docs_rule"] != "docs-pr":
+            raise SystemExit(f"FAIL the {a.target} target takes no docs PR with the code PR ({TARGET['docs_rule']})")
         task.mkdir(parents=True, exist_ok=True)
         prs = []
+        at_create = TARGET["labels"]["mode"] == "at-create"
         for repo, branch in ((SWARMS, a.branch), (DOCS, a.docs_branch)):
             if not branch:
                 continue
             fork = f"{USER}/{repo.split('/')[1]}"
             sha = gh("api", f"repos/{fork}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
-            pid = "framework" if repo == SWARMS else "docs"
-            prs.append({"id": pid, "repo": repo, "head": f"{USER}:{branch}", "sha": sha,
-                        "title": "pr_title.txt" if pid == "framework" else "docs_title.txt",
-                        "body": "pr_body.md" if pid == "framework" else "docs_body.md",
-                        "relabel_body": "pr_body_relabel.md" if pid == "framework" else None,
+            code = repo == SWARMS
+            prs.append({"id": a.target if code else "docs", "repo": repo, "head": f"{USER}:{branch}", "sha": sha,
+                        "title": "pr_title.txt" if code else "docs_title.txt",
+                        "body": "pr_body.md" if code else "docs_body.md",
+                        "relabel_body": "pr_body_relabel.md" if code and AI_LABEL else None,
+                        **({"labels": []} if code and at_create else {}),
                         "competition": {"terms": [], "removed": None, "allow": []}})
-        manifest = {"item": a.item or "", "brief": a.brief or "", "source": a.source or "", "est_lines": a.est or "",
-                    "security": False, "prs": prs}
+        manifest = {"target": a.target, "item": a.item or "", "brief": a.brief or "", "source": a.source or "",
+                    "est_lines": a.est or "", "security": False, "prs": prs}
         (task / "publish.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        print(f"wrote {task / 'publish.json'}; fill in competition terms, then write the text files it names")
+        print(f"wrote {task / 'publish.json'}; fill in competition terms{' and labels' if at_create else ''}, "
+              "then write the text files it names")
         return 0
     m = load_manifest(task)
     if a.action == "approve":
@@ -2594,18 +3209,27 @@ def cmd_open_issue(a):
     holes = sorted(set(PLACEHOLDER.findall(strip_code(f"{title}\n{body}"))))
     if holes:
         fails.append(f"still has placeholders: {' '.join(holes)}")
-    if not any(line.startswith(ROBOT_LINE) for line in body.splitlines()):
-        fails.append(f"has no '{ROBOT_LINE}' line; the repo requires AI disclosure")
+    problem = disclosure_problem(body, line_start=True)
+    if problem:
+        fails.append(problem)
+    repo = DOCS if a.repo == "docs" else SWARMS
+    if a.label and fails == []:
+        # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
+        rights = gh("api", f"repos/{repo}").get("permissions") or {}
+        if not any(rights.get(p) for p in LABELERS):
+            fails.append(f"asks for {', '.join(a.label)}, but you can't set labels on {repo} (no triage rights); "
+                         "ask a maintainer to add them, or open it without --label and say so")
     if fails:
         print("\n".join(f"FAIL {a.draft} {f}" for f in fails))
         return 1
-    mine = gh("issue", "list", "--repo", SWARMS, "--author", USER, "--state", "open", "--limit", "300",
+    mine = gh("issue", "list", "--repo", repo, "--author", USER, "--state", "open", "--limit", "300",
               "--json", "title,url") or []
     same = next((i["url"] for i in mine if i["title"].strip() == title), None)
     if same:  # a retry after a dropped connection, say
         print(f"EXISTS {same}")
         return 0
-    out = gh("issue", "create", "--repo", SWARMS, "--title", title, "--body-file", "-",
+    labels = [arg for label in a.label or [] for arg in ("--label", label)]
+    out = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-", *labels,
              input=body, json_out=False, tries=1)
     print(f"OPENED {out.strip().splitlines()[-1]}")
     return 0
@@ -2637,7 +3261,7 @@ def cmd_test_budget(a):
     source, tests, budget = budget_for(diff_files(diff))
     ok = tests <= budget
     print(f"{'PASS' if ok else 'FAIL'} tests add {tests} non-blank lines; the budget is {budget}, "
-          f"the larger of {TEST_FLOOR} and the {source} non-blank lines added under swarms/")
+          f"the larger of {TEST_FLOOR} and the {source} non-blank lines added under {SOURCE}/")
     return 0 if ok else 1
 
 
@@ -2650,7 +3274,7 @@ def cmd_copies(a):
     if found:
         print(f"FAIL {len(found)} repeated functions: {COPY_ADVICE}")
         return 1
-    print(f"PASS no new function under swarms/ repeats one on {a.base} or in another of my open PRs")
+    print(f"PASS no new function under {SOURCE}/ repeats one on {a.base} or in another of my open PRs")
     return 0
 
 
@@ -2682,7 +3306,7 @@ def cmd_style(a):
     if total:
         print(f"FAIL {total} places break the swarms CLAUDE.md style rules, in {where}")
         return 1
-    print(f"PASS no docstring backticks, comment blocks or dividers, and no {fresh}definition under swarms/ "
+    print(f"PASS no docstring backticks, comment blocks or dividers, and no {fresh}definition under {SOURCE}/ "
           f"without a docstring or type hints, in {where}")
     return 0
 
@@ -2771,13 +3395,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("ledger", help="the outcomes ledger: sync, add, stats, unexplained or reason")
     p.add_argument("action", choices=["sync", "add", "stats", "unexplained", "reason"])
-    p.add_argument("--ledger")
+    p.add_argument("--ledger", help="one ledger file to use instead of the tasks repo's, with no git")
     p.add_argument("--since", help="sync: first day to include (backfill); unexplained: first day of closes "
                                    "(default: REASONS_START, the day the status started asking)")
     p.add_argument("--reason", help="reason: why the PR named by --pr was closed, or unknown; "
                                     "with --lead, why that item was dropped")
     p.add_argument("--days", type=int, help="stats: only rows listed in the last N days")
-    p.add_argument("--add", nargs="+", metavar="FILE", help="stats: also count other machines' outcomes.tsv files")
+    p.add_argument("--add", nargs="+", metavar="FILE", help="stats: also count ledger files from outside the tasks repo")
     p.add_argument("--repo", choices=["swarms", "docs", "all"], default="swarms")
     p.add_argument("--force", action="store_true", help="reason: replace a reason the row already has")
     p.add_argument("--dropped", action="store_true", help="reason: with --pr, the owner thread dropped that PR's item")
@@ -2785,6 +3409,13 @@ def build_parser() -> argparse.ArgumentParser:
     for flag in ("--item", "--source", "--type", "--est", "--pr", "--listed"):
         p.add_argument(flag)
     p.set_defaults(func=cmd_ledger)
+
+    p = sub.add_parser("tasks", help="the tasks repo: pull, sync (commit and push what's written) or migrate")
+    p.add_argument("action", choices=["pull", "sync", "migrate"])
+    p.add_argument("-m", "--message", help="sync: the commit message")
+    p.add_argument("--source", help="migrate: the old tasks folder, such as ~/Documents/Programming/swarms/tasks")
+    p.add_argument("--ledger-only", action="store_true", help="migrate: move only the ledger, as on a second machine")
+    p.set_defaults(func=cmd_tasks)
 
     p = sub.add_parser("scan", help="where identifiers appear: swarms, tests, examples, docs")
     p.add_argument("names", nargs="+")
@@ -2832,7 +3463,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dest", required=True)
     p.set_defaults(func=cmd_snapshot)
 
-    p = sub.add_parser("run", help="run a command against a tree with the pinned offline environment")
+    p = sub.add_parser("run", help="run a command against a tree with the pinned offline environment, keys blanked")
     p.add_argument("--tree", required=True)
     p.add_argument("--python")
     p.add_argument("--log")
@@ -2865,27 +3496,29 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(flag)
     p.set_defaults(func=cmd_publish)
 
-    p = sub.add_parser("open-issue", help="open a swarms issue from a draft, unless I have an open one with its title")
+    p = sub.add_parser("open-issue", help="open an issue from a draft, unless I have an open one with its title")
     p.add_argument("draft", help="the title on the first line, then the body")
+    p.add_argument("--repo", choices=["code", "docs"], default="code", help="the target's code or docs repo")
+    p.add_argument("--label", action="append", help="a label to set; fails when you can't set labels there")
     p.set_defaults(func=cmd_open_issue)
 
-    p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under swarms/")
-    p.add_argument("number", type=int, nargs="?", help="a swarms PR; or use --tree for a local branch")
+    p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under the source folder")
+    p.add_argument("number", type=int, nargs="?", help="a PR on the code repo; or use --tree for a local branch")
     p.add_argument("--tree", help="a worktree whose commits since --base to count")
-    p.add_argument("--base", default="upstream/master")
+    p.add_argument("--base", help="default: upstream/<the target's base branch>")
     p.set_defaults(func=cmd_test_budget)
 
     p = sub.add_parser("copies", help="new functions under swarms/ that the base or another of my open PRs already has")
     p.add_argument("number", type=int, nargs="?", help="a swarms PR; or use --tree for a local branch")
     p.add_argument("--tree", help="a worktree whose commits since --base to check")
-    p.add_argument("--base", default="upstream/master")
+    p.add_argument("--base", help="default: upstream/<the target's base branch>")
     p.add_argument("--allow", nargs="+", metavar="NAME", help="function names that two places should share")
     p.set_defaults(func=cmd_copies)
 
     p = sub.add_parser("style", help="the swarms CLAUDE.md style rules, checked on the lines a change adds")
     p.add_argument("number", type=int, nargs="?", help="a swarms PR; or use --tree for a local branch")
     p.add_argument("--tree", help="a worktree whose commits since --base to check")
-    p.add_argument("--base", default="upstream/master")
+    p.add_argument("--base", help="default: upstream/<the target's base branch>")
     p.add_argument("--all", nargs="+", metavar="PATH", help="check every line of these paths inside --tree, not a diff")
     p.add_argument("--only", choices=sorted(STYLE_KINDS), help="print one kind of finding")
     p.set_defaults(func=cmd_style)
@@ -2903,6 +3536,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--add", nargs="+", metavar="FILE", help="sessions another machine saved with --json")
     p.set_defaults(func=cmd_transcripts)
 
+    for p in sub.choices.values():
+        p.add_argument("--target", help=f"{', '.join(PROFILES)}; default: the target the working tree "
+                                        f"(--tree when given) belongs to, else {DEFAULT_TARGET}")
     return parser
 
 
@@ -2911,6 +3547,11 @@ def main(argv=None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     a = build_parser().parse_args(argv)
+    tree = getattr(a, "tree", None) or getattr(a, "head", None)  # prove names its trees --base and --head
+    a.target = a.target or detect_target(Path(tree) if tree else Path.cwd()) or DEFAULT_TARGET
+    a.profile = use_target(a.target)
+    if hasattr(a, "base") and a.command in ("test-budget", "copies", "style"):
+        a.base = a.base or f"upstream/{TARGET['code']['base']}"
     if getattr(a, "cmd", None) and a.cmd[:1] == ["--"]:
         a.cmd = a.cmd[1:]
     try:
@@ -2918,6 +3559,9 @@ def main(argv=None) -> int:
     except GhError as e:
         print(f"FAIL gh: {e}", file=sys.stderr)
         return 2
+    except TasksSyncError as e:
+        print(f"FAIL {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

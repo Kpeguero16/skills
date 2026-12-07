@@ -9,22 +9,30 @@ description: Reference for swarms.py, the command-line helper the swarms skills 
 
 Run it as `python3 <this folder>/scripts/swarms.py <command>`, or `py -3 ...` on Windows. In Claude Code this folder is `${CLAUDE_SKILL_DIR}`. Other swarms skills reach it at `../swarms-tools/scripts/swarms.py`, next to their own folder.
 
+## Targets
+
+A target is a code repo and the docs repo that describes it. Each target's repos, base branches, folders, title types and labels live in `swarms/profiles/<target>.json` at the root of the skills clone, and `swarms.py` reads them from there, so it stops with a message naming that folder when the skills are installed as copies instead of links to the clone. The targets are `framework` (`kyegomez/swarms`) and `api` (`The-Swarm-Corporation/Swarms-API`).
+
+Every command takes `--target NAME`. Without it, the target is the one whose code or docs repo a remote of the working tree names, or of `--tree` when the command has one. Outside any target's tree it is `framework`. An unknown name fails with a list of the known ones. The `--repo swarms` choice means the target's code repo.
+
+`status`, `ledger sync` and `doctor` cover every target, whichever one is active. They read each PR's facts from the profile of the repo it's in.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `doctor` | Read-only checks: gh login and rate limits, both clones and their remotes, the venv, the tasks folder. Run it first when anything looks off. |
+| `doctor` | Read-only checks: gh login and rate limits, every target's code and docs clones and their remotes, each target's venv, and the tasks root, which fails unless it's a clone of `Kpeguero16/swarms-tasks`. Run it first when anything looks off. |
 | `today [--date D]` | The local-midnight range for `gh search --created`. Each end gets its own UTC offset, so DST days work. |
 | `discord [--date D] [--out F]` | The Discord list of PRs opened that day, escaped, with the character count on stderr. |
 | `prs-today --out DIR [--date D]` | Facts JSON for each PR opened that day, one file per PR. |
-| `checkout --run DIR [3166 docs#400 master SHA]` | Detached worktrees under DIR at each PR head and its merge base, with one fetch per clone. With no targets it uses every facts JSON in DIR. |
-| `cleanup --run DIR` | Removes every worktree under DIR, then DIR. It touches no other worktree. |
-| `run --tree T [--log F] -- CMD` | Runs CMD in T with the pinned offline environment, after checking that `swarms` imports from T. `python`, `pytest`, `black` and `ruff` run from the swarms venv. |
-| `prove --base B --head H [--copy F...] [--evidence DIR] -- CMD` | Runs CMD in both trees. It prints `PROOF` and exits 0 only when CMD fails on base and passes on head. |
-| `test-budget [N] [--tree T] [--base REF]` | Non-blank test lines added, against the larger of 20 and the non-blank lines added under `swarms/`, for PR N or for T's commits since `upstream/master`. Exits 1 when the tests are over. |
-| `copies [N] [--tree T] [--base REF] [--allow NAME...]` | Functions that PR N or T's commits add under `swarms/` when the same name is already defined in another file on the base, added by another of my open swarms PRs, or added to two files at once. A private or module-level function is compared with all three, and a public method only with the open PRs and the change itself, since classes share names like `run`. Exits 1 on any finding. The fix is one shared helper that every place calls, in one PR, never a new name for the copy. `publish check` runs it too. |
-| `style [N] [--tree T] [--base REF] [--all PATH...] [--only KIND]` | The style rules in the swarms `CLAUDE.md`, checked on the lines that PR N or T's commits add: a backtick in a docstring, a comment block or a divider comment, and under `swarms/` a new definition with no docstring, or with a parameter or return value that has no type. Each finding names the fix. Exits 1 on any finding. `--all` checks every line of the paths inside T, which lists old code to clean up, and `--only` keeps one kind: `backtick`, `comment`, `docstring` or `type`. |
-| `status [--out F]` | Facts, signals and a verdict hint (wait, nudge, rebase, rework, close) for every open PR, plus PRs merged in the last 24 hours. |
+| `checkout --run DIR [3166 docs#400 master SHA]` | Detached worktrees under DIR at each PR head and its merge base, with one fetch per clone. A merged PR's base is the base branch as it was before the merge commit. With no targets it uses every facts JSON in DIR. |
+| `cleanup --run DIR` | Removes every worktree under DIR from every target's clones, then DIR. It touches no other worktree. |
+| `run --tree T [--log F] -- CMD` | Runs CMD in T with the pinned offline environment, after checking that the target's package (`swarms` or `api`) comes from T. `python`, `pytest`, `black` and `ruff` run from the venv in the target's code clone. In an API tree it also blanks every variable with a `KEY`, `KEYS`, `TOKEN`, `SECRET`, `PASSWORD` or `DSN` part in its name, and refuses to start when a `.env` exists in T's `api/`, in T or in a folder above T. |
+| `prove --base B --head H [--copy F...] [--evidence DIR] -- CMD` | Runs CMD in both trees, as `run` does, with the target taken from H. It prints `PROOF` and exits 0 only when CMD fails on base and passes on head. |
+| `test-budget [N] [--tree T] [--base REF]` | Non-blank test lines added, against the larger of 20 and the non-blank lines added under the target's source folder (`swarms/` or `api/`), for PR N or for T's commits since `upstream/<the target's base branch>`. Exits 1 when the tests are over. |
+| `copies [N] [--tree T] [--base REF] [--allow NAME...]` | Functions that PR N or T's commits add under the target's source folder when the same name is already defined in another file on the base, added by another of my open swarms PRs, or added to two files at once. A private or module-level function is compared with all three, and a public method only with the open PRs and the change itself, since classes share names like `run`. Exits 1 on any finding. The fix is one shared helper that every place calls, in one PR, never a new name for the copy. `publish check` runs it too. |
+| `style [N] [--tree T] [--base REF] [--all PATH...] [--only KIND]` | The style rules in the swarms `CLAUDE.md`, checked on the lines that PR N or T's commits add: a backtick in a docstring, a comment block or a divider comment, and under the target's source folder a new definition with no docstring, or with a parameter or return value that has no type. Each finding names the fix. Exits 1 on any finding. `--all` checks every line of the paths inside T, which lists old code to clean up, and `--only` keeps one kind: `backtick`, `comment`, `docstring` or `type`. |
+| `status [--out F]` | Facts, signals and a verdict hint (wait, nudge, rebase, rework, close) for every open PR, with its target, plus PRs merged in the last 24 hours. On a target whose profile says `"ci": "none"` (the API), checks count neither for nor against a PR. A profile whose `labels.ai` is null gets no missing-label signal. The `Code PRs opened in the last 7 days` line is the mix: code PRs per target, docs PRs left out. |
 | `ci N [--repo docs] [--wait [MINUTES]]` | For each failing check on the PR, the failing tests and lint findings that the same job didn't have on the base commit the run tested, as named in its log's merge line. Only `RESULT clean` exits 0. `--wait` first waits for running jobs to finish, checking every minute for up to 20 minutes. `RESULT pending` means a job is still running, so run it again when the watch reports. `RESULT unknown` means a log named nothing or a job had no base run, so read that job yourself. |
 | `snapshot --dest DIR` | Fresh shallow clones of both repos' default branches. |
 | `scan NAME... --tree T [--docs D]` | Where each identifier appears: swarms, tests, examples, docs. |
@@ -34,10 +42,12 @@ Run it as `python3 <this folder>/scripts/swarms.py <command>`, or `py -3 ...` on
 | `kye-issues [--hours N] [--now ISO]` | Kye's issues from the last N hours (default 4) that no PR names yet. `--now` answers as of a past time, to replay a day. |
 | `outside-claims [--days N]` | Open, unassigned issues whose only open PRs come from outside contributors and are N days old or more (default 7), Kye's issues first. It leaves out an issue that a merged PR names. A daily contributor has merges on 5 or more days in the last 30, and Kye and Khalil always count. It prints who counts today. |
 | `competition TERM... [--removed REGEX] [--allow N...]` | PRs that mention the terms, whether each author is a daily contributor or an outside one, the date each PR opened, and whether each removes the same lines. |
-| `ledger sync`, `ledger add`, `ledger stats` | The outcomes ledger at `tasks/daily-opportunities/outcomes.tsv`. `add` fails for a dropped item (see `ledger reason`), and for a source that isn't one of the `swarms-picks` step 6 forms. Variants such as "Kye issue #N" or "kyegomez/swarms#N" become `issue #N` there and in `sync`. `sync` fills the `later` column for a merged PR that Kye reverted, or whose added lines someone else's fix removed within 14 days, and `stats` counts them. `sync` also marks a listed item `taken` when someone else's PR closes its issue, and `stats` lists those with the hours from the issue to their PR. `stats --add <file>` counts other machines' ledgers too, one row per PR or item. `sync` records when each closed PR closed. When Kye closed a PR without a word, the reason column says "closed with no comment from Kye", and no later `sync` replaces a reason once it's stored. `stats` lists every closed PR with its reason. |
+| `ledger sync`, `ledger add`, `ledger stats` | The outcomes ledger, kept in the tasks repo as described under Records. `--ledger FILE` uses that one file instead, with no git. `add` fails for a dropped item (see `ledger reason`), and for a source that isn't one of the `swarms-picks` step 6 forms. Variants such as "Kye issue #N" or "kyegomez/swarms#N" become `issue #N` there and in `sync`. `sync` fills the `later` column for a merged PR that Kye reverted, or whose added lines someone else's fix removed within 14 days, and `stats` counts them. `sync` also marks a listed item `taken` when someone else's PR closes its issue, and `stats` lists those with the hours from the issue to their PR. `stats --add <file>` also counts a ledger file from outside the tasks repo, one row per PR or item. `sync` records when each closed PR closed. When Kye closed a PR without a word, the reason column says "closed with no comment from Kye", and no later `sync` replaces a reason once it's stored. `stats` lists every closed PR with its reason. `sync` covers every target's code and docs repos, and a repo that fails gets a `WARN` line and exit 1 while the others still sync. `stats` starts with the mix, code PRs per target over the rows it counts, whatever `--repo` picks. |
 | `ledger unexplained [--since DATE]`, `ledger reason --pr REPO#N --reason TEXT [--dropped] [--force]`, `ledger reason --lead LEAD --reason TEXT` | `unexplained` lists every PR closed since 2026-12-05, or `--since`, that has neither a reason from Kye nor one from Khalil, until one is stored. `reason --pr` stores Khalil's answer for one PR, and refuses to replace a stored reason without `--force`. "Unknown" is stored as `unknown` and counts as answered. `reason --lead` records why an owner thread dropped a listed item, once its `DROPPED.md` is written, and marks the row `dropped`. `reason --pr ... --dropped` does the same for an owner thread started from a PR. `sync` keeps a dropped row dropped unless its PR merges, `add` refuses a lead whose issue number or slug matches a dropped row, and `stats` lists the drops with their reasons. `--brief` still works as the old name of `--lead`. |
+| `tasks pull`, `tasks sync [-m MESSAGE]` | `pull` commits whatever is lying in the tasks root, then rebases it on the remote. `sync` commits and pushes. Run `sync` after writing reports, leads, specs or PR text by hand, and `pull` before reading them. |
+| `tasks migrate --source OLD [--ledger-only]` | Runs once per machine. It copies the old tasks folder into the tasks root, leaving behind files over 2 MB and git checkouts, and lists what stayed. Its `daily-opportunities/outcomes.tsv` becomes this machine's ledger file, each row's target taken from its PR's repo. `--ledger-only` moves only the ledger, for a second machine. |
 | `publish init`, `approve`, `check`, `post` | The publish flow. See the `swarms-publish` skill. |
-| `open-issue DRAFT` | Opens a swarms issue from a draft whose first line is the title. It refuses a placeholder or a missing 🤖 line. When Khalil already has an open issue with that title, it prints `EXISTS` with the URL and opens nothing, so a retry can't post twice. |
+| `open-issue DRAFT [--repo code\|docs] [--label L]` | Opens an issue in the target's code repo, or its docs repo with `--repo docs`, from a draft whose first line is the title. It refuses a placeholder, or a 🤖 line that misses what the target's profile asks of it, such as the model ID. `--label` sets a label and can be repeated. It fails and opens nothing when Khalil can't set labels on that repo, instead of opening the issue without them. When Khalil already has an open issue with that title there, it prints `EXISTS` with the URL and opens nothing, so a retry can't post twice. |
 | `lint FILE... [--discord]` | Em dashes, curly quotes and unslop's rule 7 words. `--discord` adds the 2,000-character limit. |
 | `transcripts [--days 7] [--match swarms] [--json F] [--add F...]` | Claude and Codex sessions from the last N days, the ones with the most errors first. `--json` saves them for another machine (`-` prints them), and `--add` reads what another machine saved, so one retro covers both. |
 
@@ -47,13 +57,24 @@ Exit 0 is success and 1 is a failed check or missing proof. Exit 2 is a gh error
 
 ## Paths
 
-The defaults are the Mac layout. Set these to override them, for example on the PC:
+The defaults are the Mac layout, from each target's profile. Set these to override them, for example on the PC:
 
 | Variable | Default |
 | --- | --- |
 | `SWARMS_REPO` | `~/Documents/Programming/swarms` |
 | `SWARMS_DOCS_REPO` | `~/Documents/Programming/swarms-framework-docs` |
-| `SWARMS_TASKS` | `$SWARMS_REPO/tasks` |
+| `SWARMS_API_REPO` | `~/Documents/Programming/Swarms-API` |
+| `SWARMS_API_DOCS_REPO` | `~/Documents/Programming/swarms-api-docs` |
+| `SWARMS_TASKS` | `~/Documents/Programming/swarms-tasks`, a clone of `Kpeguero16/swarms-tasks` |
+| `SWARMS_MACHINE` | `mac` on macOS, `pc` on Windows. It names this machine's ledger file. |
+
+## Records
+
+The tasks root is a clone of the private repo `Kpeguero16/swarms-tasks`, one per machine. It holds the reports, leads, specs, PR text, evidence and the ledger. swarms.py pulls before it reads them, and it commits and pushes after it writes, holding a lock so two commands on one machine take turns. When the other machine pushed first, it rebases and pushes again. A push that still fails prints a `WARN` and leaves the commit for the next write to send. A rebase that stops on a conflict means both machines edited the same file. It aborts the rebase and fails, so fix that file by hand in the tasks root.
+
+Each machine writes only its own ledger file, `ledger/<machine>.tsv`, so the two machines never edit the same lines. Reads take the union of all the files. When two files hold the same PR or item, the copy with the newer `updated` stamp wins, and the older copy fills its empty columns. The `target` column names the profile whose code or docs repo holds the PR. A row with no PR gets the active target.
+
+Files over 2 MB, such as full test logs, never go into the repo. They stay on the machine that wrote them, listed in `.git/info/exclude`.
 
 ## Limits
 

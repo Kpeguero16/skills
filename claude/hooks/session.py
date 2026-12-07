@@ -20,12 +20,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RULES = ROOT / "swarms/RULES.md"
-# The code repo and docs repo of each target, lower-cased. Until swarms/profiles/ exists, these are the
-# only place the hook learns what a target is.
-TARGETS = {
-    "framework": ("kyegomez/swarms", "the-swarm-corporation/swarms-framework-docs"),
-    "api": ("the-swarm-corporation/swarms-api", "the-swarm-corporation/swarms-api-docs"),
-}
+PROFILES_DIR = ROOT / "swarms/profiles"
+
+
+def load_targets() -> dict[str, tuple[str, ...]]:
+    """The code repo and docs repo of each target, lower-cased, from swarms/profiles/ as guard.py reads them."""
+    return {f.stem: tuple(json.loads(f.read_text(encoding="utf-8"))[part]["repo"].lower() for part in ("code", "docs"))
+            for f in sorted(PROFILES_DIR.glob("*.json"))}
 
 
 def target(cwd: Path) -> str:
@@ -35,7 +36,7 @@ def target(cwd: Path) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return ""
     remotes = p.stdout.lower() if p.returncode == 0 else ""
-    for name, repos in TARGETS.items():
+    for name, repos in load_targets().items():
         if any(re.search(rf"[/:]{re.escape(r)}(\.git)?/?(\s|$)", remotes) for r in repos):
             return name
     return ""

@@ -1,0 +1,116 @@
+"""Offline proof for the API target: run, prove, test-budget and checkout read the api profile."""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("swarms_api_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
+swarms = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(swarms)
+
+
+def api_tree(path: Path, answer: int) -> Path:
+    """A git tree whose remote is the API repo, with api/thing.py returning `answer`."""
+    (path / "api").mkdir(parents=True)
+    (path / "api/thing.py").write_text(f"def f():\n    return {answer}\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    subprocess.run(["git", "-C", str(path), "remote", "add", "upstream",
+                    "https://github.com/The-Swarm-Corporation/Swarms-API.git"], check=True)
+    return path
+
+
+def cli(*argv: str) -> tuple[int, str]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = swarms.main(list(argv))
+    return rc, out.getvalue()
+
+
+class ApiRun(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(swarms.use_target, swarms.DEFAULT_TARGET)
+
+    def test_refuses_when_a_dotenv_would_be_loaded(self):
+        tree = api_tree(self.tmp / "tree", 1)
+        (tree / ".env").write_text("SUPABASE_KEY=sb-live-7731\n", encoding="utf-8")
+        with self.assertRaises(SystemExit) as e:
+            cli("run", "--tree", str(tree), "--python", sys.executable, "--", "python", "-c", "print(1)")
+        self.assertIn(str(tree / ".env"), str(e.exception))
+        self.assertNotIn("sb-live-7731", str(e.exception))
+
+
+    def test_blanks_provider_keys_and_runs_the_trees_package(self):
+        tree = api_tree(self.tmp / "tree", 1)
+        code = "import os, api.thing; print([os.environ[k] for k in ('SUPABASE_KEY', 'SENTRY_DSN', 'PLAIN')])"
+        with mock.patch.dict(os.environ, {"SUPABASE_KEY": "sb", "SENTRY_DSN": "https://x", "PLAIN": "kept"}):
+            rc, out = cli("run", "--tree", str(tree), "--python", sys.executable, "--", "python", "-c", code)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"api from {tree / 'api'}", out)
+        self.assertIn("['', '', 'kept']", out)
+
+    def test_prove_needs_red_on_base_and_green_on_head(self):
+        base, head = api_tree(self.tmp / "base", 1), api_tree(self.tmp / "head", 2)
+        check = ["--", "python", "-c", "import api.thing as t; assert t.f() == 2"]
+        rc, out = cli("prove", "--base", str(base), "--head", str(head), "--python", sys.executable, *check)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PROOF red on base", out)
+        rc, out = cli("prove", "--base", str(head), "--head", str(head), "--python", sys.executable, *check)
+        self.assertEqual(rc, 1)
+        self.assertIn("NOT PROVEN", out)
+
+    def test_budget_counts_lines_under_the_api_source_folder(self):
+        tree = api_tree(self.tmp / "tree", 1)
+        git = ["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "base"], check=True)
+        for path, n in (("api/new.py", 21), ("tests/test_new.py", 22), ("swarms/other.py", 40)):
+            (tree / path).parent.mkdir(exist_ok=True)
+            (tree / path).write_text("x = 1\n" * n, encoding="utf-8")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "head"], check=True)
+        rc, out = cli("test-budget", "--tree", str(tree), "--base", "HEAD~1")
+        self.assertEqual(rc, 1)
+        self.assertIn("tests add 22 non-blank lines; the budget is 21", out)
+
+    def test_checkout_makes_head_and_base_trees_for_an_api_pr(self):
+        swarms.use_target("api")
+        calls = []
+
+        def fake_git(path, *args, check=True):
+            calls.append(args)
+            return "b" * 40 if args[0] == "merge-base" else ""
+
+        (self.tmp / "swarms-api-7.json").write_text('{"baseRefName": "main", "headRefOid": "' + "a" * 40 + '"}')
+        with mock.patch.object(swarms, "git", fake_git), mock.patch.object(swarms, "upstream_remote", lambda c, r: "up"):
+            made = swarms.checkout(self.tmp, [(swarms.SWARMS, "pr:7")])
+        self.assertIn("+refs/heads/main:refs/remotes/up/main", calls[0])
+        self.assertEqual((Path(made[0]["head"]).name, Path(made[0]["base"]).name), ("wt-swarms-api-7", "base-swarms-api-7"))
+
+    def test_checkout_bases_a_merged_pr_on_the_main_it_merged_into(self):
+        """A merged PR's head is in main, so its merge base with main is the head itself."""
+        swarms.use_target("api")
+        answers = {"merge-base": ["a" * 40, "b" * 40], "rev-list": ["m" * 40 + "\n" + "n" * 40]}
+        calls = []
+
+        def fake_git(path, *args, check=True):
+            calls.append(args)
+            return answers[args[0]].pop(0) if args[0] in answers else ""
+
+        (self.tmp / "swarms-api-7.json").write_text('{"baseRefName": "main", "headRefOid": "' + "a" * 40 + '"}')
+        with mock.patch.object(swarms, "git", fake_git), mock.patch.object(swarms, "upstream_remote", lambda c, r: "up"):
+            made = swarms.checkout(self.tmp, [(swarms.SWARMS, "pr:7")])
+        self.assertEqual(made[0]["base_sha"], "b" * 40)
+        self.assertIn(("merge-base", "HEAD", "m" * 40 + "^1"), calls)
+
+if __name__ == "__main__":
+    unittest.main()
