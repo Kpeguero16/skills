@@ -50,5 +50,16 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.errors("`python3 $T run --tree T -- pytest --lf`"), [])
 
 
+class Upstream(unittest.TestCase):
+    def test_restated_upstream_guidance_fails_and_pointers_pass(self):
+        restated = ["the category (FIX bug, FEAT enhancement)", "| `REFACTOR` | `tech-debt` |",
+                    "such as `Labels: bug, structs, ai-generated`", "`black --check --line-length 70 <files>`",
+                    "end it with 🤖 Generated with [Claude Code](https://claude.com/claude-code)"]
+        for line in restated:
+            self.assertEqual(len(check_skills.upstream_errors("x.md", line)), 1, line)
+        fine = "Its first line is the `Labels:` line `publish check` names. A FIX for a bug runs `black --check <files>`."
+        self.assertEqual(check_skills.upstream_errors("x.md", fine), [])
+
+
 if __name__ == "__main__":
     unittest.main()
