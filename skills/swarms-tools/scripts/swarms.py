@@ -3383,9 +3383,12 @@ def docs_sections(body: str) -> list[str]:
 
 def docs_impact(body: str) -> str:
     """What a PR body's Docs sections ask of the docs, or "" when each says no update is needed.
-    Only a section's first sentence can say so: "Update pricing.mdx. No other page changes needed." asks."""
-    return "\n".join(text for text in docs_sections(body)
-                     if not NO_DOCS_UPDATE.search(re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0]))
+    Only a section's first sentence can say so, and only when the rest names no page:
+    "Update pricing.mdx. No other page changes needed." asks, and so does "No pricing change. Update errors.mdx"."""
+    def asks(text: str) -> bool:
+        first, rest = (re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1) + [""])[:2]
+        return not NO_DOCS_UPDATE.search(first) or bool(DOCS_PAGE.search(rest))
+    return "\n".join(text for text in docs_sections(body) if asks(text))
 
 
 def docs_issue_names_pr(issue: dict, repo: str, number: int) -> bool:
@@ -3432,7 +3435,7 @@ def draft_docs_issues(model: str, days: int) -> list[str]:
             for p in prs:
                 state = root / DOCS_ISSUES / f"{name}-{p['number']}.json"
                 pages = docs_impact(p.get("body") or "")
-                linked = re.search(rf"{re.escape(DOCS)}(?:#|/issues/)\d+", p.get("body") or "")
+                linked = re.search(rf"^Docs issue: \S*{re.escape(DOCS)}/issues/\d+", strip_code(p.get("body") or ""), re.M)
                 if p.get("state") != "MERGED" or not p.get("mergedAt") or not pages or linked or state.exists():
                     continue
                 if issues is None:
@@ -3481,14 +3484,30 @@ def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question:
     if problems:
         raise SystemExit("\n".join(problems))
     shown, answer = khalils_answer(question, {str(d): d.read_text(encoding="utf-8") for d in drafts.values()}, answer)
-    out = []
-    for ident in ids:
+    one = r"[a-z][\w]*-\d+"
+    form = re.fullmatch(rf"\s*approve\s+(all|{one}(?:(?:\s*,\s*|\s+)(?:and\s+)?{one})*)\s*\.?\s*", answer, re.I)
+    named = re.findall(one, form.group(1), re.I) or ["all"] if form else []
+    if not (named == ["all"] or set(named) >= set(ids) and all(w in drafts for w in named)):
+        raise SystemExit(f"FAIL Khalil's answer {answer!r} doesn't approve {' '.join(ids)}: "
+                         "it must be 'Approve all' or 'Approve <ids>'")
+    header = shown  # the question less the drafts: where the "<id> ->" lines must be
+    for d in drafts.values():
+        header = header.replace(d.read_text(encoding="utf-8"), "")
+    header = re.sub(r"^\s*(```|~~~).*?^\s*\1.*?$", "", header, flags=re.M | re.S)  # fenced examples
+    states = []
+    for ident in ids:  # each draft's line in the question, "<id> -> <issue URL or new issue>", shows where it goes
         f, st, draft = load_docs_issue(root, ident)
-        f.with_suffix(".question.md").write_text(shown, encoding="utf-8")
         if reuse is not None:  # Khalil picked an issue to reuse, or "" for a new one
             st["reuse"] = reuse or None
+        if re.findall(rf"^\W*{re.escape(ident)}`? -> `?(.+?)`?\s*$", header, re.M) != [st["reuse"] or "new issue"]:
+            raise SystemExit(f"FAIL the --question file must show one line '{ident} -> {st['reuse'] or 'new issue'}'")
+        states.append((f, st, draft))
+    out = []
+    for f, st, draft in states:
+        ident = f.stem
+        f.with_suffix(".question.md").write_text(shown, encoding="utf-8")
         st["approved"] = sha256(draft)
-        st["approval"] = {"question": f.with_suffix(".question.md").name, "answer": answer}
+        st["approval"] = {"question": f.with_suffix(".question.md").name, "answer": answer, "reuse": st["reuse"]}
         f.write_text(json.dumps(st, indent=1), encoding="utf-8")
         out.append(f"APPROVED {ident} -> {'comment on ' + st['reuse'] if st['reuse'] else 'new issue'}")
     return out
@@ -3497,7 +3516,9 @@ def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question:
 def open_docs_issue(root: Path, ident: str) -> list[str]:
     """Open an approved draft, or comment it on the issue it reuses, then link the issue from the PR body."""
     f, st, draft = load_docs_issue(root, ident)
-    if not st["approved"] or st["approved"] != sha256(draft) or not (st.get("approval") or {}).get("answer"):
+    approval = st.get("approval") or {}
+    if (not st["approved"] or st["approved"] != sha256(draft) or not approval.get("answer")
+            or approval.get("reuse") != st["reuse"]):
         return [f"FAIL {ident} {'changed after' if st['approved'] else 'has no'} approval; "
                 f"show Khalil {draft} and run docs-issues approve {ident} --question <file> --answer <his reply>"]
     if st.get("dropped"):
@@ -3520,7 +3541,7 @@ def open_docs_issue(root: Path, ident: str) -> list[str]:
                                             "ask Kye to add it"))
     f.write_text(json.dumps(st, indent=1), encoding="utf-8")
     body = gh("pr", "view", str(st["number"]), "--repo", SWARMS, "--json", "body")["body"]
-    if st["issue"] not in body:
+    if not re.search(rf"^Docs issue: {re.escape(st['issue'])}\s*$", strip_code(body), re.M):
         lines = body.rstrip().splitlines()
         at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(ROBOT_LINE)), len(lines))
         lines[at:at] = [f"Docs issue: {st['issue']}", ""]
