@@ -337,6 +337,23 @@ class Ledger(unittest.TestCase):
             self.assertIn("DROPPED.md", str(stop.exception))
             self.assertFalse((Path(tmp) / "daily-opportunities").exists())
 
+    def test_a_dropped_item_keeps_its_reason_in_the_ledger(self):
+        lead = "leads/2026-12-06/2-some-item.md"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
+            swarms.main(["ledger", "add", "--item", "x", "--source", "issue #5", "--brief", lead])
+            with self.assertRaises(SystemExit):  # no DROPPED.md yet
+                swarms.main(["ledger", "reason", "--brief", lead, "--reason", "can't reproduce"])
+            (Path(tmp) / "some-item").mkdir()
+            (Path(tmp) / "some-item" / "DROPPED.md").write_text("why", encoding="utf-8")
+            swarms.main(["ledger", "reason", "--brief", lead, "--reason", "can't reproduce"])
+            rows = swarms.read_ledger(swarms.ledger_path())
+            self.assertEqual((rows[0]["state"], rows[0]["reason"]), ("dropped", "can't reproduce"))
+            with mock.patch.object(swarms, "gh", side_effect=AssertionError("a dropped item isn't looked up")):
+                self.assertEqual(swarms.taken_by_others(rows, dt.date(2026, 1, 1)), 0)
+            stats = swarms.ledger_stats(rows, None, swarms.SWARMS)
+            self.assertIn("Listed but never opened: 0.", stats)
+            self.assertIn("Dropped at the spec step: 1.\n- x: can't reproduce", stats)
+
     def test_round_trip_upsert_and_stats(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "outcomes.tsv"
@@ -435,6 +452,44 @@ class Ledger(unittest.TestCase):
             swarms.write_ledger(path, [{"listed": "2026-08-01", "item": old["title"], "pr": "kyegomez/swarms#7"}])
             swarms.ledger_sync(path, None)
             self.assertEqual(swarms.read_ledger(path)[0]["later"], "reverted by #9")
+
+    def test_sync_keeps_a_stored_reason_and_dates_each_close(self):
+        def closed(n, day):
+            return {"number": n, "title": f"[FIX][a][Fix {n}]", "state": "CLOSED", "createdAt": f"2026-12-0{day}T10:00:00Z",
+                    "closedAt": f"2026-12-0{day}T12:00:00Z", "mergedAt": None, "additions": 1, "deletions": 1,
+                    "reviewDecision": "", "body": ""}
+
+        fake = lambda *args, **kwargs: {} if args[:2] == ("pr", "view") else \
+            [closed(1, 1), closed(2, 5)] if "--author" in args and swarms.SWARMS in args else []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake):
+            path = Path(tmp) / "outcomes.tsv"
+            swarms.write_ledger(path, [{"listed": "2026-12-01", "pr": "kyegomez/swarms#1", "state": "closed", "reason": "unknown"}])
+            swarms.ledger_sync(path, None)
+            rows = swarms.read_ledger(path)
+        self.assertEqual([(r["reason"], r["closed"][:10]) for r in rows],
+                         [("unknown", "2026-12-01"), (swarms.NO_COMMENT, "2026-12-05")])
+
+    def test_status_asks_only_about_closes_since_the_last_status_and_stores_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
+            (Path(tmp) / "pr-status").mkdir()
+            for day in ("2026-12-03", dt.date.today().isoformat()):
+                (Path(tmp) / "pr-status" / f"{day}.md").write_text("", encoding="utf-8")
+            row = lambda n, closed, reason: {"pr": f"kyegomez/swarms#{n}", "item": f"x{n}", "state": "closed",
+                                             "closed": closed, "reason": reason}
+            swarms.write_ledger(swarms.ledger_path(), [row(1, "2026-12-02 09:00", swarms.NO_COMMENT),
+                                                       row(2, "2026-12-04 09:00", "not needed"),
+                                                       row(3, "2026-12-04 09:00", swarms.NO_COMMENT)])
+            ask = lambda: [r["pr"] for r in swarms.unexplained(swarms.read_ledger(swarms.ledger_path()), swarms.last_status())]
+            self.assertEqual(ask(), ["kyegomez/swarms#3"])
+            swarms.main(["ledger", "reason", "--pr", "kyegomez/swarms#3", "--reason", "Unknown"])
+            self.assertEqual(swarms.read_ledger(swarms.ledger_path())[2]["reason"], "unknown")
+            self.assertEqual(ask(), [])
+            stats = swarms.ledger_stats(swarms.read_ledger(swarms.ledger_path()) + [
+                {"pr": "kyegomez/swarms#4", "item": "x4", "state": "open", "reason": "split it"}], None, swarms.SWARMS)
+            self.assertIn("Closed, with the reason:\n- kyegomez/swarms#1 x1: " + swarms.NO_COMMENT, stats)
+            self.assertIn("- kyegomez/swarms#3 x3: unknown\n\nChanges requested:\n- kyegomez/swarms#4 x4: split it", stats)
+            with self.assertRaises(SystemExit):
+                swarms.main(["ledger", "reason", "--pr", "kyegomez/swarms#9", "--reason", "dup"])
 
     def test_a_pick_someone_else_took_and_the_other_machines_rows(self):
         issue = {"createdAt": "2026-11-22T22:06:00Z", "closedByPullRequestsReferences": [{"url": "u/3696"}]}

@@ -842,7 +842,9 @@ def collect_status(workers: int = 4) -> dict:
 # ---------------------------------------------------------------- ledger
 
 LEDGER_COLUMNS = ["listed", "item", "source", "type", "est_lines", "pr", "opened", "lines",
-                  "state", "merged", "hours", "reason", "brief", "later"]
+                  "state", "merged", "hours", "reason", "brief", "later", "closed"]
+# sync writes this when Kye closed a PR without a word; the morning status asks Khalil for the reason.
+NO_COMMENT = "closed with no comment from Kye"
 
 
 def read_ledger(path: Path) -> list[dict]:
@@ -960,7 +962,7 @@ def ledger_upsert(rows: list[dict], **fields) -> dict:
     return row
 
 
-GITHUB_FIELDS = ("pr", "type", "opened", "lines", "state", "merged", "hours", "later", "reason")
+GITHUB_FIELDS = ("pr", "type", "opened", "lines", "state", "merged", "hours", "later", "reason", "closed")
 
 
 def merge_ledgers(rows: list[dict], others: list[dict]) -> list[dict]:
@@ -988,7 +990,7 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
     marked = 0
     for row in rows:
         m = re.fullmatch(r"issue #(\d+)", row.get("source") or "")
-        if not m or row.get("pr") or row.get("state") == "taken" or (row.get("listed") or "") < since.isoformat():
+        if not m or row.get("pr") or row.get("state") in ("taken", "dropped") or (row.get("listed") or "") < since.isoformat():
             continue
         try:
             issue = gh("issue", "view", m.group(1), "--repo", SWARMS, "--json", "createdAt,closedByPullRequestsReferences")
@@ -1100,14 +1102,16 @@ def ledger_sync(path: Path, since: dt.date | None) -> tuple[int, int]:
             # GitHub owns these columns.
             row.update(pr=key, type=pr_type(p["title"]), opened=local(created),
                        lines=str(p["additions"] + p["deletions"]), state=state, merged=local(merged_at),
-                       hours=str(round((merged_at - created).total_seconds() / 3600, 1)) if merged_at else "")
+                       hours=str(round((merged_at - created).total_seconds() / 3600, 1)) if merged_at else "",
+                       closed=local(parse_ts(p.get("closedAt"))) if state == "closed" else "")
             # These only fill gaps, so the picks run's values and hand edits survive.
             row["item"] = row.get("item") or p["title"]
             row["listed"] = row.get("listed") or local(created, "%Y-%m-%d")
             row["source"] = row.get("source") or infer_source(p.get("body", "")) or "unknown"
             row["later"] = later.get(p["number"]) or row.get("later", "")
+            # A stored reason stays: Kye's words, or Khalil's answer from the morning status.
             if not row.get("reason") and (state == "closed" or p.get("reviewDecision") == "CHANGES_REQUESTED"):
-                row["reason"] = maintainer_reason(repo, p["number"]) or ("closed with no comment from Kye" if state == "closed" else "")
+                row["reason"] = maintainer_reason(repo, p["number"]) or (NO_COMMENT if state == "closed" else "")
     updated += fold_by_brief(rows)
     for row in rows:
         form = source_form(row.get("source"))
@@ -1144,8 +1148,12 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     lines += [""] + table("Type", lambda r: r.get("type", ""))
     lines += [""] + table("Size (lines changed)", lambda r: size_bucket(int(r.get("lines") or 0)), [b for _, b in SIZE_BUCKETS])
     lines += [""] + table("Source", lambda r: ((r.get("source") or "unknown").split() or ["unknown"])[0])
-    never = [r for r in rows if not r.get("pr") and r.get("state") != "taken"]
+    never = [r for r in rows if not r.get("pr") and r.get("state") not in ("taken", "dropped")]
     lines += ["", f"Listed but never opened: {len(never)}."]
+    dropped = [r for r in rows if not r.get("pr") and r.get("state") == "dropped"]
+    if dropped:
+        lines += ["", f"Dropped at the spec step: {len(dropped)}."]
+        lines += [f"- {r['item']}: {r.get('reason', '')}" for r in dropped]
     taken = [r for r in rows if not r.get("pr") and r.get("state") == "taken"]
     if taken:
         waits = [float(r["hours"]) for r in taken if r.get("hours")]
@@ -1156,11 +1164,28 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     undone = [r for r in merged if r.get("later")]
     lines += ["", f"Reverted, or changed by someone's fix within {FOLLOW_UP_DAYS} days of merging: {len(undone)} of {len(merged)} merged."]
     lines += [f"- {r['pr']} {r['item']}: {r['later']}" for r in undone]
-    closed = [r for r in with_pr if r["state"] == "closed" or r.get("reason")]
-    if closed:
-        lines += ["", "Declined or changes requested:"]
-        lines += [f"- {r['pr']} {r['item']}: {r.get('reason') or 'no reason recorded'}" for r in closed]
+    # The closes are the precedents an item spec's Merge case cites.
+    closed = [r for r in with_pr if r["state"] == "closed"]
+    asked = [r for r in with_pr if r["state"] != "closed" and r.get("reason")]
+    for title, group in (("Closed, with the reason:", closed), ("Changes requested:", asked)):
+        if group:
+            lines += ["", title]
+            lines += [f"- {r['pr']} {r['item']}: {r.get('reason') or 'no reason recorded'}" for r in group]
     return "\n".join(lines)
+
+
+def last_status() -> dt.date:
+    """The day of the last morning status before today, from tasks/pr-status; yesterday when there is none."""
+    today = dt.date.today()
+    days = [dt.date.fromisoformat(f.stem) for f in (tasks_dir() / "pr-status").glob("????-??-??.*")
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)]
+    return max((d for d in days if d < today), default=today - dt.timedelta(days=1))
+
+
+def unexplained(rows: list[dict], since: dt.date) -> list[dict]:
+    """PRs closed on or after since with no reason from Kye and no answer from Khalil."""
+    return [r for r in rows if r.get("state") == "closed" and r.get("reason", "") in ("", NO_COMMENT)
+            and (r.get("closed") or "")[:10] >= since.isoformat()]
 
 
 # ---------------------------------------------------------------- scans
@@ -2228,6 +2253,25 @@ def cmd_ledger(a):
                             state="listed" if not a.pr else None)
         write_ledger(path, rows)
         print("\t".join(row.get(c, "") for c in LEDGER_COLUMNS))
+    elif a.action == "unexplained":
+        since = dt.date.fromisoformat(a.since) if a.since else last_status()
+        found = unexplained(read_ledger(path), since)
+        print("\n".join(f"{r['pr']} closed {r['closed']}: {r.get('item', '')}" for r in found)
+              or f"No PR closed without a reason since {since}.")
+    elif a.action == "reason":
+        rows = read_ledger(path)
+        # --brief is an item dropped at the spec step: its DROPPED.md comes first, and the row becomes dropped.
+        row = (next((r for r in rows if a.pr and r.get("pr") == a.pr), None) if a.pr
+               else pick_for(rows, a.brief) if dropped_note(a.brief) else None)
+        if row is None or not clean_cell(a.reason):
+            raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077, "
+                             f"or --brief for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
+        reason = clean_cell(a.reason)
+        row["reason"] = "unknown" if reason.lower().rstrip(".") == "unknown" else reason
+        if not a.pr:
+            row["state"] = "dropped"
+        write_ledger(path, rows)
+        print(f"{row['pr']}: {row['reason']}")
     elif a.action == "stats":
         rows = read_ledger(path)
         for other in a.add or []:
@@ -2484,6 +2528,21 @@ def cmd_doctor(a):
     say("PASS" if ledger_path().exists() else "WARN", f"ledger {ledger_path()}")
     say("PASS" if shutil.which("npx") else "WARN", "npx for the docs checks (mint)")
     say("PASS" if (SKILLS_DIR / "unslop" / "SKILL.md").exists() else "WARN", "unslop installed next to swarms-tools")
+    clone = Path(__file__).resolve().parents[3]  # the installed skills are links into a clone of this repo
+    if not (clone / "scripts/install.py").exists():
+        say("FAIL", f"{SKILLS_DIR} isn't linked to a skills clone. Run scripts/install.py from one.")
+        return 1
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("install", clone / "scripts/install.py")
+    install = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(install)
+    if not install.fetch(clone, 30):
+        say("WARN", f"couldn't fetch origin main in {clone}, so the next line uses the last fetch")
+    problems = install.problems(Path.home(), clone)
+    for problem in problems:
+        say("FAIL", problem)
+    if not problems:
+        say("PASS", f"the installed skills are links to {clone}, at origin/main")
     return 1 if fails else 0
 
 
@@ -2710,10 +2769,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="first wait for running jobs to finish, checking every minute, up to MINUTES (default 20)")
     p.set_defaults(func=cmd_ci)
 
-    p = sub.add_parser("ledger", help="the outcomes ledger: sync, add or stats")
-    p.add_argument("action", choices=["sync", "add", "stats"])
+    p = sub.add_parser("ledger", help="the outcomes ledger: sync, add, stats, unexplained or reason")
+    p.add_argument("action", choices=["sync", "add", "stats", "unexplained", "reason"])
     p.add_argument("--ledger")
-    p.add_argument("--since", help="sync: first day to include (backfill)")
+    p.add_argument("--since", help="sync: first day to include (backfill); unexplained: first day of closes "
+                                   "(default: the last status before today)")
+    p.add_argument("--reason", help="reason: why the PR named by --pr was closed, or unknown; "
+                                    "with --brief, why that item was dropped")
     p.add_argument("--days", type=int, help="stats: only rows listed in the last N days")
     p.add_argument("--add", nargs="+", metavar="FILE", help="stats: also count other machines' outcomes.tsv files")
     p.add_argument("--repo", choices=["swarms", "docs", "all"], default="swarms")
