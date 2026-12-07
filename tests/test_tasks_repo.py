@@ -89,8 +89,10 @@ class TasksRepo(unittest.TestCase):
             self.assertEqual([(r["item"], r["state"], r["reason"]) for r in rows],
                              [("a", "merged", "split it"), ("pc pick", "", "")])
             swarms.ledger_upsert(rows, pr="The-Swarm-Corporation/swarms-api#7", item="b")
+            rows[1]["target"] = "framework"  # stamped before its API PR existed
+            rows[1]["pr"] = "The-Swarm-Corporation/swarms-api#8"
         mine = swarms.read_ledger(root / "ledger/mac.tsv")
-        self.assertEqual([(r["item"], r["target"]) for r in mine], [("a", "framework"), ("pc pick", "framework"), ("b", "api")])
+        self.assertEqual([(r["item"], r["target"]) for r in mine], [("a", "framework"), ("pc pick", "api"), ("b", "api")])
         self.assertEqual(mine[0]["updated"], "2026-12-02T00:00Z")  # unchanged rows keep their stamp
         self.assertEqual(git(self.clone("check"), "log", "-1", "--format=%s").strip(), "test")
 

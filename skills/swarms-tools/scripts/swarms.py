@@ -1155,7 +1155,7 @@ def ledger_edit(message: str, path: Path | None = None):
         stamp = now_utc().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         changed = {id(r) for r in rows} != set(before) or not ledger_path().exists()
         for row in rows:
-            row["target"] = row.get("target") or target_of(row)
+            row["target"] = target_of(row)
             if before.get(id(row)) != row_signature(row):
                 row["updated"] = stamp
                 changed = True
@@ -1275,10 +1275,12 @@ def merge_ledgers(rows: list[dict], others: list[dict]) -> list[dict]:
 
 
 def target_of(row: dict) -> str:
-    """The target whose code or docs repo the row's PR is in; a row with no PR belongs to the active target."""
+    """The target whose code or docs repo the row's PR is in. A row with no PR keeps the target it has, or
+    belongs to the active target."""
     repo = (row.get("pr") or "").partition("#")[0].lower()
     return next((name for name, p in PROFILES.items()
-                 if repo and repo in (p["code"]["repo"].lower(), p["docs"]["repo"].lower())), TARGET["name"])
+                 if repo and repo in (p["code"]["repo"].lower(), p["docs"]["repo"].lower())),
+                row.get("target") or TARGET["name"])
 
 
 def ledger_union(tables: list[list[dict]]) -> list[dict]:
@@ -1297,7 +1299,7 @@ def ledger_union(tables: list[list[dict]]) -> list[dict]:
             fill_row(row, other)
         files[id(row)].add(i)
     for row in out:
-        row["target"] = row.get("target") or target_of(row)
+        row["target"] = target_of(row)
     return sorted(out, key=lambda r: (r.get("listed") or "", r.get("opened") or "", r.get("pr") or ""))
 
 
@@ -3005,7 +3007,7 @@ def migrate_tasks(source: Path, ledger_only: bool) -> list[str]:
         if not (root / ".gitignore").exists():
             (root / ".gitignore").write_text(TASKS_GITIGNORE, encoding="utf-8")
         for row in rows:
-            row["target"] = row.get("target") or target_of(row)
+            row["target"] = target_of(row)
         write_ledger(mine, rows)
     targets = collections.Counter(r["target"] for r in rows)
     out = [f"COPIED {len(copy)} files ({sum(f.stat().st_size for f, _ in copy) / 1e6:.0f} MB) to {root}",
