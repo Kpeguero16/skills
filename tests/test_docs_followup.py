@@ -115,7 +115,7 @@ class DocsFollowup(unittest.TestCase):
     def approve(self, fake, *ids, answer="Approve all", flags=()):
         question = self.tasks / "question.md"
         reuse = lambda i: json.loads((self.tasks / f"docs-issues/{i}.json").read_text(encoding="utf-8"))["reuse"]
-        question.write_text("Open these?\n\n" + "\n\n".join(f"{i} -> {reuse(i) or 'new issue'}\n" +
+        question.write_text("Open these?\n\n" + "\n\n".join(f"`{i}` -> {reuse(i) or 'new issue'}\n" +
             (self.tasks / f"docs-issues/{i}.md").read_text(encoding="utf-8") for i in ids), encoding="utf-8")
         return self.run_cli(fake, "approve", *ids, *flags, "--question", str(question), "--answer", answer)
 

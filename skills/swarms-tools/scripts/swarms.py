@@ -3493,13 +3493,13 @@ def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question:
     header = shown  # the question less the drafts: where the "<id> ->" lines must be
     for d in drafts.values():
         header = header.replace(d.read_text(encoding="utf-8"), "")
-    header = strip_code(header)
+    header = re.sub(r"^\s*(```|~~~).*?^\s*\1.*?$", "", header, flags=re.M | re.S)  # fenced examples
     states = []
     for ident in ids:  # each draft's line in the question, "<id> -> <issue URL or new issue>", shows where it goes
         f, st, draft = load_docs_issue(root, ident)
         if reuse is not None:  # Khalil picked an issue to reuse, or "" for a new one
             st["reuse"] = reuse or None
-        if re.findall(rf"^\W*{re.escape(ident)} -> (.+?)\s*$", header, re.M) != [st["reuse"] or "new issue"]:
+        if re.findall(rf"^\W*{re.escape(ident)}`? -> `?(.+?)`?\s*$", header, re.M) != [st["reuse"] or "new issue"]:
             raise SystemExit(f"FAIL the --question file must show one line '{ident} -> {st['reuse'] or 'new issue'}'")
         states.append((f, st, draft))
     out = []
