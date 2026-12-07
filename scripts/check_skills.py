@@ -134,15 +134,15 @@ def upstream_patterns() -> list[tuple[re.Pattern, str]]:
     pairs = sorted({(t, label) for p in swarms.load_profiles().values() for t, labels in p["title_types"].items()
                     for label in ([labels] if isinstance(labels, str) else labels)})
     pair = "|".join(rf"\b{t}\b[`\s|,]{{1,6}}(?:is\s+)?`?{label}\b`?" for t, label in pairs)
-    # One pair in a table cell, in backticks or joined by "is", or two pairs in a row, is the table.
+    # One pair in a table cell, in backticks or joined by "is" or "are", or two pairs in a row, is the table.
     # A lone pair in prose ("a FIX bug report") is not.
-    marked = "|".join(rf"\b{t}\b`?\s*(?:\||is\s)\s*`?{label}\b|\b{t}\b[`\s|,]{{1,6}}`{label}`"
+    marked = "|".join(rf"\b{t}\b`?\s*(?:\||is\s|are\s)\s*`?{label}\b|\b{t}\b[`\s|,]{{1,6}}`{label}`"
                       for t, label in pairs)
     return [
         (re.compile(rf"{marked}|(?:{pair})[\s|,;]+(?:and\s+)?(?:{pair})"), "restates the title type to label table"),
         (re.compile(r"Labels\s*:\s*[<\w]"), "restates the labels line"),
         (re.compile(r"--line-length[\s=]+\d|line-length\s*=\s*\d|\s-l\s*\d"), "restates a formatter setting"),
-        (re.compile(r"Generated with\s*\[?\w|Co-Authored-By:\s*\S"), "restates the disclosure line"),
+        (re.compile(r"Generated with\s*\[?[A-Z]|(?i:Co-Authored-By):\s*[^\s`]"), "restates the disclosure line"),
         (re.compile(r"Docs: checked"), "restates the docs rule"),
     ]
 
