@@ -2124,7 +2124,7 @@ def lock_waits(root: Path, since: dt.date) -> list[str]:
     for entry in git(root, "log", "--first-parent", f"--since={since}", "--reverse", "--format=%H %cI", "--",
                      "swarms/rules.lock").splitlines():
         sha, moved = entry.split()
-        moved_at = dt.datetime.fromisoformat(moved)
+        moved_at = dt.datetime.fromisoformat(moved.replace("Z", "+00:00"))
         before = json.loads(git(root, "show", f"{sha}^:swarms/rules.lock", check=False) or "{}")
         after = json.loads(git(root, "show", f"{sha}:swarms/rules.lock"))
         for target, repos in after.items():
