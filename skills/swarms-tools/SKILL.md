@@ -15,11 +15,13 @@ A target is a code repo and the docs repo that describes it. Each target's repos
 
 Every command takes `--target NAME`. Without it, the target is the one whose code or docs repo a remote of the working tree names, or of `--tree` when the command has one. Outside any target's tree it is `framework`. An unknown name fails with a list of the known ones. The `--repo swarms` choice means the target's code repo.
 
+`status`, `ledger sync` and `doctor` cover every target, whichever one is active. They read each PR's facts from the profile of the repo it's in.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `doctor` | Read-only checks: gh login and rate limits, both clones and their remotes, the venv, the tasks folder. Run it first when anything looks off. |
+| `doctor` | Read-only checks: gh login and rate limits, every target's code and docs clones and their remotes, each target's venv, the tasks folder. Run it first when anything looks off. |
 | `today [--date D]` | The local-midnight range for `gh search --created`. Each end gets its own UTC offset, so DST days work. |
 | `discord [--date D] [--out F]` | The Discord list of PRs opened that day, escaped, with the character count on stderr. |
 | `prs-today --out DIR [--date D]` | Facts JSON for each PR opened that day, one file per PR. |
@@ -30,7 +32,7 @@ Every command takes `--target NAME`. Without it, the target is the one whose cod
 | `test-budget [N] [--tree T] [--base REF]` | Non-blank test lines added, against the larger of 20 and the non-blank lines added under the target's source folder (`swarms/` or `api/`), for PR N or for T's commits since `upstream/<the target's base branch>`. Exits 1 when the tests are over. |
 | `copies [N] [--tree T] [--base REF] [--allow NAME...]` | Functions that PR N or T's commits add under `swarms/` when the same name is already defined in another file on the base, added by another of my open swarms PRs, or added to two files at once. A private or module-level function is compared with all three, and a public method only with the open PRs and the change itself, since classes share names like `run`. Exits 1 on any finding. The fix is one shared helper that every place calls, in one PR, never a new name for the copy. `publish check` runs it too. |
 | `style [N] [--tree T] [--base REF] [--all PATH...] [--only KIND]` | The style rules in the swarms `CLAUDE.md`, checked on the lines that PR N or T's commits add: a backtick in a docstring, a comment block or a divider comment, and under `swarms/` a new definition with no docstring, or with a parameter or return value that has no type. Each finding names the fix. Exits 1 on any finding. `--all` checks every line of the paths inside T, which lists old code to clean up, and `--only` keeps one kind: `backtick`, `comment`, `docstring` or `type`. |
-| `status [--out F]` | Facts, signals and a verdict hint (wait, nudge, rebase, rework, close) for every open PR, plus PRs merged in the last 24 hours. |
+| `status [--out F]` | Facts, signals and a verdict hint (wait, nudge, rebase, rework, close) for every open PR, with its target, plus PRs merged in the last 24 hours. On a target whose profile says `"ci": "none"` (the API), checks count neither for nor against a PR. A profile whose `labels.ai` is null gets no missing-label signal. The `Code PRs opened in the last 7 days` line is the mix: code PRs per target, docs PRs left out. |
 | `ci N [--repo docs] [--wait [MINUTES]]` | For each failing check on the PR, the failing tests and lint findings that the same job didn't have on the base commit the run tested, as named in its log's merge line. Only `RESULT clean` exits 0. `--wait` first waits for running jobs to finish, checking every minute for up to 20 minutes. `RESULT pending` means a job is still running, so run it again when the watch reports. `RESULT unknown` means a log named nothing or a job had no base run, so read that job yourself. |
 | `snapshot --dest DIR` | Fresh shallow clones of both repos' default branches. |
 | `scan NAME... --tree T [--docs D]` | Where each identifier appears: swarms, tests, examples, docs. |
@@ -40,7 +42,7 @@ Every command takes `--target NAME`. Without it, the target is the one whose cod
 | `kye-issues [--hours N] [--now ISO]` | Kye's issues from the last N hours (default 4) that no PR names yet. `--now` answers as of a past time, to replay a day. |
 | `outside-claims [--days N]` | Open, unassigned issues whose only open PRs come from outside contributors and are N days old or more (default 7), Kye's issues first. It leaves out an issue that a merged PR names. A daily contributor has merges on 5 or more days in the last 30, and Kye and Khalil always count. It prints who counts today. |
 | `competition TERM... [--removed REGEX] [--allow N...]` | PRs that mention the terms, whether each author is a daily contributor or an outside one, the date each PR opened, and whether each removes the same lines. |
-| `ledger sync`, `ledger add`, `ledger stats` | The outcomes ledger at `tasks/daily-opportunities/outcomes.tsv`. `add` fails for an item whose task folder holds a `DROPPED.md`, and for a source that isn't one of the `swarms-picks` step 6 forms. Variants such as "Kye issue #N" or "kyegomez/swarms#N" become `issue #N` there and in `sync`. `sync` fills the `later` column for a merged PR that Kye reverted, or whose added lines someone else's fix removed within 14 days, and `stats` counts them. `sync` also marks a listed item `taken` when someone else's PR closes its issue, and `stats` lists those with the hours from the issue to their PR. `stats --add <file>` counts other machines' ledgers too, one row per PR or item. `sync` records when each closed PR closed. When Kye closed a PR without a word, the reason column says "closed with no comment from Kye", and no later `sync` replaces a reason once it's stored. `stats` lists every closed PR with its reason. |
+| `ledger sync`, `ledger add`, `ledger stats` | The outcomes ledger at `tasks/daily-opportunities/outcomes.tsv`. `add` fails for an item whose task folder holds a `DROPPED.md`, and for a source that isn't one of the `swarms-picks` step 6 forms. Variants such as "Kye issue #N" or "kyegomez/swarms#N" become `issue #N` there and in `sync`. `sync` fills the `later` column for a merged PR that Kye reverted, or whose added lines someone else's fix removed within 14 days, and `stats` counts them. `sync` also marks a listed item `taken` when someone else's PR closes its issue, and `stats` lists those with the hours from the issue to their PR. `stats --add <file>` counts other machines' ledgers too, one row per PR or item. `sync` records when each closed PR closed. When Kye closed a PR without a word, the reason column says "closed with no comment from Kye", and no later `sync` replaces a reason once it's stored. `stats` lists every closed PR with its reason. `sync` covers every target's code and docs repos, and a repo that fails gets a `WARN` line and exit 1 while the others still sync. `stats` starts with the mix, code PRs per target over the rows it counts, whatever `--repo` picks. |
 | `ledger unexplained [--since DATE]`, `ledger reason --pr REPO#N --reason TEXT`, `ledger reason --brief LEAD --reason TEXT` | `unexplained` lists the PRs closed since the last morning status (the newest `tasks/pr-status/` file before today) that have neither a reason from Kye nor one from Khalil. `reason --pr` stores Khalil's answer for one PR. "Unknown" is stored as `unknown` and counts as answered. `reason --brief` records why an owner thread dropped a listed item, once its `DROPPED.md` is written, and marks the row `dropped`. `sync` leaves a dropped row alone, and `stats` lists the drops with their reasons. |
 | `publish init`, `approve`, `check`, `post` | The publish flow. See the `swarms-publish` skill. |
 | `open-issue DRAFT [--repo code\|docs] [--label L]` | Opens an issue in the target's code repo, or its docs repo with `--repo docs`, from a draft whose first line is the title. It refuses a placeholder, or a 🤖 line that misses what the target's profile asks of it, such as the model ID. `--label` sets a label and can be repeated. It fails and opens nothing when Khalil can't set labels on that repo, instead of opening the issue without them. When Khalil already has an open issue with that title there, it prints `EXISTS` with the URL and opens nothing, so a retry can't post twice. |
@@ -53,12 +55,14 @@ Exit 0 is success and 1 is a failed check or missing proof. Exit 2 is a gh error
 
 ## Paths
 
-The defaults are the Mac layout, from the framework profile. Set these to override them, for example on the PC:
+The defaults are the Mac layout, from each target's profile. Set these to override them, for example on the PC:
 
 | Variable | Default |
 | --- | --- |
 | `SWARMS_REPO` | `~/Documents/Programming/swarms` |
 | `SWARMS_DOCS_REPO` | `~/Documents/Programming/swarms-framework-docs` |
+| `SWARMS_API_REPO` | `~/Documents/Programming/Swarms-API` |
+| `SWARMS_API_DOCS_REPO` | `~/Documents/Programming/swarms-api-docs` |
 | `SWARMS_TASKS` | `$SWARMS_REPO/tasks` |
 
 ## Limits
