@@ -888,6 +888,33 @@ def mix_text(counts: dict[str, int]) -> str:
     return ", ".join(f"{name} {n} ({n / total:.0%})" if total else f"{name} 0" for name, n in counts.items())
 
 
+MIX_GOAL = {"framework": 6, "api": 4}  # the mix's goal, code PRs per target in every 10 (spec #43, section 5)
+
+
+def lead_slots(found: dict[str, int], total: int = 10) -> tuple[dict[str, int], list[str]]:
+    """Shortlist slots per target, reserved by MIX_GOAL, given how many real leads each target has.
+
+    A target with too few leads gives its spare slots to the others, in MIX_GOAL order. The notes say
+    which target fell short and who filled its slots, for the report.
+    """
+    goal = sum(MIX_GOAL.values())
+    reserved = {t: total * MIX_GOAL.get(t, 0) // goal for t in found}
+    reserved[max(reserved, key=lambda t: MIX_GOAL.get(t, 0))] += total - sum(reserved.values())
+    slots = {t: min(n, reserved[t]) for t, n in found.items()}
+    notes = [f"{t} had {found[t]} real lead{'s' * (found[t] != 1)} for its {reserved[t]} slots."
+             for t in found if found[t] < reserved[t]]
+    spare = total - sum(slots.values())
+    for t in sorted(found, key=lambda t: -MIX_GOAL.get(t, 0)):
+        extra = min(spare, found[t] - slots[t])
+        if extra > 0:
+            slots[t] += extra
+            spare -= extra
+            notes.append(f"{t} leads fill the {extra} left over.")
+    if spare:
+        notes.append(f"The shortlist has {total - spare} items, not {total}.")
+    return slots, notes
+
+
 def collect_status(workers: int = 4) -> dict:
     errors: list[str] = []
     try:
@@ -2870,13 +2897,15 @@ def cmd_merged(a):
             print(f"  {', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''}")
 
 
-def unclaimed_issues(hours: float, now: dt.datetime) -> list[dict]:
-    """Kye's issues opened in the hours before now that no PR, open or closed, named by then."""
+def unclaimed_issues(hours: float, now: dt.datetime, profile: dict | None = None) -> list[dict]:
+    """Kye's issues in a target's code repo (the active one by default), opened in the hours before now,
+    that no PR, open or closed, named by then."""
+    repo, maintainer = (profile["code"]["repo"], profile["maintainer"]) if profile else (SWARMS, MAINTAINER)
     since = now - dt.timedelta(hours=hours)
     stamp = since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    issues = gh("issue", "list", "--repo", SWARMS, "--author", MAINTAINER, "--state", "all", "--limit", "200",
+    issues = gh("issue", "list", "--repo", repo, "--author", maintainer, "--state", "all", "--limit", "200",
                 "--search", f"created:>={stamp}", "--json", "number,title,url,createdAt,closedAt") or []
-    prs = gh("pr", "list", "--repo", SWARMS, "--state", "all", "--limit", "500", "--search", f"created:>={stamp}",
+    prs = gh("pr", "list", "--repo", repo, "--state", "all", "--limit", "500", "--search", f"created:>={stamp}",
              "--json", "number,title,body,createdAt") or []
     named = set().union(*(issue_refs(p) for p in prs if parse_ts(p["createdAt"]) <= now))
     out = []
@@ -2933,15 +2962,58 @@ def outside_claims(now: dt.datetime, min_age: float, team: set[str]) -> list[dic
     return sorted(out, key=lambda i: (i["author"]["login"] != MAINTAINER, -i["number"]))
 
 
+def open_kye_issues(profile: dict) -> list[dict]:
+    """The maintainer's open, unassigned issues in a target's code repo, newest first, each with the open PRs naming it.
+
+    Picks takes API leads from these first (spec #43, section 5). A PR naming an issue doesn't drop it,
+    since the smaller PR tends to win; the lead weighs it.
+    """
+    repo = profile["code"]["repo"]
+    issues = gh("issue", "list", "--repo", repo, "--author", profile["maintainer"], "--state", "open", "--limit", "200",
+                "--json", "number,title,url,createdAt,labels,assignees") or []
+    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "500",
+             "--json", "number,title,body,author,createdAt,additions,deletions") or []
+    out = [{**i, "prs": [p for p in prs if i["number"] in issue_refs(p)]} for i in issues if not i["assignees"]]
+    return sorted(out, key=lambda i: -i["number"])
+
+
+def cmd_kye_open(a):
+    now = now_utc()
+    found = open_kye_issues(a.profile)
+    print(f"# {len(found)} open, unassigned issues by {a.profile['maintainer']} in {a.profile['code']['repo']}, newest first")
+    for i in found:
+        labels = ", ".join(lab["name"] for lab in i["labels"])
+        print(f"#{i['number']} {(now - parse_ts(i['createdAt'])).days} days old  {i['title']}"
+              f"{f'  [{labels}]' if labels else ''}  <{i['url']}>")
+        for p in i["prs"]:
+            print(f"  named by #{p['number']} by {p['author']['login']}, opened {p['createdAt'][:10]} "
+                  f"(+{p['additions']}/-{p['deletions']})")
+
+
+def cmd_slots(a):
+    found = {}
+    for pair in a.found:
+        name, _, n = pair.partition("=")
+        if name not in PROFILES or not n.isdigit():
+            raise SystemExit(f"FAIL {pair!r} isn't TARGET=N with a known target ({', '.join(PROFILES)})")
+        found[name] = int(n)
+    slots, notes = lead_slots({**{t: 0 for t in PROFILES}, **found}, a.total)
+    for name, n in slots.items():
+        print(f"{name}: {n} slots")
+    for note in notes:
+        print(f"INFO {note}")
+
+
 def cmd_kye_issues(a):
     now = parse_ts(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
         now = now.astimezone()
-    found = unclaimed_issues(a.hours, now)
-    print(f"# {len(found)} of Kye's issues from the last {a.hours:g} hours that no PR names yet")
-    for i in found:
+    found = [(p["code"]["repo"], i) for p in PROFILES.values() for i in unclaimed_issues(a.hours, now, p)]
+    print(f"# {len(found)} of Kye's issues from the last {a.hours:g} hours that no PR names yet, "
+          f"in {', '.join(p['code']['repo'] for p in PROFILES.values())}")
+    for repo, i in found:
         age = (now - parse_ts(i["createdAt"])).total_seconds() / 3600
-        print(f"#{i['number']} {age:.1f} h old  {i['title']}  <{i['url']}>")
+        print(f"{repo}#{i['number']} {age:.1f} h old  {i['title']}  <{i['url']}>")
 
 
 def cmd_outside_claims(a):
@@ -3485,6 +3557,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hours", type=float, default=4)
     p.add_argument("--now", help="answer as of this ISO time instead, to replay a past day")
     p.set_defaults(func=cmd_kye_issues)
+
+    p = sub.add_parser("kye-open", help="Kye's open, unassigned issues in the target's code repo, with the PRs naming them")
+    p.set_defaults(func=cmd_kye_open)
+
+    p = sub.add_parser("slots", help="shortlist slots per target by the mix, given each target's real leads")
+    p.add_argument("found", nargs="+", metavar="TARGET=N", help="real leads found per target, such as api=2 framework=12")
+    p.add_argument("--total", type=int, default=10, help="shortlist size")
+    p.set_defaults(func=cmd_slots)
 
     p = sub.add_parser("outside-claims", help="open issues whose only open PRs are old ones from outside contributors")
     p.add_argument("--days", type=float, default=7, help="days an outside PR stays open before it stops counting")
