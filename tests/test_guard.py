@@ -109,6 +109,67 @@ class Guard(unittest.TestCase):
         two = "git -C . push origin HEAD:b\ngit push origin HEAD:a  # budget-override: why"
         self.assertIn("test-budget", guard.check(two, self.wt))
         self.assertEqual(guard.check("git push origin main", self.other), "")
+        self.assertIn("default branch", guard.check("git push upstream HEAD:master  # budget-override: why", self.wt))
+
+
+class ApiGuard(unittest.TestCase):
+    """The same rules on throwaway repos with Swarms-API and swarms-api-docs remotes."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name).resolve()
+        cls.main, cls.docs, cls.wt, cls.bare = root / "api", root / "docs", root / "wt", root / "bare"
+        for d, remote, url in ((cls.main, "upstream", "git@github.com:The-Swarm-Corporation/Swarms-API.git"),
+                               (cls.docs, "origin", "https://github.com/The-Swarm-Corporation/swarms-api-docs"),
+                               (cls.bare, "", "")):
+            d.mkdir()
+            git(d, "init", "-q", "-b", "main")
+            if remote:
+                git(d, "remote", "add", remote, url)
+            git(d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        git(cls.main, "worktree", "add", "-q", "-b", "fix", str(cls.wt))
+        cls.docs_wt = root / "docs-wt"
+        git(cls.docs, "branch", "-q", "dev")
+        git(cls.docs, "worktree", "add", "-q", str(cls.docs_wt), "dev")
+        (cls.bare / "api").mkdir()
+        (cls.bare / "api/deductions_utils.py").write_text("", encoding="utf-8")  # the marker, with no remote
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_main_clones_allow_only_fetch_and_worktree(self):
+        self.assertIn("main clone", guard.check("git checkout -b fix", self.main))
+        self.assertIn("main clone", guard.check("git pull", self.docs))
+        self.assertEqual(guard.check("git fetch upstream main", self.main), "")
+        self.assertEqual(guard.check("git log -1", self.docs), "")
+        self.assertEqual(guard.check("git commit -m x", self.wt), "")
+
+    def test_gh_create_on_either_repo(self):
+        self.assertIn("publish", guard.check("gh pr create -R The-Swarm-Corporation/Swarms-API --fill", self.bare))
+        self.assertIn("open-issue", guard.check("gh issue create -t x", self.docs))
+        self.assertIn("publish", guard.check("gh pr create --fill", self.wt))
+
+    def test_push_to_the_default_branch(self):
+        override, blocked = "  # budget-override: why", "default branch"
+        self.assertIn(blocked, guard.check("git push upstream HEAD:main" + override, self.wt))
+        self.assertIn(blocked, guard.check("git push -o ci.skip upstream +HEAD:refs/heads/main" + override, self.wt))
+        self.assertIn(blocked, guard.check("git -C wt push git@github.com:The-Swarm-Corporation/Swarms-API main",
+                                           self.wt.parent))
+        self.assertIn(blocked, guard.check("git push origin --delete main", self.docs_wt))
+        self.assertIn(blocked, guard.check("git push --all origin", self.docs_wt))
+        self.assertEqual(guard.check("git push origin dev", self.docs_wt), "")
+        self.assertEqual(guard.check("git push upstream HEAD:refs/heads/fix" + override, self.wt), "")
+
+    def test_python_in_an_api_tree_goes_through_run(self):
+        for tree in (self.wt, self.bare):
+            self.assertIn("swarms.py run", guard.check("python3 -m pytest tests/unit -q", tree))
+            self.assertIn("swarms.py run", guard.check("pytest -q", tree))
+            self.assertIn("swarms.py run", guard.check('python -c "from api.api import app"', tree))
+            self.assertIn("swarms.py run", guard.check("python -m uvicorn api.api:app", tree))
+            self.assertEqual(guard.check('python -c "import apispec, json"', tree), "")
+            self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {tree} -- pytest tests/unit", tree), "")
 
 
 if __name__ == "__main__":
