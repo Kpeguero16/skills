@@ -19,7 +19,7 @@ Every command takes `--target NAME`. Without it, the target is the one whose cod
 
 | Command | What it does |
 | --- | --- |
-| `doctor` | Read-only checks: gh login and rate limits, both clones and their remotes, the venv, the tasks folder. Run it first when anything looks off. |
+| `doctor` | Read-only checks: gh login and rate limits, both clones and their remotes, the venv, and the tasks root, which fails unless it's a clone of `Kpeguero16/swarms-tasks`. Run it first when anything looks off. |
 | `today [--date D]` | The local-midnight range for `gh search --created`. Each end gets its own UTC offset, so DST days work. |
 | `discord [--date D] [--out F]` | The Discord list of PRs opened that day, escaped, with the character count on stderr. |
 | `prs-today --out DIR [--date D]` | Facts JSON for each PR opened that day, one file per PR. |
@@ -40,8 +40,10 @@ Every command takes `--target NAME`. Without it, the target is the one whose cod
 | `kye-issues [--hours N] [--now ISO]` | Kye's issues from the last N hours (default 4) that no PR names yet. `--now` answers as of a past time, to replay a day. |
 | `outside-claims [--days N]` | Open, unassigned issues whose only open PRs come from outside contributors and are N days old or more (default 7), Kye's issues first. It leaves out an issue that a merged PR names. A daily contributor has merges on 5 or more days in the last 30, and Kye and Khalil always count. It prints who counts today. |
 | `competition TERM... [--removed REGEX] [--allow N...]` | PRs that mention the terms, whether each author is a daily contributor or an outside one, the date each PR opened, and whether each removes the same lines. |
-| `ledger sync`, `ledger add`, `ledger stats` | The outcomes ledger at `tasks/daily-opportunities/outcomes.tsv`. `add` fails for an item whose task folder holds a `DROPPED.md`, and for a source that isn't one of the `swarms-picks` step 6 forms. Variants such as "Kye issue #N" or "kyegomez/swarms#N" become `issue #N` there and in `sync`. `sync` fills the `later` column for a merged PR that Kye reverted, or whose added lines someone else's fix removed within 14 days, and `stats` counts them. `sync` also marks a listed item `taken` when someone else's PR closes its issue, and `stats` lists those with the hours from the issue to their PR. `stats --add <file>` counts other machines' ledgers too, one row per PR or item. `sync` records when each closed PR closed. When Kye closed a PR without a word, the reason column says "closed with no comment from Kye", and no later `sync` replaces a reason once it's stored. `stats` lists every closed PR with its reason. |
-| `ledger unexplained [--since DATE]`, `ledger reason --pr REPO#N --reason TEXT`, `ledger reason --brief LEAD --reason TEXT` | `unexplained` lists the PRs closed since the last morning status (the newest `tasks/pr-status/` file before today) that have neither a reason from Kye nor one from Khalil. `reason --pr` stores Khalil's answer for one PR. "Unknown" is stored as `unknown` and counts as answered. `reason --brief` records why an owner thread dropped a listed item, once its `DROPPED.md` is written, and marks the row `dropped`. `sync` leaves a dropped row alone, and `stats` lists the drops with their reasons. |
+| `ledger sync`, `ledger add`, `ledger stats` | The outcomes ledger, kept in the tasks repo as described under Records. `--ledger FILE` uses that one file instead, with no git. `add` fails for an item whose task folder holds a `DROPPED.md`, and for a source that isn't one of the `swarms-picks` step 6 forms. Variants such as "Kye issue #N" or "kyegomez/swarms#N" become `issue #N` there and in `sync`. `sync` fills the `later` column for a merged PR that Kye reverted, or whose added lines someone else's fix removed within 14 days, and `stats` counts them. `sync` also marks a listed item `taken` when someone else's PR closes its issue, and `stats` lists those with the hours from the issue to their PR. `stats --add <file>` also counts a ledger file from outside the tasks repo, one row per PR or item. `sync` records when each closed PR closed. When Kye closed a PR without a word, the reason column says "closed with no comment from Kye", and no later `sync` replaces a reason once it's stored. `stats` lists every closed PR with its reason. |
+| `ledger unexplained [--since DATE]`, `ledger reason --pr REPO#N --reason TEXT`, `ledger reason --brief LEAD --reason TEXT` | `unexplained` lists the PRs closed since the last morning status (the newest `pr-status/` file in the tasks root before today) that have neither a reason from Kye nor one from Khalil. `reason --pr` stores Khalil's answer for one PR. "Unknown" is stored as `unknown` and counts as answered. `reason --brief` records why an owner thread dropped a listed item, once its `DROPPED.md` is written, and marks the row `dropped`. `sync` leaves a dropped row alone, and `stats` lists the drops with their reasons. |
+| `tasks pull`, `tasks sync [-m MESSAGE]` | `pull` commits whatever is lying in the tasks root, then rebases it on the remote. `sync` commits and pushes. Run `sync` after writing reports, leads, specs or PR text by hand, and `pull` before reading them. |
+| `tasks migrate --source OLD [--ledger-only]` | Runs once per machine. It copies the old tasks folder into the tasks root, leaving behind files over 2 MB and git checkouts, and lists what stayed. Its `daily-opportunities/outcomes.tsv` becomes this machine's ledger file, each row's target taken from its PR's repo. `--ledger-only` moves only the ledger, for a second machine. |
 | `publish init`, `approve`, `check`, `post` | The publish flow. See the `swarms-publish` skill. |
 | `open-issue DRAFT` | Opens a swarms issue from a draft whose first line is the title. It refuses a placeholder or a missing 🤖 line. When Khalil already has an open issue with that title, it prints `EXISTS` with the URL and opens nothing, so a retry can't post twice. |
 | `lint FILE... [--discord]` | Em dashes, curly quotes and unslop's rule 7 words. `--discord` adds the 2,000-character limit. |
@@ -59,7 +61,16 @@ The defaults are the Mac layout, from the framework profile. Set these to overri
 | --- | --- |
 | `SWARMS_REPO` | `~/Documents/Programming/swarms` |
 | `SWARMS_DOCS_REPO` | `~/Documents/Programming/swarms-framework-docs` |
-| `SWARMS_TASKS` | `$SWARMS_REPO/tasks` |
+| `SWARMS_TASKS` | `~/Documents/Programming/swarms-tasks`, a clone of `Kpeguero16/swarms-tasks` |
+| `SWARMS_MACHINE` | `mac` on macOS, `pc` on Windows. It names this machine's ledger file. |
+
+## Records
+
+The tasks root is a clone of the private repo `Kpeguero16/swarms-tasks`, one per machine. It holds the reports, leads, specs, PR text, evidence and the ledger. swarms.py pulls before it reads them, and it commits and pushes after it writes, holding a lock so two commands on one machine take turns. When the other machine pushed first, it rebases and pushes again. A push that still fails prints a `WARN` and leaves the commit for the next write to send. A rebase that stops on a conflict means both machines edited the same file. It aborts the rebase and fails, so fix that file by hand in the tasks root.
+
+Each machine writes only its own ledger file, `ledger/<machine>.tsv`, so the two machines never edit the same lines. Reads take the union of all the files. When two files hold the same PR or item, the copy with the newer `updated` stamp wins, and the older copy fills its empty columns. The `target` column names the profile whose code or docs repo holds the PR. A row with no PR gets the active target.
+
+Files over 2 MB, such as full test logs, never go into the repo. They stay on the machine that wrote them, listed in `.git/info/exclude`.
 
 ## Limits
 

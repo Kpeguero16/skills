@@ -58,6 +58,17 @@ class Guard(unittest.TestCase):
         self.assertEqual(guard.check("git checkout -b fix", self.wt), "")
         self.assertEqual(guard.check("git checkout main", self.other), "")
 
+    def test_git_runs_in_the_tasks_repo_even_inside_a_main_clone(self):
+        tasks = self.main / "tasks"
+        tasks.mkdir()
+        self.addCleanup(__import__("shutil").rmtree, tasks)
+        git(tasks, "init", "-q")
+        git(tasks, "remote", "add", "origin", "https://github.com/Kpeguero16/swarms-tasks.git")
+        for command in ("git add -A", "git commit -qm x", "git pull --rebase", "git push origin main"):
+            self.assertEqual(guard.check(command, tasks), "")
+        self.assertIn("main clone", guard.check("git -C .. add -A", tasks))
+        self.assertIn("stash", guard.check("git stash", tasks))
+
     def test_gh_merge_and_create_on_swarms(self):
         self.assertIn("Kye", guard.check("gh pr merge 3900 --repo kyegomez/swarms", self.other))
         self.assertIn("publish", guard.check("gh pr create --fill", self.wt))

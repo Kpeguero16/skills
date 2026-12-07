@@ -5,6 +5,8 @@ The targets and their repos come from swarms/profiles/ in this clone.
 
 - `git stash` anywhere, except `stash list` and `stash show`. Other sessions share the stash.
 - In a main clone of a target's code or docs repo, any git but `fetch`, `worktree` and read-only commands.
+  Git in the tasks repo is allowed, even where its clone sits inside a main clone, since its own remote is
+  `Kpeguero16/swarms-tasks`.
 - `gh pr merge` on a target's repos. Kye merges.
 - `gh pr create` and `gh issue create` on those repos. They go out through `swarms.py publish` and `open-issue`.
 - pytest, uv, or python that imports the target's package or runs a script, inside a target's code tree,

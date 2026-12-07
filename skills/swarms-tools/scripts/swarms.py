@@ -12,12 +12,14 @@ import argparse
 import ast
 import collections
 import concurrent.futures as cf
+import contextlib
 import datetime as dt
 import hashlib
 import io
 import json
 import os
 import platform
+import random
 import re
 import shutil
 import statistics
@@ -110,20 +112,32 @@ def clone_for(repo: str) -> Path:
     return swarms_clone() if repo == SWARMS else docs_clone()
 
 
+TASKS_REPO = f"{USER}/swarms-tasks"  # private; one clone per machine
+
+
 def tasks_dir() -> Path:
-    return Path(os.environ.get("SWARMS_TASKS") or swarms_clone() / "tasks").expanduser()
+    """The tasks root: a clone of TASKS_REPO holding reports, leads, specs, PR text, evidence and the ledger."""
+    return _home_path("SWARMS_TASKS", "Documents/Programming/swarms-tasks")
+
+
+def machine() -> str:
+    """This machine's name, which names its ledger file."""
+    system = platform.system()
+    return os.environ.get("SWARMS_MACHINE") or {"Darwin": "mac", "Windows": "pc"}.get(system, system.lower())
 
 
 def dropped_note(brief: str | None) -> Path | None:
     """The DROPPED.md an owner thread left in the task folder of this brief's item, if there is one."""
     if not brief:
         return None
+    tasks_pull()
     note = tasks_dir() / re.sub(r"^\d+-", "", Path(brief).stem) / "DROPPED.md"
     return note if note.is_file() else None
 
 
 def ledger_path() -> Path:
-    return tasks_dir() / "daily-opportunities" / "outcomes.tsv"
+    """This machine's ledger file. ledger_rows() reads every machine's file as one ledger."""
+    return tasks_dir() / "ledger" / f"{machine()}.tsv"
 
 
 def venv_python() -> Path:
@@ -841,7 +855,7 @@ def collect_status(workers: int = 4) -> dict:
 # ---------------------------------------------------------------- ledger
 
 LEDGER_COLUMNS = ["listed", "item", "source", "type", "est_lines", "pr", "opened", "lines",
-                  "state", "merged", "hours", "reason", "brief", "later", "closed"]
+                  "state", "merged", "hours", "reason", "brief", "later", "closed", "target", "updated"]
 # sync writes this when Kye closed a PR without a word; the morning status asks Khalil for the reason.
 NO_COMMENT = "closed with no comment from Kye"
 
@@ -892,6 +906,190 @@ def write_ledger(path: Path, rows: list[dict]) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+# ---------------------------------------------------------------- tasks repo
+
+# swarms.py pulls the tasks clone before it reads and commits and pushes after it writes. Each machine writes
+# only its own ledger file, so two machines' commits never touch the same lines and a rejected push is
+# fixed by a rebase and another push.
+
+class TasksSyncError(RuntimeError):
+    pass
+
+
+TASKS_MAX_BYTES = 2_000_000  # bigger files, such as full test logs, stay on the machine that wrote them
+STALE_LOCK = 1800  # seconds; a lock this old belongs to a swarms.py that died
+_HELD: dict[Path, int] = {}  # lock depth per tasks root, so a write inside a write doesn't wait on itself
+_PULLED: set[Path] = set()
+
+
+def is_clone(root: Path) -> bool:
+    return (root / ".git").exists()
+
+
+def tasks_git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+@contextlib.contextmanager
+def tasks_lock(root: Path, wait: float = 300):
+    """One swarms.py at a time in a tasks root on this machine."""
+    root = root.resolve()
+    if _HELD.get(root):
+        _HELD[root] += 1
+        try:
+            yield
+        finally:
+            _HELD[root] -= 1
+        return
+    lock = root / ".git" / "swarms.lock" if (root / ".git").is_dir() else root / ".swarms.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - lock.stat().st_mtime > STALE_LOCK:
+                    lock.unlink()
+                    continue
+            if time.monotonic() > deadline:
+                raise TasksSyncError(f"{lock} was held for {wait:.0f}s. Delete it if no swarms.py is running.")
+            time.sleep(0.1)
+    _HELD[root] = 1
+    try:
+        yield
+    finally:
+        _HELD.pop(root, None)
+        lock.unlink(missing_ok=True)
+
+
+def gitignore_escape(path: str) -> str:
+    return "/" + re.sub(r"([\\\[\]*?!# ])", r"\\\1", path)
+
+
+def commit_all(root: Path, message: str) -> bool:
+    """Commit every change under the root, leaving out files over TASKS_MAX_BYTES. Returns whether it committed."""
+    tasks_git(root, "add", "-A")
+    staged = tasks_git(root, "diff", "--cached", "--name-only", "-z", "--diff-filter=AM").stdout.split("\0")
+    big = [f for f in staged if f and (root / f).is_file() and (root / f).stat().st_size > TASKS_MAX_BYTES]
+    if big:
+        for f in big:
+            tasks_git(root, "rm", "-q", "--cached", "--", f)
+        exclude = root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as out:
+            out.write("".join(gitignore_escape(f) + "\n" for f in big))
+        print(f"WARN tasks: {len(big)} files over {TASKS_MAX_BYTES // 1_000_000} MB stay on {machine()} only: "
+              + ", ".join(big[:5]) + (" ..." if len(big) > 5 else ""), file=sys.stderr)
+    if tasks_git(root, "diff", "--cached", "--quiet").returncode == 0:
+        return False
+    done = tasks_git(root, "commit", "-q", "-m", message)
+    if done.returncode:
+        raise TasksSyncError(f"tasks: git commit failed in {root}: {(done.stdout + done.stderr).strip()}")
+    return True
+
+
+def rebase_on_remote(root: Path) -> None:
+    if tasks_git(root, "rev-parse", "-q", "--verify", "@{u}").returncode:
+        return  # the remote branch doesn't exist yet
+    done = tasks_git(root, "rebase", "-q", "@{u}")
+    if done.returncode:
+        tasks_git(root, "rebase", "--abort")
+        raise TasksSyncError(f"tasks: this machine and {TASKS_REPO} changed the same file, so the rebase in {root} "
+                             f"stopped. Resolve it there by hand.\n{(done.stdout + done.stderr).strip()}")
+
+
+def tasks_pull(root: Path | None = None, again: bool = False) -> None:
+    """Commit what's lying in the tasks clone, then rebase it on the remote. Once per process unless again."""
+    root = (root or tasks_dir()).resolve()
+    if not is_clone(root) or (root in _PULLED and not again):
+        return
+    with tasks_lock(root):
+        commit_all(root, f"Files written on {machine()}")
+        fetched = tasks_git(root, "fetch", "-q", "origin")
+        if fetched.returncode:
+            print(f"WARN tasks: couldn't fetch, so {root} reads its last copy: {fetched.stderr.strip()}",
+                  file=sys.stderr)
+            return
+        rebase_on_remote(root)
+    _PULLED.add(root)
+
+
+def tasks_push(root: Path, tries: int = 5) -> bool:
+    """Push the tasks clone. A rejected push is rebased on the remote and pushed again."""
+    if tasks_git(root, "rev-list", "--count", "@{u}..HEAD").stdout.strip() == "0":
+        return True
+    for attempt in range(tries):
+        done = tasks_git(root, "push", "-q", "-u", "origin", "HEAD")
+        if done.returncode == 0:
+            return True
+        if not re.search(r"rejected|fetch first|non-fast-forward", done.stderr):
+            break
+        time.sleep(random.uniform(0, 0.3 * (attempt + 1)))
+        tasks_git(root, "fetch", "-q", "origin")
+        rebase_on_remote(root)
+    print(f"WARN tasks: committed in {root} but not pushed; the next write sends it. "
+          f"{(done.stdout + done.stderr).strip()}", file=sys.stderr)
+    return False
+
+
+@contextlib.contextmanager
+def tasks_write(message: str):
+    """Hold the lock and pull, yield the tasks root, then commit everything under it and push."""
+    root = tasks_dir()
+    if not root.exists() and not os.environ.get("SWARMS_TASKS"):  # a plain folder there would block the clone
+        raise TasksSyncError(f"no tasks root at {root}. Clone {TASKS_REPO} there, or set SWARMS_TASKS.")
+    root.mkdir(parents=True, exist_ok=True)
+    with tasks_lock(root):
+        tasks_pull(root, again=True)
+        yield root
+        if is_clone(root):
+            commit_all(root, message)
+            tasks_push(root)
+
+
+def ledger_files() -> list[Path]:
+    """Every machine's ledger file, this machine's first."""
+    mine = ledger_path()
+    return sorted(mine.parent.glob("*.tsv"), key=lambda f: (f != mine, f.name))
+
+
+def ledger_rows() -> list[dict]:
+    """The ledger: every machine's file, pulled first, as one list of rows."""
+    tasks_pull()
+    return ledger_union([read_ledger(f) for f in ledger_files()])
+
+
+def row_signature(row: dict) -> tuple:
+    return tuple(clean_cell(row.get(c)) for c in LEDGER_COLUMNS if c != "updated")
+
+
+@contextlib.contextmanager
+def ledger_edit(message: str, path: Path | None = None):
+    """Yield the ledger's rows to change in place, then write them to this machine's file, commit and push.
+    Changed and new rows get a fresh `updated` stamp. With `path`, that one file: no union and no git."""
+    if path is not None:
+        rows = read_ledger(path)
+        yield rows
+        write_ledger(path, rows)
+        return
+    with tasks_write(message):
+        rows = ledger_union([read_ledger(f) for f in ledger_files()])
+        before = {id(r): row_signature(r) for r in rows}
+        yield rows
+        stamp = now_utc().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        changed = {id(r) for r in rows} != set(before) or not ledger_path().exists()
+        for row in rows:
+            row["target"] = row.get("target") or target_of(row)
+            if before.get(id(row)) != row_signature(row):
+                row["updated"] = stamp
+                changed = True
+        if changed:
+            write_ledger(ledger_path(), rows)
 
 
 PICK_FIELDS = ("listed", "item", "source", "est_lines")
@@ -964,24 +1162,61 @@ def ledger_upsert(rows: list[dict], **fields) -> dict:
 GITHUB_FIELDS = ("pr", "type", "opened", "lines", "state", "merged", "hours", "later", "reason", "closed")
 
 
+def same_row(rows: list[dict], other: dict) -> dict | None:
+    """The row in `rows` that records the same PR or item as `other`."""
+    issue = re.fullmatch(r"issue #\d+", other.get("source") or "")
+    return next((r for r in rows if other.get("pr") and r.get("pr") == other["pr"]), None) or next(
+        (r for r in rows if not (r.get("pr") and other.get("pr")) and (
+            (other.get("item") and r.get("item") == other["item"])
+            or (issue and not r.get("pr") and not other.get("pr") and r.get("source") == other["source"]))), None)
+
+
+def fill_row(row: dict, other: dict) -> None:
+    """Fill the row's gaps from another copy of it; a pick takes the GitHub columns of its PR."""
+    if not row.get("pr") and (other.get("pr") or other.get("state") == "taken"):
+        row.update({k: other[k] for k in GITHUB_FIELDS if other.get(k)})
+    for key, value in other.items():
+        if value and (not row.get(key) or (key == "source" and row[key] == "unknown")):
+            row[key] = value
+
+
 def merge_ledgers(rows: list[dict], others: list[dict]) -> list[dict]:
     """This ledger plus another machine's: one row per PR or item, each gap filled from either copy."""
     out = [dict(r) for r in rows]
     for other in others:
-        issue = re.fullmatch(r"issue #\d+", other.get("source") or "")
-        row = next((r for r in out if other.get("pr") and r.get("pr") == other["pr"]), None) or next(
-            (r for r in out if not (r.get("pr") and other.get("pr")) and (
-                (other.get("item") and r.get("item") == other["item"])
-                or (issue and not r.get("pr") and not other.get("pr") and r.get("source") == other["source"]))), None)
+        row = same_row(out, other)
         if row is None:
             out.append(dict(other))
-            continue
-        if not row.get("pr") and (other.get("pr") or other.get("state") == "taken"):
-            row.update({k: other[k] for k in GITHUB_FIELDS if other.get(k)})
-        for key, value in other.items():
-            if value and (not row.get(key) or (key == "source" and row[key] == "unknown")):
-                row[key] = value
+        else:
+            fill_row(row, other)
     return out
+
+
+def target_of(row: dict) -> str:
+    """The target whose code or docs repo the row's PR is in; a row with no PR belongs to the active target."""
+    repo = (row.get("pr") or "").partition("#")[0].lower()
+    return next((name for name, p in PROFILES.items()
+                 if repo and repo in (p["code"]["repo"].lower(), p["docs"]["repo"].lower())), TARGET["name"])
+
+
+def ledger_union(tables: list[list[dict]]) -> list[dict]:
+    """Every machine's ledger file as one ledger. Each row is its newest copy (by `updated`), with gaps filled
+    from older copies in other files. Rows of one file are never merged with each other."""
+    copies = sorted(((r.get("updated") or "", i, r) for i, rows in enumerate(tables) for r in rows),
+                    key=lambda c: c[0], reverse=True)
+    out, files = [], {}  # files[id(row)]: the files that row has a copy from
+    for _, i, other in copies:
+        row = same_row([r for r in out if i not in files[id(r)]], other)
+        if row is None:
+            row = dict(other)
+            out.append(row)
+            files[id(row)] = set()
+        else:
+            fill_row(row, other)
+        files[id(row)].add(i)
+    for row in out:
+        row["target"] = row.get("target") or target_of(row)
+    return sorted(out, key=lambda r: (r.get("listed") or "", r.get("opened") or "", r.get("pr") or ""))
 
 
 def taken_by_others(rows: list[dict], since: dt.date) -> int:
@@ -1060,8 +1295,13 @@ def undone_later(mine: list[dict], merged: list[dict], diffs_of) -> dict[int, st
     return out
 
 
-def ledger_sync(path: Path, since: dt.date | None) -> tuple[int, int]:
-    rows = read_ledger(path)
+def ledger_sync(path: Path | None, since: dt.date | None) -> tuple[int, int]:
+    """Bring the ledger up to date with GitHub: the tasks repo's ledger, or the one file at `path`."""
+    with ledger_edit("ledger sync", path) as rows:
+        return sync_rows(rows, since)
+
+
+def sync_rows(rows: list[dict], since: dt.date | None) -> tuple[int, int]:
     follow_from = since or dt.date.today() - dt.timedelta(days=FOLLOW_UP_DAYS + 1)
     if since is None:
         dates = [r["listed"] for r in rows if r.get("listed")] + [r["opened"][:10] for r in rows if r.get("opened")]
@@ -1119,7 +1359,6 @@ def ledger_sync(path: Path, since: dt.date | None) -> tuple[int, int]:
             updated += 1
     updated += taken_by_others(rows, follow_from)
     rows.sort(key=lambda r: (r.get("listed", ""), r.get("opened", ""), r.get("pr", "")))
-    write_ledger(path, rows)
     return added, updated
 
 
@@ -1175,6 +1414,7 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
 
 def last_status() -> dt.date:
     """The day of the last morning status before today, from tasks/pr-status; yesterday when there is none."""
+    tasks_pull()
     today = dt.date.today()
     days = [dt.date.fromisoformat(f.stem) for f in (tasks_dir() / "pr-status").glob("????-??-??.*")
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)]
@@ -1905,18 +2145,17 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
 
 def record_post(m: dict, posted: dict[str, dict]) -> None:
     """The ledger row for the lead PR, written as soon as it exists."""
-    path = ledger_path()
-    rows = read_ledger(path)
     first = m["prs"][0]
     lead = posted[first["id"]]
-    ledger_upsert(rows, item=m.get("item") or lead["title"], pr=f"{first['repo']}#{lead['number']}",
-                  brief=m.get("brief"), source=m.get("source"), type=pr_type(lead["title"]),
-                  est_lines=m.get("est_lines"), listed=m.get("listed"), state="open",
-                  opened=local(now_utc()))
+    pr = f"{first['repo']}#{lead['number']}"
     try:
-        write_ledger(path, rows)
-        print(f"LEDGER {path}")
-    except OSError as e:
+        with ledger_edit(f"Posted {pr}") as rows:
+            ledger_upsert(rows, item=m.get("item") or lead["title"], pr=pr,
+                          brief=m.get("brief"), source=m.get("source"), type=pr_type(lead["title"]),
+                          est_lines=m.get("est_lines"), listed=m.get("listed"), state="open",
+                          opened=local(now_utc()))
+        print(f"LEDGER {ledger_path()}")
+    except (OSError, TasksSyncError) as e:
         print(f"WARN ledger not written: {e}")
 
 
@@ -2226,10 +2465,10 @@ def cmd_status(a):
 
 
 def cmd_ledger(a):
-    path = Path(a.ledger) if a.ledger else ledger_path()
+    path = Path(a.ledger) if a.ledger else None  # --ledger: that one file, outside the tasks repo
     if a.action == "sync":
         added, updated = ledger_sync(path, dt.date.fromisoformat(a.since) if a.since else None)
-        print(f"{path}: {added} rows added, {updated} updated")
+        print(f"{path or ledger_path()}: {added} rows added, {updated} updated")
     elif a.action == "add":
         if a.source and not source_form(a.source):
             raise SystemExit(f"FAIL source {a.source!r} isn't one of the swarms-picks forms: "
@@ -2239,33 +2478,31 @@ def cmd_ledger(a):
         if note and not a.pr:
             raise SystemExit(f"FAIL this item was dropped before, for the reason in {note}. "
                              "Take it out of the report and delete its brief, unless that reason is gone.")
-        rows = read_ledger(path)
-        row = ledger_upsert(rows, listed=a.listed or dt.date.today().isoformat(), item=a.item, source=a.source,
-                            type=a.type or pr_type(a.item or ""), est_lines=a.est, pr=a.pr, brief=a.brief,
-                            state="listed" if not a.pr else None)
-        write_ledger(path, rows)
+        with ledger_edit(f"Listed {a.item or a.pr}", path) as rows:
+            row = ledger_upsert(rows, listed=a.listed or dt.date.today().isoformat(), item=a.item, source=a.source,
+                                type=a.type or pr_type(a.item or ""), est_lines=a.est, pr=a.pr, brief=a.brief,
+                                state="listed" if not a.pr else None)
         print("\t".join(row.get(c, "") for c in LEDGER_COLUMNS))
     elif a.action == "unexplained":
         since = dt.date.fromisoformat(a.since) if a.since else last_status()
-        found = unexplained(read_ledger(path), since)
+        found = unexplained(read_ledger(path) if path else ledger_rows(), since)
         print("\n".join(f"{r['pr']} closed {r['closed']}: {r.get('item', '')}" for r in found)
               or f"No PR closed without a reason since {since}.")
     elif a.action == "reason":
-        rows = read_ledger(path)
-        # --brief is an item dropped at the spec step: its DROPPED.md comes first, and the row becomes dropped.
-        row = (next((r for r in rows if a.pr and r.get("pr") == a.pr), None) if a.pr
-               else pick_for(rows, a.brief) if dropped_note(a.brief) else None)
-        if row is None or not clean_cell(a.reason):
-            raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077, "
-                             f"or --brief for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
-        reason = clean_cell(a.reason)
-        row["reason"] = "unknown" if reason.lower().rstrip(".") == "unknown" else reason
-        if not a.pr:
-            row["state"] = "dropped"
-        write_ledger(path, rows)
+        with ledger_edit(f"Reason for {a.pr or a.brief}", path) as rows:
+            # --brief is an item dropped at the spec step: its DROPPED.md comes first, and the row becomes dropped.
+            row = (next((r for r in rows if a.pr and r.get("pr") == a.pr), None) if a.pr
+                   else pick_for(rows, a.brief) if dropped_note(a.brief) else None)
+            if row is None or not clean_cell(a.reason):
+                raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077, "
+                                 f"or --brief for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
+            reason = clean_cell(a.reason)
+            row["reason"] = "unknown" if reason.lower().rstrip(".") == "unknown" else reason
+            if not a.pr:
+                row["state"] = "dropped"
         print(f"{row['pr']}: {row['reason']}")
     elif a.action == "stats":
-        rows = read_ledger(path)
+        rows = read_ledger(path) if path else ledger_rows()
         for other in a.add or []:
             rows = merge_ledgers(rows, read_ledger(Path(other)))
         print(ledger_stats(rows, a.days, {"swarms": SWARMS, "docs": DOCS}.get(a.repo)))
@@ -2484,6 +2721,93 @@ def cmd_prove(a):
     return 1
 
 
+def tasks_root_check(root: Path) -> tuple[str, str]:
+    """doctor's line for the tasks root: PASS only for a writable clone of TASKS_REPO."""
+    urls = " ".join(read_remotes(root).values()) if is_clone(root) else ""
+    if not re.search(rf"(^|[/:\s]){re.escape(TASKS_REPO.lower())}(\.git)?(/|\s|$)", urls.lower()):
+        return "FAIL", (f"tasks root {root} isn't a clone of {TASKS_REPO}. Clone it there "
+                        f"(git clone https://github.com/{TASKS_REPO}.git \"{root}\"), or set SWARMS_TASKS to the clone.")
+    if not os.access(root, os.W_OK):
+        return "FAIL", f"tasks root {root} isn't writable"
+    return "PASS", f"tasks root {root}, a clone of {TASKS_REPO}; this machine is {machine()!r}"
+
+
+TASKS_SKIP = {".git", "__pycache__", ".venv", "node_modules", ".DS_Store", "Thumbs.db"}
+TASKS_GITIGNORE = ".DS_Store\nThumbs.db\n__pycache__/\n*.pyc\n.swarms.lock\n"
+
+
+def migrate_tasks(source: Path, ledger_only: bool) -> list[str]:
+    """Copy an old tasks folder into the tasks root, and its outcomes.tsv into this machine's ledger file
+    with each row's target filled. Files over TASKS_MAX_BYTES and git checkouts stay behind."""
+    root, mine = tasks_dir(), ledger_path()
+    old_ledger = source / "daily-opportunities" / "outcomes.tsv"
+    if mine.exists():
+        raise SystemExit(f"FAIL {mine} exists already; the migration runs once per machine")
+    copy, big, checkouts, clash = [], [], [], []
+    for folder, dirs, files in ([] if ledger_only else os.walk(source)):
+        folder = Path(folder)
+        if folder != source and (folder / ".git").exists():
+            checkouts.append(folder)
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(d for d in dirs if d not in TASKS_SKIP)
+        for name in sorted(files):
+            f = folder / name
+            if f == old_ledger or name in TASKS_SKIP or name.endswith(".pyc") or name.startswith(".outcomes.") \
+                    or f.is_symlink():
+                continue
+            if f.stat().st_size > TASKS_MAX_BYTES:
+                big.append(f)
+                continue
+            dest = root / f.relative_to(source)
+            if dest.exists() and dest.read_bytes() != f.read_bytes():
+                clash.append(dest)
+            copy.append((f, dest))
+    if clash:
+        raise SystemExit(f"FAIL {len(clash)} files in {root} differ from the old folder's, such as {clash[0]}")
+    rows = read_ledger(old_ledger)
+    if not rows:
+        raise SystemExit(f"FAIL no ledger rows at {old_ledger}")
+    with tasks_write(f"Move {'the ledger' if ledger_only else 'the tasks folder'} of {machine()} into the tasks repo"):
+        for f, dest in copy:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, dest)
+        if not (root / ".gitignore").exists():
+            (root / ".gitignore").write_text(TASKS_GITIGNORE, encoding="utf-8")
+        for row in rows:
+            row["target"] = row.get("target") or target_of(row)
+        write_ledger(mine, rows)
+    targets = collections.Counter(r["target"] for r in rows)
+    out = [f"COPIED {len(copy)} files ({sum(f.stat().st_size for f, _ in copy) / 1e6:.0f} MB) to {root}",
+           f"LEDGER {len(rows)} rows to {mine}: " + ", ".join(f"{t} {n}" for t, n in targets.most_common())]
+    if big:
+        out.append(f"LEFT {len(big)} files over {TASKS_MAX_BYTES // 1_000_000} MB "
+                   f"({sum(f.stat().st_size for f in big) / 1e6:.0f} MB) in {source}, such as {big[0]}")
+    if checkouts:
+        out.append(f"LEFT {len(checkouts)} git checkouts in {source}: " + ", ".join(map(str, checkouts)))
+    return out
+
+
+def cmd_tasks(a):
+    root = tasks_dir()
+    if a.action == "migrate":
+        if not a.source:
+            raise SystemExit("FAIL give --source, the old tasks folder")
+        print("\n".join(migrate_tasks(Path(a.source).expanduser().resolve(), a.ledger_only)))
+        return 0
+    if not is_clone(root):
+        raise SystemExit(f"FAIL {root} isn't a clone of {TASKS_REPO}; run doctor")
+    if a.action == "pull":
+        tasks_pull(root, again=True)
+    else:
+        with tasks_lock(root):
+            commit_all(root, a.message or f"Files written on {machine()}")
+            with tasks_write(a.message or f"Files written on {machine()}"):
+                pass
+    print(tasks_git(root, "status", "-sb").stdout.splitlines()[0])
+    return 0
+
+
 def cmd_doctor(a):
     fails = 0
 
@@ -2515,9 +2839,8 @@ def cmd_doctor(a):
         say("PASS", f"venv {py} ({(p.stdout or p.stderr).strip()}); CI runs 3.10 to 3.12")
     else:
         say("FAIL", f"no venv python at {py}")
-    t = tasks_dir()
-    say("PASS" if t.exists() and os.access(t, os.W_OK) else "FAIL", f"tasks folder {t}")
-    say("PASS" if ledger_path().exists() else "WARN", f"ledger {ledger_path()}")
+    say(*tasks_root_check(tasks_dir()))
+    say("PASS" if ledger_path().exists() else "WARN", f"this machine's ledger {ledger_path()}")
     say("PASS" if shutil.which("npx") else "WARN", "npx for the docs checks (mint)")
     say("PASS" if (SKILLS_DIR / "unslop" / "SKILL.md").exists() else "WARN", "unslop installed next to swarms-tools")
     clone = SKILLS_DIR.parent  # the installed skills are links into a clone of this repo
@@ -2763,17 +3086,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("ledger", help="the outcomes ledger: sync, add, stats, unexplained or reason")
     p.add_argument("action", choices=["sync", "add", "stats", "unexplained", "reason"])
-    p.add_argument("--ledger")
+    p.add_argument("--ledger", help="one ledger file to use instead of the tasks repo's, with no git")
     p.add_argument("--since", help="sync: first day to include (backfill); unexplained: first day of closes "
                                    "(default: the last status before today)")
     p.add_argument("--reason", help="reason: why the PR named by --pr was closed, or unknown; "
                                     "with --brief, why that item was dropped")
     p.add_argument("--days", type=int, help="stats: only rows listed in the last N days")
-    p.add_argument("--add", nargs="+", metavar="FILE", help="stats: also count other machines' outcomes.tsv files")
+    p.add_argument("--add", nargs="+", metavar="FILE", help="stats: also count ledger files from outside the tasks repo")
     p.add_argument("--repo", choices=["swarms", "docs", "all"], default="swarms")
     for flag in ("--item", "--source", "--type", "--est", "--pr", "--brief", "--listed"):
         p.add_argument(flag)
     p.set_defaults(func=cmd_ledger)
+
+    p = sub.add_parser("tasks", help="the tasks repo: pull, sync (commit and push what's written) or migrate")
+    p.add_argument("action", choices=["pull", "sync", "migrate"])
+    p.add_argument("-m", "--message", help="sync: the commit message")
+    p.add_argument("--source", help="migrate: the old tasks folder, such as ~/Documents/Programming/swarms/tasks")
+    p.add_argument("--ledger-only", action="store_true", help="migrate: move only the ledger, as on a second machine")
+    p.set_defaults(func=cmd_tasks)
 
     p = sub.add_parser("scan", help="where identifiers appear: swarms, tests, examples, docs")
     p.add_argument("names", nargs="+")
@@ -2912,6 +3242,9 @@ def main(argv=None) -> int:
     except GhError as e:
         print(f"FAIL gh: {e}", file=sys.stderr)
         return 2
+    except TasksSyncError as e:
+        print(f"FAIL {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
