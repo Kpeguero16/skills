@@ -1,6 +1,6 @@
 ---
 name: verify-swarms
-description: How to run swarms code offline and prove a change, red on the base and green on the branch, for kyegomez/swarms and swarms-framework-docs. Use when you need to run swarms, prove a fix or a deletion, check someone's PR, or the user says "verify".
+description: How to run swarms code offline and prove a change, red on the base and green on the branch, for kyegomez/swarms, swarms-framework-docs and the Swarms API. Use when you need to run swarms, prove a fix or a deletion, check someone's PR, or the user says "verify".
 ---
 
 # Verify swarms
@@ -51,6 +51,24 @@ swarms is a library, so launching means trees to run against and a pinned enviro
 ### CI on a PR
 
 A failing job counts against a PR only when the same job passes on master. `python3 $T status` compares job names. To compare the tests inside a job, take the PR job's log and the same job's latest master run (`gh run list --repo kyegomez/swarms --workflow <name> --branch master`, then `gh api repos/kyegomez/swarms/actions/jobs/<id>/logs`), and diff the sorted FAILED and ERROR lines. When a job fails before any test runs (lint, build, install), compare the error itself.
+
+## The API
+
+The Swarms API (`The-Swarm-Corporation/Swarms-API`) is a FastAPI app, `api.api:app`. `$T` uses its profile when a remote of the tree names that repo, and `--target api` sets it from anywhere else. Its proof is the unit tests on both trees, a `TestClient` repro and the OpenAPI hash. CI proves nothing there, because the profile's `ci` is `none`.
+
+- Trees: `python3 $T checkout --target api --run "$run" 1181` gives `wt-swarms-api-1181` and `base-swarms-api-1181`. For a merged PR the base is the base branch as it was before the merge commit. For your own branch, the T3 worktree is the head, and `python3 $T checkout --target api --run "$run" --no-base $(git merge-base HEAD upstream/main)`, run in that worktree, gives the base it started from.
+- `run` and `prove` use the venv in the API clone. In an API tree they check that `api` is found inside the tree without importing it, and blank every variable with a `KEY`, `KEYS`, `TOKEN`, `SECRET`, `PASSWORD` or `DSN` part in its name, such as `SUPABASE_KEY` and `SENTRY_DSN`. They refuse to start when a `.env` exists in the tree's `api/`, in the tree or in any folder above it, since the `api/` modules call `load_dotenv()` and that search walks up. Never read a `.env`, and never copy one into a tree. Starting the server with real keys belongs to the smoke test, which isn't built yet, so no proof run starts it.
+- Unit tests: prove the new or changed test with `python3 $T prove --base <base> --head <head> --copy tests/unit/<test> --evidence <dir> -- pytest tests/unit/<test> -q -p no:cacheprovider`. Then run all of `tests/unit` on both trees and compare the pass and fail sets. Leave `tests/live` and `tests/performance` alone, since both need a running server and real keys.
+- A `TestClient` repro goes in `$run/scratch/repro.py`. It sets dummy `SUPABASE_URL` and `SUPABASE_KEY` before importing `api.api`, patches `api.database_ops.supabase_client` and the lookups the route makes, sends the request through `TestClient(app, raise_server_exceptions=False)` and asserts the status and body. Run it with `prove ... -- python $run/scratch/repro.py`. The auth middleware answers a bad key before any route runs, so a bug behind auth needs the key lookup stubbed to return a user, or the endpoint function called directly, as the unit tests do.
+- The OpenAPI hash, on both trees:
+
+  ```bash
+  python3 $T run --tree <tree> -- python -c "import hashlib, json; from api.api import app; \
+  print(hashlib.sha256(json.dumps(app.openapi(), sort_keys=True).encode()).hexdigest()[:16])"
+  ```
+
+  The docs' API reference pages come from `openapi.json`. The same hash on both trees means they don't change. A different hash means the PR body's docs section names the pages.
+- Format and lint the changed files with `-- black --check --line-length 70 <files>` and `-- ruff check <files>`.
 
 ## Evidence
 
