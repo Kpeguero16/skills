@@ -1,0 +1,42 @@
+{
+  "label": "Framework",
+  "maintainer": "kyegomez",
+  "code": {
+    "repo": "kyegomez/swarms",
+    "label": "Swarms",
+    "short": "swarms",
+    "base": "master",
+    "clone": {"env": "SWARMS_REPO", "default": "Documents/Programming/swarms"},
+    "package": "swarms",
+    "marker": "swarms/structs",
+    "source": "swarms",
+    "tests": "tests",
+    "examples": "examples",
+    "noise_checks": []
+  },
+  "docs": {
+    "repo": "The-Swarm-Corporation/swarms-framework-docs",
+    "label": "Swarms docs",
+    "short": "swarms-framework-docs",
+    "base": "main",
+    "clone": {"env": "SWARMS_DOCS_REPO", "default": "Documents/Programming/swarms-framework-docs"},
+    "noise_checks": ["Bounty guard"]
+  },
+  "title_types": {"FIX": "bug", "FEAT": "enhancement", "PERF": "performance", "REFACTOR": "tech-debt",
+                  "CHORE": "tech-debt", "DOCS": "documentation", "TEST": "tests"},
+  "labels": {
+    "mode": "body-line",
+    "ai": "ai-generated",
+    "areas": {
+      "agents": ["swarms/agents/"], "artifacts": ["swarms/artifacts/"], "memory": ["swarms/memory/"],
+      "models": ["swarms/models/"], "prompts": ["swarms/prompts/"], "structs": ["swarms/structs/"],
+      "telemetry": ["swarms/telemetry/"], "tools": ["swarms/tools/"], "utils": ["swarms/utils/"]
+    }
+  },
+  "docs_rule": "docs-pr",
+  "proof": "offline-run",
+  "ci": "base",
+  "body_edit": "gh-pr-edit",
+  "test_budget": {"floor": 20},
+  "disclosure": {"prefix": "🤖 Generated with", "model_id": false}
+}

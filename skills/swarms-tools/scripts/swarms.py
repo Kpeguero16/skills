@@ -29,21 +29,67 @@ import tokenize
 from pathlib import Path
 
 USER = "Kpeguero16"
-MAINTAINER = "kyegomez"
-SWARMS = "kyegomez/swarms"
-DOCS = "The-Swarm-Corporation/swarms-framework-docs"
-REPO_LABEL = {SWARMS: "Swarms", DOCS: "Swarms docs"}
-SHORT = {SWARMS: "swarms", DOCS: "swarms-framework-docs"}
-DEFAULT_BRANCH = {SWARMS: "master", DOCS: "main"}
-# "Bounty guard" has failed on every docs PR since 2026-10-28 without starting a step,
-# because the org's Actions billing is locked. It never blocks readiness.
-NOISE_CHECKS = {DOCS: {"Bounty guard"}}
-AI_LABEL = "ai-generated"
-ROBOT_LINE = "🤖 Generated with"
 SIZE_BUCKETS = ((30, "under 30"), (100, "30 to 99"), (300, "100 to 299"), (None, "300 and up"))
 SOL_MAX_LINES = 100  # Sol's approval posts a framework PR this small; a bigger one or a security fix waits for Khalil
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILLS_DIR = SCRIPT_DIR.parent.parent
+
+
+# ---------------------------------------------------------------- targets
+
+# Each target's repos, branches, folders and labels live in swarms/profiles/<target>.json at the
+# root of the skills repo. The skills are installed as links to the clone, so resolve() gets there.
+PROFILES_DIR = SKILLS_DIR.parent / "swarms" / "profiles"
+DEFAULT_TARGET = "framework"  # when neither --target nor the working tree names one
+
+
+def load_profiles(folder: Path = PROFILES_DIR) -> dict[str, dict]:
+    if not folder.is_dir():
+        raise SystemExit(f"FAIL no target profiles at {folder}. swarms.py reads swarms/profiles/ from the skills "
+                         "clone it runs from; install the skills as links to the clone, not copies.")
+    return {f.stem: {**json.loads(f.read_text(encoding="utf-8")), "name": f.stem} for f in sorted(folder.glob("*.json"))}
+
+
+PROFILES = load_profiles()
+
+
+def use_target(name: str) -> dict:
+    """Make `name` the active target: the module names below read from its profile."""
+    global TARGET, MAINTAINER, SWARMS, DOCS, REPO_LABEL, SHORT, DEFAULT_BRANCH, NOISE_CHECKS, AI_LABEL, ROBOT_LINE
+    global CATEGORY, AREAS, TEST_FLOOR, SOURCE, TESTS, EXAMPLES
+    if name not in PROFILES:
+        raise SystemExit(f"FAIL unknown target {name!r}; the known targets are {', '.join(PROFILES)}")
+    TARGET = PROFILES[name]
+    code, docs = TARGET["code"], TARGET["docs"]
+    MAINTAINER = TARGET["maintainer"]
+    SWARMS, DOCS = code["repo"], docs["repo"]  # the code repo and the docs repo
+    REPO_LABEL = {SWARMS: code["label"], DOCS: docs["label"]}
+    SHORT = {SWARMS: code["short"], DOCS: docs["short"]}
+    DEFAULT_BRANCH = {SWARMS: code["base"], DOCS: docs["base"]}
+    # Checks that fail on every PR without starting a step never block readiness.
+    NOISE_CHECKS = {r["repo"]: set(r["noise_checks"]) for r in (code, docs) if r["noise_checks"]}
+    AI_LABEL = TARGET["labels"]["ai"]
+    ROBOT_LINE = TARGET["disclosure"]["prefix"]
+    CATEGORY = TARGET["title_types"]
+    AREAS = TARGET["labels"]["areas"]
+    TEST_FLOOR = TARGET["test_budget"]["floor"]
+    SOURCE, TESTS, EXAMPLES = code["source"], code["tests"], code["examples"]
+    return TARGET
+
+
+def detect_target(where: Path) -> str | None:
+    """The target whose code or docs repo a remote of the git tree holding `where` names."""
+    where = Path(where).resolve()
+    top = next((d for d in (where, *where.parents) if (d / ".git").exists()), None)
+    urls = " ".join(read_remotes(top).values()).lower() if top else ""
+    for name, profile in PROFILES.items():
+        for repo in (profile["code"]["repo"], profile["docs"]["repo"]):
+            if re.search(rf"(^|[/:\s]){re.escape(repo.lower())}(\.git)?(/|\s|$)", urls):
+                return name
+    return None
+
+
+use_target(DEFAULT_TARGET)
 
 
 # ---------------------------------------------------------------- paths
@@ -54,11 +100,11 @@ def _home_path(var: str, default: str) -> Path:
 
 
 def swarms_clone() -> Path:
-    return _home_path("SWARMS_REPO", "Documents/Programming/swarms")
+    return _home_path(TARGET["code"]["clone"]["env"], TARGET["code"]["clone"]["default"])
 
 
 def docs_clone() -> Path:
-    return _home_path("SWARMS_DOCS_REPO", "Documents/Programming/swarms-framework-docs")
+    return _home_path(TARGET["docs"]["clone"]["env"], TARGET["docs"]["clone"]["default"])
 
 
 def clone_for(repo: str) -> Path:
@@ -195,10 +241,8 @@ def pr_type(title: str) -> str:
 
 
 # Kye's #3841 table and #4044 rule: without triage rights, every label goes in the body's first line.
-CATEGORY = {"FIX": "bug", "FEAT": "enhancement", "PERF": "performance", "REFACTOR": "tech-debt",
-            "CHORE": "tech-debt", "DOCS": "documentation", "TEST": "tests"}
-# The swarms/ subpackages with an area label in the repo's .github/labeler.yml.
-AREAS = {"agents", "artifacts", "memory", "models", "prompts", "structs", "telemetry", "tools", "utils"}
+# CATEGORY (title type to category label) and AREAS (area label to the path prefixes the repo's
+# .github/labeler.yml gives it) come from the target's profile.
 
 
 def labels_line(title: str, paths: list[str]) -> str:
@@ -206,7 +250,7 @@ def labels_line(title: str, paths: list[str]) -> str:
     category = CATEGORY.get(pr_type(title))
     if not category:
         return ""
-    areas = sorted({p.split("/")[1] for p in paths if p.startswith("swarms/") and p.count("/") > 1} & AREAS)
+    areas = sorted(area for area, prefixes in AREAS.items() if any(p.startswith(tuple(prefixes)) for p in paths))
     return "Labels: " + ", ".join([category, *areas, AI_LABEL])
 
 
@@ -229,7 +273,7 @@ def size_bucket(lines: int) -> str:
 # Kye, 2026-10-29: "you're changing five lines of code ... and then you're adding, like, 50 lines of tests".
 # 20 non-blank lines: Kye merged tests of 13 and under without comment and flagged 28 and up.
 # At 15 with blank lines counted, agents packed statements onto lines to fit (#3337, #3314).
-TEST_FLOOR = 20
+# TEST_FLOOR comes from the target's profile.
 
 
 def diff_files(text: str) -> list[tuple[str, int]]:
@@ -249,8 +293,8 @@ def diff_files(text: str) -> list[tuple[str, int]]:
 
 def budget_for(files: list[tuple[str, int]]) -> tuple[int, int, int]:
     """(lines added under swarms/, lines added under tests/, the test budget)."""
-    source = sum(n for path, n in files if path.startswith("swarms/"))
-    tests = sum(n for path, n in files if path.startswith("tests/"))
+    source = sum(n for path, n in files if path.startswith(f"{SOURCE}/"))
+    tests = sum(n for path, n in files if path.startswith(f"{TESTS}/"))
     return source, tests, max(TEST_FLOOR, source)
 
 
@@ -404,7 +448,7 @@ def style_findings(path: str, text: str, added: set[int] | None,
         if doc:
             found += [(n, "backtick in a docstring; write the name as plain words")
                       for n in range(doc.lineno, doc.end_lineno + 1) if n in added and "`" in lines[n - 1]]
-        if isinstance(node, ast.Module) or not path.startswith("swarms/") or node.lineno not in added:
+        if isinstance(node, ast.Module) or not path.startswith(f"{SOURCE}/") or node.lineno not in added:
             continue
         is_class = isinstance(node, ast.ClassDef)
         keyword = "class" if is_class else "def"
@@ -544,7 +588,7 @@ def added_defs(diff: str) -> dict[str, dict]:
             path = line.rsplit(" b/", 1)[-1]
             continue
         m = DEF_CHANGE.match(line)
-        if not m or not (path.startswith("swarms/") and path.endswith(".py")):
+        if not m or not (path.startswith(f"{SOURCE}/") and path.endswith(".py")):
             continue
         sign, indent, name = m.groups()
         if sign == "-":
@@ -566,7 +610,7 @@ def defs_on_base(where: Path, ref: str, names: list[str]) -> dict[str, set[str]]
     sp = "[[:space:]]"
     pattern = f"^{sp}*(async{sp}+)?def{sp}+({'|'.join(names)}){sp}*\\("
     out: dict[str, set[str]] = collections.defaultdict(set)
-    for line in git(where, "grep", "-E", pattern, ref, "--", "swarms", check=False).splitlines():
+    for line in git(where, "grep", "-E", pattern, ref, "--", SOURCE, check=False).splitlines():
         path, _, text = line[len(ref) + 1:].partition(":")
         m = DEF_CHANGE.match("+" + text)
         if m and path.endswith(".py"):
@@ -703,8 +747,8 @@ def pr_facts(url: str) -> dict:
     pr["waits_on"] = []
     if repo == DOCS:
         body = pr.get("body") or ""
-        nums = set(re.findall(r"github\.com/kyegomez/swarms/pull/(\d+)", body))
-        nums |= set(re.findall(r"\bkyegomez/swarms#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
+        nums = set(re.findall(rf"github\.com/{re.escape(SWARMS)}/pull/(\d+)", body))
+        nums |= set(re.findall(rf"\b{re.escape(SWARMS)}#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
         for num in sorted(nums, key=int):
             try:
                 state = gh("pr", "view", num, "--repo", SWARMS, "--json", "state")["state"]
@@ -855,7 +899,7 @@ PICK_FIELDS = ("listed", "item", "source", "est_lines")
 SOURCE_FORMS = [r"issue #\d+", r"old issue #\d+", r"meeting \d{4}-\d{2}-\d{2}", "bounty", "kye request",
                 "bug found by reading", "bug found by running", "deletion", "lint lead", r"sibling of #\d+",
                 "style rule", "speed"]
-SOURCE_ALIASES = re.compile(r"(?:kye(?:'s)?[ -]issue|kyegomez/swarms|issue)\s*#\s*(\d+)")
+SOURCE_ALIASES = re.compile(rf"(?:kye(?:'s)?[ -]issue|{re.escape(SWARMS.lower())}|issue)\s*#\s*(\d+)")
 
 
 def source_form(text) -> str:
@@ -995,7 +1039,7 @@ def undone_later(mine: list[dict], merged: list[dict], diffs_of) -> dict[int, st
         m = REVERTS.search(p.get("body") or "")
         if m and p["title"].startswith("Revert"):
             out[int(m.group(1))] = f"reverted by #{p['number']}"
-    files = {p["number"]: {f["path"] for f in p.get("files") or [] if not f["path"].startswith(("tests/", "examples/"))}
+    files = {p["number"]: {f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{TESTS}/", f"{EXAMPLES}/"))}
              for p in merged}
     fixes = sorted((p for p in merged if pr_type(p["title"]) == "FIX" and p["author"]["login"] != USER),
                    key=lambda p: p["mergedAt"])
@@ -1138,7 +1182,7 @@ def area_of(path: Path, tree: Path, docs: Path | None) -> str:
     if docs and docs in path.parents:
         return "docs"
     rel = path.relative_to(tree).parts
-    return rel[0] if rel and rel[0] in ("swarms", "tests", "examples") else "other"
+    return rel[0] if rel and rel[0] in (SOURCE, TESTS, EXAMPLES) else "other"
 
 
 def roots(tree: Path, docs: Path | None) -> list[Path]:
@@ -1177,7 +1221,7 @@ def telemetry_readers(names: list[str], tree: Path) -> list[str]:
     capture_init reads every constructor parameter off self with getattr, which a text search can't see.
     """
     found = []
-    for path in sorted((tree / "swarms").rglob("*.py")):
+    for path in sorted((tree / SOURCE).rglob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "capture_init" not in text:
             continue
@@ -1595,8 +1639,8 @@ def issue_checks(task: Path, m: dict) -> list[str]:
         except GhError as e:
             lines.append(f"FAIL could not read issue #{number}: {e}")
         for pr in (p for p in m["prs"] if p["repo"] != SWARMS):
-            if not re.search(rf"kyegomez/swarms(?:#|/issues/){number}\b", read(pr["body"])):
-                lines.append(f"FAIL [{pr['id']}] {pr['body']} doesn't name kyegomez/swarms#{number}")
+            if not re.search(rf"{re.escape(SWARMS)}(?:#|/issues/){number}\b", read(pr["body"])):
+                lines.append(f"FAIL [{pr['id']}] {pr['body']} doesn't name {SWARMS}#{number}")
     return lines
 
 
@@ -2236,7 +2280,7 @@ def cmd_merged(a):
     prs = [p for p in merged_prs(repo, a.days) if not types or pr_type(p["title"]) in types]
     print(f"# {len(prs)} PRs merged into {repo} in the last {a.days} days, newest first; tests and examples left out of the files")
     for p in prs:
-        paths = [f["path"] for f in p.get("files") or [] if not f["path"].startswith(("tests/", "examples/"))]
+        paths = [f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{TESTS}/", f"{EXAMPLES}/"))]
         print(f"#{p['number']} {p['mergedAt'][:10]} {p['author']['login']} {p['title']}")
         if paths:
             print(f"  {', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''}")
@@ -2424,7 +2468,7 @@ def cmd_doctor(a):
     for repo in REPO_LABEL:
         clone = clone_for(repo)
         if not clone.exists():
-            say("FAIL", f"{repo}: no clone at {clone} (set {'SWARMS_REPO' if repo == SWARMS else 'SWARMS_DOCS_REPO'})")
+            say("FAIL", f"{repo}: no clone at {clone} (set {TARGET['code' if repo == SWARMS else 'docs']['clone']['env']})")
             continue
         remotes = read_remotes(clone)
         up = [n for n, u in remotes.items() if repo.lower() in u.lower() and USER.lower() not in u.lower()]
@@ -2540,7 +2584,7 @@ def cmd_test_budget(a):
     source, tests, budget = budget_for(diff_files(diff))
     ok = tests <= budget
     print(f"{'PASS' if ok else 'FAIL'} tests add {tests} non-blank lines; the budget is {budget}, "
-          f"the larger of {TEST_FLOOR} and the {source} non-blank lines added under swarms/")
+          f"the larger of {TEST_FLOOR} and the {source} non-blank lines added under {SOURCE}/")
     return 0 if ok else 1
 
 
@@ -2553,7 +2597,7 @@ def cmd_copies(a):
     if found:
         print(f"FAIL {len(found)} repeated functions: {COPY_ADVICE}")
         return 1
-    print(f"PASS no new function under swarms/ repeats one on {a.base} or in another of my open PRs")
+    print(f"PASS no new function under {SOURCE}/ repeats one on {a.base} or in another of my open PRs")
     return 0
 
 
@@ -2585,7 +2629,7 @@ def cmd_style(a):
     if total:
         print(f"FAIL {total} places break the swarms CLAUDE.md style rules, in {where}")
         return 1
-    print(f"PASS no docstring backticks, comment blocks or dividers, and no {fresh}definition under swarms/ "
+    print(f"PASS no docstring backticks, comment blocks or dividers, and no {fresh}definition under {SOURCE}/ "
           f"without a docstring or type hints, in {where}")
     return 0
 
@@ -2761,20 +2805,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under swarms/")
     p.add_argument("number", type=int, nargs="?", help="a swarms PR; or use --tree for a local branch")
     p.add_argument("--tree", help="a worktree whose commits since --base to count")
-    p.add_argument("--base", default="upstream/master")
+    p.add_argument("--base", help="default: upstream/<the target's base branch>")
     p.set_defaults(func=cmd_test_budget)
 
     p = sub.add_parser("copies", help="new functions under swarms/ that the base or another of my open PRs already has")
     p.add_argument("number", type=int, nargs="?", help="a swarms PR; or use --tree for a local branch")
     p.add_argument("--tree", help="a worktree whose commits since --base to check")
-    p.add_argument("--base", default="upstream/master")
+    p.add_argument("--base", help="default: upstream/<the target's base branch>")
     p.add_argument("--allow", nargs="+", metavar="NAME", help="function names that two places should share")
     p.set_defaults(func=cmd_copies)
 
     p = sub.add_parser("style", help="the swarms CLAUDE.md style rules, checked on the lines a change adds")
     p.add_argument("number", type=int, nargs="?", help="a swarms PR; or use --tree for a local branch")
     p.add_argument("--tree", help="a worktree whose commits since --base to check")
-    p.add_argument("--base", default="upstream/master")
+    p.add_argument("--base", help="default: upstream/<the target's base branch>")
     p.add_argument("--all", nargs="+", metavar="PATH", help="check every line of these paths inside --tree, not a diff")
     p.add_argument("--only", choices=sorted(STYLE_KINDS), help="print one kind of finding")
     p.set_defaults(func=cmd_style)
@@ -2792,6 +2836,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--add", nargs="+", metavar="FILE", help="sessions another machine saved with --json")
     p.set_defaults(func=cmd_transcripts)
 
+    for p in sub.choices.values():
+        p.add_argument("--target", help=f"{', '.join(PROFILES)}; default: the target the working tree "
+                                        f"(--tree when given) belongs to, else {DEFAULT_TARGET}")
     return parser
 
 
@@ -2800,6 +2847,11 @@ def main(argv=None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     a = build_parser().parse_args(argv)
+    tree = getattr(a, "tree", None)
+    a.target = a.target or detect_target(Path(tree) if tree else Path.cwd()) or DEFAULT_TARGET
+    a.profile = use_target(a.target)
+    if hasattr(a, "base") and a.command in ("test-budget", "copies", "style"):
+        a.base = a.base or f"upstream/{TARGET['code']['base']}"
     if getattr(a, "cmd", None) and a.cmd[:1] == ["--"]:
         a.cmd = a.cmd[1:]
     try:
