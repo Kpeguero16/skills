@@ -162,7 +162,7 @@ def main() -> int:
     for name in names:
         if f"`{name}`" not in readme:
             errors.append(f"README.md: the skill table doesn't list `{name}`")
-    for doc in ("README.md", "AGENTS.md"):
+    for doc in ("README.md", "AGENTS.md", "global/AGENTS.md", "swarms/RULES.md"):
         errors.extend(cli_errors(doc, (ROOT / doc).read_text(encoding="utf-8"), parser))
         for line, msg in swarms.lint_text((ROOT / doc).read_text(encoding="utf-8"), vocabulary=vocabulary):
             errors.append(f"{doc}:{line}: {msg}")
