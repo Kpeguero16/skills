@@ -1,0 +1,120 @@
+"""The tasks root as a git clone: SWARMS_TASKS, one ledger file per machine, and sync, on local bare repos."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from test_swarms_tools import ROOT, swarms
+
+SCRIPT = ROOT / "skills/swarms-tools/scripts/swarms.py"
+
+
+def git(cwd, *args) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout
+
+
+class TasksRepo(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                                           "SWARMS_MACHINE": "mac", "SWARMS_TASKS": str(self.base / "mac")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.bare = self.base / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
+        seed = self.clone("seed")
+        (seed / "README.md").write_text("records\n", encoding="utf-8")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-qm", "seed")
+        git(seed, "push", "-q", "origin", "HEAD")
+
+    def clone(self, name: str) -> Path:
+        path = self.base / name
+        subprocess.run(["git", "clone", "-q", str(self.bare), str(path)], check=True, capture_output=True)
+        git(path, "config", "user.name", "t")
+        git(path, "config", "user.email", "t@t")
+        return path
+
+    def test_swarms_tasks_overrides_the_clone_path(self):
+        self.assertEqual(swarms.tasks_dir(), self.base / "mac")
+        with mock.patch.dict(os.environ, {"SWARMS_TASKS": "", "HOME": str(self.base), "USERPROFILE": str(self.base)}):
+            self.assertEqual(swarms.tasks_dir(), self.base / "Documents/Programming/swarms-tasks")
+            self.assertEqual(swarms.main(["ledger", "add", "--item", "x"]), 1)  # no clone there, and none made
+            self.assertFalse(swarms.tasks_dir().exists())
+
+    def test_two_clones_writing_at_once_both_keep_their_rows(self):
+        runs = [subprocess.Popen(
+            [sys.executable, str(SCRIPT), "ledger", "add", "--item", f"[FIX][{who}{n}][Fix it]", "--source", "speed"],
+            env={**os.environ, "SWARMS_TASKS": str(self.clone(who) if n == 0 else self.base / who),
+                 "SWARMS_MACHINE": who}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for n in range(3) for who in ("mac", "pc")]
+        for run in runs:
+            out = run.communicate(timeout=60)[0]
+            self.assertEqual(run.returncode, 0, out)
+        with mock.patch.dict(os.environ, {"SWARMS_TASKS": str(self.clone("check"))}):
+            items = sorted(r["item"] for r in swarms.ledger_rows())
+        self.assertEqual(items, sorted(f"[FIX][{w}{n}][Fix it]" for n in range(3) for w in ("mac", "pc")))
+        self.assertEqual(sorted(p.name for p in (self.base / "check" / "ledger").iterdir()), ["mac.tsv", "pc.tsv"])
+
+    def test_a_push_rejected_by_the_other_machines_write_is_rebased_and_sent(self):
+        self.clone("mac")
+        pc = {**os.environ, "SWARMS_TASKS": str(self.clone("pc")), "SWARMS_MACHINE": "pc"}
+        with swarms.ledger_edit("mac row") as rows:
+            swarms.ledger_upsert(rows, item="mac row")
+            subprocess.run([sys.executable, str(SCRIPT), "ledger", "add", "--item", "pc row"], env=pc, check=True,
+                           capture_output=True)
+        with mock.patch.dict(os.environ, {"SWARMS_TASKS": str(self.clone("check"))}):
+            self.assertEqual(sorted(r["item"] for r in swarms.ledger_rows()), ["mac row", "pc row"])
+
+    def test_the_union_keeps_each_rows_newest_copy_and_fills_the_target(self):
+        root = self.clone("mac")
+        swarms.write_ledger(root / "ledger/pc.tsv", [
+            {"pr": "kyegomez/swarms#5", "item": "a", "state": "open", "reason": "split it", "updated": "2026-12-01T00:00Z"},
+            {"item": "pc pick", "listed": "2026-12-01", "updated": "2026-12-01T00:00Z"}])
+        swarms.write_ledger(root / "ledger/mac.tsv", [
+            {"pr": "kyegomez/swarms#5", "item": "a", "state": "merged", "updated": "2026-12-02T00:00Z"}])
+        api = {"code": {"repo": "The-Swarm-Corporation/swarms-api"}, "docs": {"repo": "x/api-docs"}}
+        with mock.patch.dict(swarms.PROFILES, {"api": api}), swarms.ledger_edit("test") as rows:
+            self.assertEqual([(r["item"], r["state"], r["reason"]) for r in rows],
+                             [("a", "merged", "split it"), ("pc pick", "", "")])
+            swarms.ledger_upsert(rows, pr="The-Swarm-Corporation/swarms-api#7", item="b")
+        mine = swarms.read_ledger(root / "ledger/mac.tsv")
+        self.assertEqual([(r["item"], r["target"]) for r in mine], [("a", "framework"), ("pc pick", "framework"), ("b", "api")])
+        self.assertEqual(mine[0]["updated"], "2026-12-02T00:00Z")  # unchanged rows keep their stamp
+        self.assertEqual(git(self.clone("check"), "log", "-1", "--format=%s").strip(), "test")
+
+    def test_doctor_fails_a_tasks_root_that_isnt_a_clone_of_the_tasks_repo(self):
+        self.assertEqual(swarms.tasks_root_check(self.base / "nowhere")[0], "FAIL")
+        self.assertEqual(swarms.tasks_root_check(self.base / "seed")[0], "FAIL")  # a clone of another repo
+        git(self.base / "seed", "remote", "set-url", "origin", "git@github.com:Kpeguero16/swarms-tasks.git")
+        self.assertEqual(swarms.tasks_root_check(self.base / "seed")[0], "PASS")
+
+    def test_migrate_moves_the_old_folder_and_fills_each_rows_target(self):
+        old = self.base / "old"
+        swarms.write_ledger(old / "daily-opportunities/outcomes.tsv", [
+            {"pr": "kyegomez/swarms#1", "item": "a"}, {"pr": "The-Swarm-Corporation/swarms-api#2", "item": "b"},
+            {"item": "pick"}])
+        (old / "item/evidence").mkdir(parents=True)
+        (old / "item/pr_body.md").write_text("body", encoding="utf-8")
+        (old / "item/evidence/suite.log").write_bytes(b"x" * (swarms.TASKS_MAX_BYTES + 1))
+        (old / "item/wt-swarms-master").mkdir()
+        (old / "item/wt-swarms-master/.git").write_text("gitdir: elsewhere", encoding="utf-8")
+        self.clone("mac")
+        api = {"code": {"repo": "The-Swarm-Corporation/swarms-api"}, "docs": {"repo": "x/api-docs"}}
+        with mock.patch.dict(swarms.PROFILES, {"api": api}):
+            swarms.main(["tasks", "migrate", "--source", str(old)])
+            with self.assertRaises(SystemExit):  # once per machine
+                swarms.main(["tasks", "migrate", "--source", str(old)])
+        check = self.clone("check")
+        self.assertEqual(sorted(p.relative_to(check).as_posix() for p in check.rglob("*")
+                                if p.is_file() and ".git" not in p.parts),
+                         [".gitignore", "README.md", "item/pr_body.md", "ledger/mac.tsv"])
+        self.assertEqual([(r["item"], r["target"]) for r in swarms.read_ledger(check / "ledger/mac.tsv")],
+                         [("a", "framework"), ("b", "api"), ("pick", "framework")])
