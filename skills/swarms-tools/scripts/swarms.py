@@ -39,75 +39,42 @@ SKILLS_DIR = SCRIPT_DIR.parent.parent
 
 # ---------------------------------------------------------------- targets
 
-# Each target's repos, branches, folders and labels live in swarms/profiles/<target>.json at the
-# root of the skills repo. The skills are installed as links to the clone, so resolve() gets there.
-PROFILES_DIR = SKILLS_DIR.parent / "swarms" / "profiles"
-DEFAULT_TARGET = "framework"  # when neither --target nor the working tree names one
+# Each target's repos, branches, folders and labels live in swarms/profiles/<target>.json at the root of the
+# skills repo, read through target.py next to this file. There is no active target
+# (docs/adr/0001-no-active-target.md): main() picks one and passes it to whatever needs its facts.
+sys.path.insert(0, str(SCRIPT_DIR))
+try:
+    import target
+    TARGETS = target.load()
+except ImportError as e:
+    raise SystemExit(f"FAIL swarms.py can't import target.py from {SCRIPT_DIR} ({e}); it reads swarms/profiles/ "
+                     "of the skills clone. Install the skills as links to the clone, not copies.")
+except target.ProfileError as e:
+    raise SystemExit(f"FAIL {e}")
+from target import Repo, Target  # noqa: E402
+
+DEFAULT_TARGET = target.DEFAULT
 
 
-def load_profiles(folder: Path = PROFILES_DIR) -> dict[str, dict]:
-    if not folder.is_dir():
-        raise SystemExit(f"FAIL no target profiles at {folder}. swarms.py reads swarms/profiles/ from the skills "
-                         "clone it runs from; install the skills as links to the clone, not copies.")
-    profiles = {f.stem: {**json.loads(f.read_text(encoding="utf-8")), "name": f.stem} for f in sorted(folder.glob("*.json"))}
-    for p in profiles.values():  # a title type may allow several category labels, such as enhancement or performance
-        p["title_types"] = {t: v if isinstance(v, list) else [v] for t, v in p["title_types"].items()}
-    return profiles
+def recorded_target(name: str | None, t: Target, typed: bool, what: str) -> Target:
+    """The target a file such as publish.json recorded, which wins over the working tree's. A --target typed on
+    the command line that names another fails; a file that recorded none takes the command's target."""
+    if not name:
+        return t
+    if name not in TARGETS:
+        raise SystemExit(f"FAIL {what} is for the unknown target {name!r}; the known targets are {', '.join(TARGETS)}")
+    if typed and name != t.name:
+        raise SystemExit(f"FAIL {what} is for the {name} target, but --target says {t.name}; "
+                         f"drop --target or give --target {name}")
+    return TARGETS[name]
 
 
-PROFILES = load_profiles()
-
-
-def use_target(name: str) -> dict:
-    """Make `name` the active target: the module names below read from its profile."""
-    global TARGET, MAINTAINER, SWARMS, DOCS, REPO_LABEL, SHORT, DEFAULT_BRANCH, NOISE_CHECKS, AI_LABEL, ROBOT_LINE
-    global CATEGORY, AREAS, TEST_FLOOR, SOURCE, TESTS, EXAMPLES
-    if name not in PROFILES:
-        raise SystemExit(f"FAIL unknown target {name!r}; the known targets are {', '.join(PROFILES)}")
-    TARGET = PROFILES[name]
-    code, docs = TARGET["code"], TARGET["docs"]
-    MAINTAINER = TARGET["maintainer"]
-    SWARMS, DOCS = code["repo"], docs["repo"]  # the code repo and the docs repo
-    REPO_LABEL = {SWARMS: code["label"], DOCS: docs["label"]}
-    SHORT = {SWARMS: code["short"], DOCS: docs["short"]}
-    DEFAULT_BRANCH = {SWARMS: code["base"], DOCS: docs["base"]}
-    # Checks that fail on every PR without starting a step never block readiness.
-    NOISE_CHECKS = {r["repo"]: set(r["noise_checks"]) for r in (code, docs) if r["noise_checks"]}
-    AI_LABEL = TARGET["labels"]["ai"]
-    ROBOT_LINE = TARGET["disclosure"]["prefix"]
-    CATEGORY = TARGET["title_types"]
-    AREAS = TARGET["labels"]["areas"]
-    TEST_FLOOR = TARGET["test_budget"]["floor"]
-    SOURCE, TESTS, EXAMPLES = code["source"], code["tests"], code["examples"]
-    return TARGET
-
-
-def detect_target(where: Path) -> str | None:
-    """The target whose code or docs repo a remote of the git tree holding `where` names."""
-    where = Path(where).resolve()
-    top = next((d for d in (where, *where.parents) if (d / ".git").exists()), None)
-    urls = " ".join(read_remotes(top).values()).lower() if top else ""
-    for name, profile in PROFILES.items():
-        for repo in (profile["code"]["repo"], profile["docs"]["repo"]):
-            if re.search(rf"(^|[/:\s]){re.escape(repo.lower())}(\.git)?(/|\s|$)", urls):
-                return name
-    return None
-
-
-def repo_target(repo: str) -> tuple[dict | None, dict | None]:
-    """The profile that names `repo` as its code or docs repo, and that repo's block; (None, None) for any other repo.
-
-    Commands that cover every target (status, ledger sync, doctor) look a PR's facts up here instead of in
-    the active target's names, so one run can handle PRs from several targets.
-    """
-    for profile in PROFILES.values():
-        for side in ("code", "docs"):
-            if profile[side]["repo"].lower() == (repo or "").lower():
-                return profile, profile[side]
-    return None, None
-
-
-use_target(DEFAULT_TARGET)
+def owner_repo(repo: str) -> Repo:
+    """The code or docs repo of whichever target names `repo`. Fails for any other repo."""
+    side = TARGETS.owning(repo)[1]
+    if side is None:
+        raise SystemExit(f"FAIL {repo} isn't a code or docs repo of any target")
+    return side
 
 
 # ---------------------------------------------------------------- paths
@@ -115,26 +82,6 @@ use_target(DEFAULT_TARGET)
 
 def _home_path(var: str, default: str) -> Path:
     return Path(os.environ.get(var) or (Path.home() / default)).expanduser()
-
-
-def swarms_clone() -> Path:
-    return _home_path(TARGET["code"]["clone"]["env"], TARGET["code"]["clone"]["default"])
-
-
-def docs_clone() -> Path:
-    return _home_path(TARGET["docs"]["clone"]["env"], TARGET["docs"]["clone"]["default"])
-
-
-def clone_for(repo: str) -> Path:
-    return swarms_clone() if repo == SWARMS else docs_clone()
-
-
-def repo_clone(repo: str) -> Path:
-    """The local clone of any target's code or docs repo, whichever target is active."""
-    block = repo_target(repo)[1]
-    if block is None:
-        raise SystemExit(f"FAIL {repo} isn't a code or docs repo of any target")
-    return _home_path(block["clone"]["env"], block["clone"]["default"])
 
 
 TASKS_REPO = f"{USER}/swarms-tasks"  # private; one clone per machine
@@ -171,8 +118,8 @@ def ledger_path() -> Path:
     return tasks_dir() / "ledger" / f"{machine()}.tsv"
 
 
-def venv_python() -> Path:
-    venv = swarms_clone() / ".venv"
+def venv_python(t: Target) -> Path:
+    venv = t.code.clone() / ".venv"
     return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
@@ -285,22 +232,22 @@ def pr_type(title: str) -> str:
 
 
 # Kye's #3841 table and #4044 rule: without triage rights, every label goes in the body's first line.
-# CATEGORY (title type to category label) and AREAS (area label to the path prefixes the repo's
-# .github/labeler.yml gives it) come from the target's profile.
+# The title types (to category labels) and areas (to the path prefixes the repo's .github/labeler.yml gives
+# them) come from the target's profile.
 
 
-def labels_line(title: str, paths: list[str]) -> str:
+def labels_line(t: Target, title: str, paths: list[str]) -> str:
     """The 'Labels:' line a swarms PR body starts with, or an empty string when the title has no category."""
-    category = CATEGORY.get(pr_type(title), [""])[0]
+    category = t.title_types.get(pr_type(title), [""])[0]
     if not category:
         return ""
-    areas = sorted(area for area, prefixes in AREAS.items() if any(p.startswith(tuple(prefixes)) for p in paths))
-    return "Labels: " + ", ".join([category, *areas, AI_LABEL])
+    areas = sorted(area for area, prefixes in t.areas.items() if any(p.startswith(tuple(prefixes)) for p in paths))
+    return "Labels: " + ", ".join([category, *areas, t.ai_label])
 
 
-def labels_problem(title: str, body: str, paths: list[str]) -> str:
+def labels_problem(t: Target, title: str, body: str, paths: list[str]) -> str:
     """What's wrong with a swarms PR body's Labels line, or an empty string when it's right."""
-    want = labels_line(title, paths)
+    want = labels_line(t, title, paths)
     if not want:
         return f"the title's type {pr_type(title) or '(none)'} has no category in #3841's table"
     first = (body or "").lstrip("\ufeff").split("\n", 1)[0].strip()
@@ -317,7 +264,7 @@ def size_bucket(lines: int) -> str:
 # Kye, 2026-10-29: "you're changing five lines of code ... and then you're adding, like, 50 lines of tests".
 # 20 non-blank lines: Kye merged tests of 13 and under without comment and flagged 28 and up.
 # At 15 with blank lines counted, agents packed statements onto lines to fit (#3337, #3314).
-# TEST_FLOOR comes from the target's profile.
+# The floor comes from the target's profile.
 
 
 def diff_files(text: str) -> list[tuple[str, int]]:
@@ -335,11 +282,11 @@ def diff_files(text: str) -> list[tuple[str, int]]:
     return files
 
 
-def budget_for(files: list[tuple[str, int]]) -> tuple[int, int, int]:
-    """(lines added under swarms/, lines added under tests/, the test budget)."""
-    source = sum(n for path, n in files if path.startswith(f"{SOURCE}/"))
-    tests = sum(n for path, n in files if path.startswith(f"{TESTS}/"))
-    return source, tests, max(TEST_FLOOR, source)
+def budget_for(t: Target, files: list[tuple[str, int]]) -> tuple[int, int, int]:
+    """(lines added under the source folder, lines added under tests/, the test budget)."""
+    source = sum(n for path, n in files if path.startswith(f"{t.code.source}/"))
+    tests = sum(n for path, n in files if path.startswith(f"{t.code.tests}/"))
+    return source, tests, max(t.test_floor, source)
 
 
 DISCORD_SPECIAL = re.compile(r"([_*~`|])")
@@ -359,7 +306,8 @@ def discord_messages(groups: dict[str, list[dict]], limit: float = DISCORD_LIMIT
     messages: list[str] = []
     lines: list[str] = []
     for repo, prs in groups.items():
-        heading = f"**{(repo_target(repo)[1] or {}).get('label', repo)}**"
+        side = TARGETS.owning(repo)[1]
+        heading = f"**{side.label if side else repo}**"
         for i, pr in enumerate(sorted(prs, key=lambda p: p["createdAt"])):
             item = f"- {discord_escape(pr['title'])} - <{pr['url']}>"
             add = [item] if i else ([""] if lines else []) + [heading, item]
@@ -458,7 +406,7 @@ def added_lines(diff: str) -> dict[str, tuple[set[int], list[tuple[int, str]]]]:
     return out
 
 
-def style_findings(path: str, text: str, added: set[int] | None,
+def style_findings(t: Target, path: str, text: str, added: set[int] | None,
                    removed: list[tuple[int, str]]) -> list[tuple[int, str]]:
     """(line, what to fix) where the lines a change adds to one Python file break a swarms style rule.
 
@@ -500,7 +448,7 @@ def style_findings(path: str, text: str, added: set[int] | None,
         if doc:
             found += [(n, "backtick in a docstring; write the name as plain words")
                       for n in range(doc.lineno, doc.end_lineno + 1) if n in added and "`" in lines[n - 1]]
-        if isinstance(node, ast.Module) or not path.startswith(f"{SOURCE}/") or node.lineno not in added:
+        if isinstance(node, ast.Module) or not path.startswith(f"{t.code.source}/") or node.lineno not in added:
             continue
         is_class = isinstance(node, ast.ClassDef)
         keyword = "class" if is_class else "def"
@@ -543,9 +491,9 @@ def search_prs(*filters: str, fields: str = "url,number,title,createdAt,state,re
 def report_repos() -> list[str]:
     """Every target's code repo, and its docs repo when it takes docs PRs, the default target first:
     the order of the Discord list and the standup. A docs-impact target's docs change comes as an issue."""
-    names = [DEFAULT_TARGET] + [n for n in PROFILES if n != DEFAULT_TARGET]
-    return [PROFILES[n][side]["repo"] for n in names for side in ("code", "docs")
-            if side == "code" or PROFILES[n]["docs_rule"] != "docs-impact"]
+    names = [DEFAULT_TARGET] + [n for n in TARGETS if n != DEFAULT_TARGET]
+    return [side.repo for n in names for side in TARGETS[n].repos
+            if side is TARGETS[n].code or TARGETS[n].docs_rule != "docs-impact"]
 
 
 def prs_on_day(day: dt.date) -> dict[str, list[dict]]:
@@ -556,6 +504,12 @@ def prs_on_day(day: dt.date) -> dict[str, list[dict]]:
         out[repo] = search_prs("--author=@me", "--repo", repo, f"--created={start}..{end}",
                                fields="number,title,url,createdAt,state")
     return out
+
+
+def noise_checks(repo: str) -> frozenset[str]:
+    """Checks that fail on every PR in a target's repo without starting a step; they never block readiness."""
+    side = TARGETS.owning(repo)[1]
+    return side.noise_checks if side else frozenset()
 
 
 def check_results(rollup: list[dict] | None, repo: str) -> list[dict]:
@@ -573,7 +527,7 @@ def check_results(rollup: list[dict] | None, repo: str) -> list[dict]:
             else:
                 conclusion = (item.get("conclusion") or "").upper()
                 result = {"SUCCESS": "pass", "NEUTRAL": "pass", "SKIPPED": "skip"}.get(conclusion, "fail")
-        if name in (repo_target(repo)[1] or {}).get("noise_checks", ()):
+        if name in noise_checks(repo):
             result = "noise"
         # A rerun shows up twice; any pass among them wins over an older failure.
         if results.get(name) != "pass":
@@ -590,7 +544,8 @@ def default_branch_checks(repo: str) -> dict[str, str]:
         return _branch_checks[repo]
     seen: dict[str, str] = {}
     try:
-        commits = gh("api", f"repos/{repo}/commits?sha={(repo_target(repo)[1] or {}).get('base', 'main')}&per_page=10") or []
+        side = TARGETS.owning(repo)[1]
+        commits = gh("api", f"repos/{repo}/commits?sha={side.base if side else 'main'}&per_page=10") or []
         for c in commits:
             runs = gh("api", f"repos/{repo}/commits/{c['sha']}/check-runs?per_page=100") or {}
             for run in runs.get("check_runs", []):
@@ -637,8 +592,8 @@ COPY_ADVICE = ("write the logic once in a shared helper that every place calls, 
                "allow a name only when two functions should share it")
 
 
-def added_defs(diff: str) -> dict[str, dict]:
-    """Per function name a unified diff adds under swarms/: its files, and whether it reads as a helper
+def added_defs(t: Target, diff: str) -> dict[str, dict]:
+    """Per function name a unified diff adds under the target's source folder: its files, and whether it reads as a helper
     (private or module-level). A dunder is left out. So is a file that also removes the name, which is an edit,
     and one new file for each file that only removes it, which is a move."""
     found: dict[str, dict[str, bool]] = {}
@@ -649,7 +604,7 @@ def added_defs(diff: str) -> dict[str, dict]:
             path = line.rsplit(" b/", 1)[-1]
             continue
         m = DEF_CHANGE.match(line)
-        if not m or not (path.startswith(f"{SOURCE}/") and path.endswith(".py")):
+        if not m or not (path.startswith(f"{t.code.source}/") and path.endswith(".py")):
             continue
         sign, indent, name = m.groups()
         if sign == "-":
@@ -665,13 +620,13 @@ def added_defs(diff: str) -> dict[str, dict]:
     return out
 
 
-def defs_on_base(where: Path, ref: str, names: list[str]) -> dict[str, set[str]]:
-    """The files under swarms/ at ref that define each name. It reads the ref and touches no checkout."""
+def defs_on_base(t: Target, where: Path, ref: str, names: list[str]) -> dict[str, set[str]]:
+    """The files under the target's source folder at ref that define each name. It reads the ref and touches no checkout."""
     git(where, "rev-parse", "--verify", f"{ref}^{{commit}}")
     sp = "[[:space:]]"
     pattern = f"^{sp}*(async{sp}+)?def{sp}+({'|'.join(names)}){sp}*\\("
     out: dict[str, set[str]] = collections.defaultdict(set)
-    for line in git(where, "grep", "-E", pattern, ref, "--", SOURCE, check=False).splitlines():
+    for line in git(where, "grep", "-E", pattern, ref, "--", t.code.source, check=False).splitlines():
         path, _, text = line[len(ref) + 1:].partition(":")
         m = DEF_CHANGE.match("+" + text)
         if m and path.endswith(".py"):
@@ -679,13 +634,14 @@ def defs_on_base(where: Path, ref: str, names: list[str]) -> dict[str, set[str]]
     return out
 
 
-def defs_in_open_prs(skip: int | None = None) -> dict[int, dict[str, set[str]]]:
-    """The functions each of my open swarms PRs adds, as name -> files."""
-    prs = gh("pr", "list", "--repo", SWARMS, "--author", USER, "--state", "open", "--limit", "100", "--json", "number") or []
+def defs_in_open_prs(t: Target, skip: int | None = None) -> dict[int, dict[str, set[str]]]:
+    """The functions each of my open PRs in the target's code repo adds, as name -> files."""
+    repo = t.code.repo
+    prs = gh("pr", "list", "--repo", repo, "--author", USER, "--state", "open", "--limit", "100", "--json", "number") or []
     numbers = [p["number"] for p in prs if p["number"] != skip]
     with cf.ThreadPoolExecutor(max_workers=4) as pool:
-        diffs = list(pool.map(lambda n: gh("pr", "diff", str(n), "--repo", SWARMS, json_out=False), numbers))
-    return {n: {name: e["files"] for name, e in added_defs(d).items()} for n, d in zip(numbers, diffs)}
+        diffs = list(pool.map(lambda n: gh("pr", "diff", str(n), "--repo", repo, json_out=False), numbers))
+    return {n: {name: e["files"] for name, e in added_defs(t, d).items()} for n, d in zip(numbers, diffs)}
 
 
 def copy_findings(added: dict[str, dict], on_base: dict[str, set[str]], in_prs: dict[int, dict[str, set[str]]]) -> list[str]:
@@ -707,14 +663,14 @@ def copy_findings(added: dict[str, dict], on_base: dict[str, set[str]], in_prs: 
     return out
 
 
-def copies_for(diff: str, where: Path, ref: str, allow: set[str], skip: int | None = None,
+def copies_for(t: Target, diff: str, where: Path, ref: str, allow: set[str], skip: int | None = None,
                fetch: tuple[str, str] | None = None) -> list[str]:
-    added = {name: entry for name, entry in added_defs(diff).items() if name not in allow}
+    added = {name: entry for name, entry in added_defs(t, diff).items() if name not in allow}
     if not added:
         return []
     if fetch:
         git(where, "fetch", "--quiet", *fetch)
-    return copy_findings(added, defs_on_base(where, ref, sorted(added)), defs_in_open_prs(skip))
+    return copy_findings(added, defs_on_base(t, where, ref, sorted(added)), defs_in_open_prs(t, skip))
 
 
 def superseded(repo: str, number: int, base: str) -> str | None:
@@ -743,14 +699,14 @@ def pr_facts(url: str) -> dict:
     repo = "/".join(url.split("/")[3:5])
     n = pr["number"]
     me = USER.lower()
-    profile, block = repo_target(repo)
-    pr["repo"], pr["target"] = repo, profile["name"] if profile else ""
+    profile, block = TARGETS.owning(repo)
+    pr["repo"], pr["target"] = repo, profile.name if profile else ""
     pr["checks"] = check_results(pr.pop("statusCheckRollup", None), repo)
     signals: list[str] = []
     hint = "wait"
 
     # A target whose profile says ci "none" has no CI that runs, so checks count neither for nor against a PR.
-    counted = not profile or profile["ci"] != "none"
+    counted = not profile or profile.ci != "none"
     failing = [c["name"] for c in pr["checks"] if c["result"] == "fail" and counted]
     pending = [c["name"] for c in pr["checks"] if c["result"] == "pending" and counted]
     pr_caused, also_on_base = [], []
@@ -792,7 +748,7 @@ def pr_facts(url: str) -> dict:
     last = parse_ts(humans[-1][2]) if humans else parse_ts(pr["updatedAt"])
     pr["age_days"] = round((now_utc() - parse_ts(pr["createdAt"])).total_seconds() / 86400, 1)
     pr["idle_days"] = round((now_utc() - last).total_seconds() / 86400, 1)
-    ai_label = profile["labels"]["ai"] if profile else None  # null when the repo has no AI label
+    ai_label = profile.ai_label if profile else ""  # empty when the repo has no AI label
     pr["has_ai_label"] = any(label["name"] == ai_label for label in pr.get("labels") or []) if ai_label else None
 
     # Drift: commits on the base since the branch point that touch this PR's files.
@@ -810,8 +766,8 @@ def pr_facts(url: str) -> dict:
 
     # A docs PR waits for the swarms PR it documents.
     pr["waits_on"] = []
-    code_repo = profile["code"]["repo"] if profile else None
-    if profile and block is profile["docs"]:
+    code_repo = profile.code.repo if profile else None
+    if profile and block is profile.docs:
         body = pr.get("body") or ""
         nums = set(re.findall(rf"github\.com/{re.escape(code_repo)}/pull/(\d+)", body))
         nums |= set(re.findall(rf"\b{re.escape(code_repo)}#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
@@ -853,7 +809,7 @@ def pr_facts(url: str) -> dict:
     if pr["base_touched_files"]:
         # Master moves daily, so this alone isn't a rebase; GitHub's mergeable state decides that.
         signals.append(f"{base} changed {', '.join(pr['base_touched_files'])} since the branch point")
-    if profile and block is profile["code"] and pr["has_ai_label"] is False:
+    if profile and block is profile.code and pr["has_ai_label"] is False:
         signals.append(f"missing the {ai_label} label")
     pr["ready"] = (
         not pr.get("isDraft") and pr.get("mergeable") == "MERGEABLE"
@@ -873,11 +829,11 @@ MIX_DAYS = 7  # the status reports the mix over this many days
 
 def code_mix(repos) -> dict[str, int]:
     """Code PRs per target, given the repo of each PR. Docs PRs and repos no profile names don't count."""
-    counts = {name: 0 for name in PROFILES}
+    counts = {name: 0 for name in TARGETS}
     for repo in repos:
-        profile, block = repo_target(repo)
-        if profile and block is profile["code"]:
-            counts[profile["name"]] += 1
+        t, side = TARGETS.owning(repo)
+        if t and side is t.code:
+            counts[t.name] += 1
     return counts
 
 
@@ -1039,8 +995,7 @@ def names_tasks_repo(root: Path) -> bool:
     such as C:\\...\\Kpeguero16\\swarms-tasks.git counts, as its POSIX form does."""
     urls = [tasks_git(root, "remote", "get-url", *flags, "origin").stdout.splitlines()
             for flags in ([], ["--push", "--all"])]
-    return all(urls) and all(re.search(rf"(^|[/:]){re.escape(TASKS_REPO.lower())}(\.git)?/?$",
-                                       u.strip().lower().replace("\\", "/")) for u in sum(urls, []))
+    return all(urls) and all(target.repo_of(u) == TASKS_REPO.lower() for u in sum(urls, []))
 
 
 def synced_clone(root: Path) -> bool:
@@ -1247,7 +1202,7 @@ CLOSED_PICK_STATES = ("taken", "dropped")
 SOURCE_FORMS = [r"issue #\d+", r"old issue #\d+", r"meeting \d{4}-\d{2}-\d{2}", "bounty", "kye request",
                 "bug found by reading", "bug found by running", "deletion", "lint lead", r"sibling of #\d+",
                 "style rule", "speed"]
-SOURCE_ALIASES = re.compile(rf"(?:kye(?:'s)?[ -]issue|{re.escape(SWARMS.lower())}|issue)\s*#\s*(\d+)")
+SOURCE_ALIASES = re.compile(rf"(?:kye(?:'s)?[ -]issue|{re.escape(TARGETS[DEFAULT_TARGET].code.repo.lower())}|issue)\s*#\s*(\d+)")
 
 
 def source_form(text) -> str:
@@ -1260,20 +1215,21 @@ def source_form(text) -> str:
 
 
 def brief_key(brief) -> str:
-    """A brief path in one comparable form; relative paths sit under the swarms clone."""
+    """A brief path in one comparable form. A relative path sits under the Framework's code clone, where the
+    tasks folder was before the tasks root, whichever target the command runs for."""
     brief = clean_cell(brief)
     if not brief:
         return ""
     path = Path(brief).expanduser()
-    return os.path.normpath(str(path if path.is_absolute() else swarms_clone() / path))
+    return os.path.normpath(str(path if path.is_absolute() else TARGETS[DEFAULT_TARGET].code.clone() / path))
 
 
-def dropped_row(rows: list[dict], source, lead) -> dict | None:
-    """The dropped row for the same issue or the same lead slug, so a dropped item isn't listed again."""
+def dropped_row(t: Target, rows: list[dict], source, lead) -> dict | None:
+    """The dropped row for the same issue of target t or the same lead slug, so a dropped item isn't listed again."""
     issue = re.search(r"issue #(\d+)", source_form(source))
     slug = lead_slug(lead)
     return next((r for r in rows if r.get("state") == "dropped" and (
-        (issue and re.search(rf"issue #{issue.group(1)}$", r.get("source") or "") and target_of(r) == TARGET["name"])
+        (issue and re.search(rf"issue #{issue.group(1)}$", r.get("source") or "") and target_of(r) == t.name)
         or (slug and lead_slug(r.get("brief")) == slug))), None)
 
 
@@ -1353,11 +1309,9 @@ def merge_ledgers(rows: list[dict], others: list[dict]) -> list[dict]:
 
 def target_of(row: dict) -> str:
     """The target whose code or docs repo the row's PR is in. A row with no PR keeps the target it has, or
-    belongs to the active target."""
-    repo = (row.get("pr") or "").partition("#")[0].lower()
-    return next((name for name, p in PROFILES.items()
-                 if repo and repo in (p["code"]["repo"].lower(), p["docs"]["repo"].lower())),
-                row.get("target") or TARGET["name"])
+    belongs to the Framework: such rows were written before the API was a target."""
+    found = TARGETS.owning((row.get("pr") or "").partition("#")[0])[0]
+    return found.name if found else row.get("target") or DEFAULT_TARGET
 
 
 def ledger_union(tables: list[list[dict]]) -> list[dict]:
@@ -1390,12 +1344,12 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
     marked = 0
     for row in rows:
         m = re.fullmatch(r"issue #(\d+)", row.get("source") or "")
-        profile = PROFILES.get(row.get("target") or DEFAULT_TARGET)  # the issue number is in the row's target
+        profile = TARGETS.get(row.get("target") or DEFAULT_TARGET)  # the issue number is in the row's target
         if not m or not profile or row.get("pr") or row.get("state") in CLOSED_PICK_STATES \
                 or (row.get("listed") or "") < since.isoformat():
             continue
         try:
-            issue = gh("issue", "view", m.group(1), "--repo", profile["code"]["repo"],
+            issue = gh("issue", "view", m.group(1), "--repo", profile.code.repo,
                        "--json", "createdAt,closedByPullRequestsReferences")
             prs = [gh("pr", "view", ref["url"], "--json", "number,author,createdAt")
                    for ref in issue.get("closedByPullRequestsReferences") or []]
@@ -1413,7 +1367,7 @@ def taken_by_others(rows: list[dict], since: dt.date) -> int:
 
 def maintainer_reason(repo: str, number: int) -> str:
     data = gh("pr", "view", str(number), "--repo", repo, "--json", "reviews,comments")
-    maintainer = (repo_target(repo)[0] or TARGET)["maintainer"]
+    maintainer = (TARGETS.owning(repo)[0] or TARGETS[DEFAULT_TARGET]).maintainer
     said = [(c["createdAt"], c.get("body", "")) for c in data.get("comments") or [] if c["author"]["login"] == maintainer]
     said += [(r.get("submittedAt") or "", r.get("body", "")) for r in data.get("reviews") or [] if r["author"]["login"] == maintainer]
     said = [s for s in said if (s[1] or "").strip()]
@@ -1430,7 +1384,7 @@ REVERTS = re.compile(r"\bReverts (?:[\w.-]+/[\w.-]+)?#(\d+)")
 FOLLOW_UP_DAYS = 14
 
 
-def undone_later(mine: list[dict], merged: list[dict], diffs_of, profile: dict | None = None) -> dict[int, str]:
+def undone_later(t: Target, mine: list[dict], merged: list[dict], diffs_of) -> dict[int, str]:
     """What became of my merged PRs: {number: "reverted by #N" or "changed by fix #N"}.
 
     merged is every PR merged in the repo since the oldest of mine, with its author and files, and
@@ -1440,8 +1394,7 @@ def undone_later(mine: list[dict], merged: list[dict], diffs_of, profile: dict |
     rework, so the result is a lead to read. Counting lines put back, or my own later fixes, added only
     coincidences.
     """
-    profile = profile or TARGET
-    tests, examples = profile["code"]["tests"], profile["code"]["examples"]
+    tests, examples = t.code.tests, t.code.examples
     out: dict[int, str] = {}
     for p in merged:
         m = REVERTS.search(p.get("body") or "")
@@ -1449,7 +1402,7 @@ def undone_later(mine: list[dict], merged: list[dict], diffs_of, profile: dict |
             out[int(m.group(1))] = f"reverted by #{p['number']}"
     files = {p["number"]: {f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{tests}/", f"{examples}/"))}
              for p in merged}
-    fix_types = {t for t, labels in profile["title_types"].items() if "bug" in labels}  # FIX on the framework, BUGF on the API
+    fix_types = {kind for kind, labels in t.title_types.items() if "bug" in labels}  # FIX on the framework, BUGF on the API
     fixes = sorted((p for p in merged if pr_type(p["title"]) in fix_types and p["author"]["login"] != USER),
                    key=lambda p: p["mergedAt"])
     pairs = []
@@ -1468,7 +1421,7 @@ def undone_later(mine: list[dict], merged: list[dict], diffs_of, profile: dict |
     return out
 
 
-def sync_repo(rows: list[dict], repo: str, profile: dict, since: dt.date, follow_from: dt.date) -> tuple[int, int]:
+def sync_repo(rows: list[dict], repo: str, t: Target, since: dt.date, follow_from: dt.date) -> tuple[int, int]:
     """Bring the ledger rows for my PRs in one of a target's repos up to date with GitHub: (added, updated)."""
     added = updated = 0
     prs = gh("pr", "list", "--repo", repo, "--author", USER, "--state", "all", "--limit", "1000", "--json",
@@ -1483,7 +1436,7 @@ def sync_repo(rows: list[dict], repo: str, profile: dict, since: dt.date, follow
             return dict(zip(numbers, pool.map(
                 lambda n: gh("pr", "diff", str(n), "--repo", repo, json_out=False), numbers)))
 
-    later = undone_later(mine, merged, diffs_of, profile)
+    later = undone_later(t, mine, merged, diffs_of)
     for p in prs:
         created = parse_ts(p["createdAt"])
         if created.astimezone().date() < since:
@@ -1531,13 +1484,13 @@ def sync_rows(rows: list[dict], since: dt.date | None) -> tuple[int, int, list[s
         since = dt.date.fromisoformat(min(dates))
     added = updated = 0
     failed: list[str] = []
-    for profile in PROFILES.values():  # every target's code and docs repo, whichever target is active
-        for side in ("code", "docs"):
+    for t in TARGETS.values():  # every target's code and docs repo
+        for side in t.repos:
             try:
-                counts = sync_repo(rows, profile[side]["repo"], profile, since, follow_from)
+                counts = sync_repo(rows, side.repo, t, since, follow_from)
                 added, updated = added + counts[0], updated + counts[1]
             except GhError as e:  # reported; the other repos still sync
-                failed.append(f"{profile[side]['repo']}: {e}")
+                failed.append(f"{side.repo}: {e}")
     updated += fold_by_brief(rows)
     for row in rows:
         form = source_form(row.get("source"))
@@ -1575,8 +1528,12 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     # The mix covers every target, whatever --repo picks; docs PRs don't count.
     lines += [f"Code PRs opened: {mix_text(code_mix(r['pr'].rsplit('#', 1)[0] for r in rows if r.get('pr')))}."]
     # So do merge rate and hours per repo, named as the Discord list names them.
-    label = lambda r: (repo_target(r["pr"].rsplit("#", 1)[0])[1] or {}).get("label", r["pr"].rsplit("#", 1)[0])
-    lines += [""] + table("Repo", label, [repo_target(r)[1]["label"] for r in report_repos()],
+    def label(r: dict) -> str:
+        repo = r["pr"].rsplit("#", 1)[0]
+        side = TARGETS.owning(repo)[1]
+        return side.label if side else repo
+
+    lines += [""] + table("Repo", label, [owner_repo(r).label for r in report_repos()],
                           [r for r in rows if r.get("pr")], rate=True)
     lines += [""] + table("Type", lambda r: r.get("type", ""))
     lines += [""] + table("Size (lines changed)", lambda r: size_bucket(int(r.get("lines") or 0)), [b for _, b in SIZE_BUCKETS])
@@ -1586,7 +1543,7 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     dropped = [r for r in rows if r.get("state") == "dropped"]
     if dropped:
         per = collections.Counter(r.get("target") or DEFAULT_TARGET for r in dropped)
-        split = f" ({', '.join(f'{t} {n}' for t, n in per.items())})" if set(per) != {DEFAULT_TARGET} else ""
+        split = f" ({', '.join(f'{name} {n}' for name, n in per.items())})" if set(per) != {DEFAULT_TARGET} else ""
         lines += ["", f"Dropped at the spec step: {len(dropped)}{split}."]
         lines += [f"- {r['pr'] + ' ' if r.get('pr') else ''}{r['item']}: {r.get('reason', '')}" for r in dropped]
     taken = [r for r in rows if not r.get("pr") and r.get("state") == "taken"]
@@ -1634,18 +1591,18 @@ def iter_text_files(root: Path):
                 yield Path(dirpath) / name
 
 
-def area_of(path: Path, tree: Path, docs: Path | None) -> str:
+def area_of(t: Target, path: Path, tree: Path, docs: Path | None) -> str:
     if docs and docs in path.parents:
         return "docs"
     rel = path.relative_to(tree).parts
-    return rel[0] if rel and rel[0] in (SOURCE, TESTS, EXAMPLES) else "other"
+    return rel[0] if rel and rel[0] in (t.code.source, t.code.tests, t.code.examples) else "other"
 
 
 def roots(tree: Path, docs: Path | None) -> list[Path]:
     return [tree] + ([docs] if docs else [])
 
 
-def scan_names(names: list[str], tree: Path, docs: Path | None, max_hits: int = 15) -> dict:
+def scan_names(t: Target, names: list[str], tree: Path, docs: Path | None, max_hits: int = 15) -> dict:
     wanted = set(names)
     result = {n: {"total": 0, "areas": collections.Counter(), "hits": []} for n in names}
     for root in roots(tree, docs):
@@ -1656,7 +1613,7 @@ def scan_names(names: list[str], tree: Path, docs: Path | None, max_hits: int = 
                 continue
             if not wanted & set(WORD.findall(text)):
                 continue
-            area = area_of(path, tree, docs)
+            area = area_of(t, path, tree, docs)
             base = docs if area == "docs" else tree
             for i, line in enumerate(text.splitlines(), 1):
                 for name in wanted & set(WORD.findall(line)):
@@ -1671,13 +1628,13 @@ def scan_names(names: list[str], tree: Path, docs: Path | None, max_hits: int = 
     return result
 
 
-def telemetry_readers(names: list[str], tree: Path) -> list[str]:
+def telemetry_readers(t: Target, names: list[str], tree: Path) -> list[str]:
     """Classes that call capture_init and take one of the names as an __init__ parameter.
 
     capture_init reads every constructor parameter off self with getattr, which a text search can't see.
     """
     found = []
-    for path in sorted((tree / SOURCE).rglob("*.py")):
+    for path in sorted((tree / t.code.source).rglob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "capture_init" not in text:
             continue
@@ -1741,9 +1698,9 @@ def definitions(paths: list[Path], tree: Path) -> list[dict]:
                                 and isinstance(sub.value, ast.Name) and sub.value.id == "self":
                             add(sub, "attribute", sub.attr, node.name)
                 elif isinstance(node, ast.Assign):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name) and target.id.isupper():
-                            add(node, "constant", target.id)
+                    for name in node.targets:
+                        if isinstance(name, ast.Name) and name.id.isupper():
+                            add(node, "constant", name.id)
     return found
 
 
@@ -1775,9 +1732,9 @@ LEAD_RULES = {
 }
 
 
-def ruff_command() -> list[str]:
-    """ruff from the swarms venv, else from PATH, else through uvx."""
-    py = venv_python()
+def ruff_command(t: Target) -> list[str]:
+    """ruff from the target's venv, else from PATH, else through uvx."""
+    py = venv_python(t)
     if py.exists() and subprocess.run([str(py), "-m", "ruff", "--version"], capture_output=True).returncode == 0:
         return [str(py), "-m", "ruff"]
     for tool in ("ruff", "uvx"):
@@ -1846,9 +1803,9 @@ PINNED_ENV = {
 SECRET_NAME = re.compile(r"(?:^|_)(?:KEYS?|TOKEN|SECRET|PASSWORD|DSN)(?:_|$)", re.I)
 
 
-def pinned_env(tree: Path) -> dict[str, str]:
+def pinned_env(t: Target, tree: Path) -> dict[str, str]:
     env = dict(os.environ)
-    secret = SECRET_NAME.search if TARGET["proof"] == "api-tests" else (lambda key: key.endswith("_API_KEY"))
+    secret = SECRET_NAME.search if t.proof == "api-tests" else (lambda key: key.endswith("_API_KEY"))
     for key in list(env):
         if secret(key):
             env[key] = ""
@@ -1859,9 +1816,9 @@ def pinned_env(tree: Path) -> dict[str, str]:
     return env
 
 
-def which_swarms(tree: Path, python: Path) -> Path:
+def which_swarms(t: Target, tree: Path, python: Path) -> Path:
     probe = "import os, swarms; print(os.path.realpath(swarms.__file__))"
-    p = subprocess.run([str(python), "-c", probe], cwd=tree, env=pinned_env(tree),
+    p = subprocess.run([str(python), "-c", probe], cwd=tree, env=pinned_env(t, tree),
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if p.returncode != 0:
         raise SystemExit(f"FAIL import swarms in {tree}:\n{p.stderr[-2000:]}")
@@ -1879,31 +1836,31 @@ def resolve_command(cmd: list[str], python: Path) -> list[str]:
     return [found, *cmd[1:]] if found else cmd
 
 
-def dotenv_files(tree: Path) -> list[Path]:
+def dotenv_files(t: Target, tree: Path) -> list[Path]:
     """The .env files python-dotenv could load for code in tree: in its source folder, the tree or any folder above."""
-    return [d / ".env" for d in (tree / SOURCE, tree, *tree.parents) if (d / ".env").is_file()]
+    return [d / ".env" for d in (tree / t.code.source, tree, *tree.parents) if (d / ".env").is_file()]
 
 
-def package_origin(tree: Path, python: Path) -> list[Path]:
+def package_origin(t: Target, tree: Path, python: Path) -> list[Path]:
     """Where the target's package imports from in tree. The API's package is only located: importing it loads a .env."""
-    if TARGET["proof"] == "offline-run":
-        return [which_swarms(tree, python)]
+    if t.proof == "offline-run":
+        return [which_swarms(t, tree, python)]
     probe = ("import importlib.util as u, sys; s = u.find_spec(sys.argv[1]); "
              "print(*(s.submodule_search_locations or [s.origin]) if s else [], sep='\\n')")
-    p = subprocess.run([str(python), "-c", probe, TARGET["code"]["package"]], cwd=tree, env=pinned_env(tree),
+    p = subprocess.run([str(python), "-c", probe, t.code.package], cwd=tree, env=pinned_env(t, tree),
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if p.returncode != 0:
-        raise SystemExit(f"FAIL find {TARGET['code']['package']} in {tree}:\n{p.stderr[-2000:]}")
+        raise SystemExit(f"FAIL find {t.code.package} in {tree}:\n{p.stderr[-2000:]}")
     return list(dict.fromkeys(Path(line).resolve() for line in p.stdout.splitlines() if line.strip()))
 
 
-def run_pinned(tree: Path, cmd: list[str], python: Path, log: Path | None = None) -> int:
+def run_pinned(t: Target, tree: Path, cmd: list[str], python: Path, log: Path | None = None) -> int:
     tree = tree.resolve()
-    package = TARGET["code"]["package"]
-    if TARGET["proof"] == "api-tests" and (found := dotenv_files(tree)):
+    package = t.code.package
+    if t.proof == "api-tests" and (found := dotenv_files(t, tree)):
         raise SystemExit(f"FAIL a .env would be loaded: {', '.join(map(str, found))}. Move it out of the tree "
                          "and the folders above it; only the smoke test runs with real keys.")
-    origins = package_origin(tree, python)
+    origins = package_origin(t, tree, python)
     outside = [o for o in origins if tree not in o.parents]
     if not origins or outside:
         raise SystemExit(f"FAIL {package} imports from {', '.join(map(str, outside)) or 'nowhere'}, "
@@ -1911,7 +1868,7 @@ def run_pinned(tree: Path, cmd: list[str], python: Path, log: Path | None = None
     origin = ", ".join(map(str, origins))
     print(f"{package} from {origin}", flush=True)
     full = resolve_command(cmd, python)
-    p = subprocess.run(full, cwd=tree, env=pinned_env(tree), capture_output=True, text=True,
+    p = subprocess.run(full, cwd=tree, env=pinned_env(t, tree), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     output = p.stdout + p.stderr
     if log:
@@ -1933,33 +1890,10 @@ def git(clone: Path, *args, check: bool = True) -> str:
     return p.stdout.strip()
 
 
-def read_remotes(clone: Path) -> dict[str, str]:
-    """Remote URLs from .git/config, read as a file so no git command runs in the main clone."""
-    gitdir = clone / ".git"
-    if gitdir.is_file():
-        m = re.search(r"gitdir:\s*(.+)", gitdir.read_text(encoding="utf-8"))
-        gitdir = Path(m.group(1).strip()) if m else gitdir
-        common = gitdir / "commondir"
-        if common.exists():
-            gitdir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve()
-    config = gitdir / "config"
-    remotes, current = {}, None
-    if not config.exists():
-        return remotes
-    for line in config.read_text(encoding="utf-8").splitlines():
-        m = re.match(r'\s*\[remote "([^"]+)"\]', line)
-        if m:
-            current = m.group(1)
-        elif line.strip().startswith("["):
-            current = None
-        elif current and line.strip().startswith("url"):
-            remotes[current] = line.split("=", 1)[1].strip()
-    return remotes
-
-
 def upstream_remote(clone: Path, repo: str) -> str:
-    for name, url in read_remotes(clone).items():
-        if repo.lower() in url.lower() and USER.lower() not in url.lower():
+    """The name of the clone's remote for `repo` itself, not a fork of it."""
+    for name, url in target.remotes(clone):
+        if target.repo_of(url) == repo.lower():
             return name
     raise SystemExit(f"FAIL no remote for {repo} in {clone}")
 
@@ -1977,9 +1911,9 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
         by_repo[repo].append(ref)
     made = []
     for repo, refs in by_repo.items():
-        clone, short = repo_clone(repo), repo_target(repo)[1]["short"]  # a standup run holds every target's PRs
+        side = owner_repo(repo)  # a standup run holds every target's PRs
+        clone, short, base = side.clone(), side.short, side.base
         remote = upstream_remote(clone, repo)
-        base = repo_target(repo)[1]["base"]
         specs = [f"+refs/heads/{base}:refs/remotes/{remote}/{base}"]
         facts = {}
         for ref in refs:
@@ -2026,8 +1960,7 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
 
 def every_clone() -> list[Path]:
     """Every target's code and docs clone, so cleanup finds a run's worktrees whichever target made them."""
-    return list(dict.fromkeys(_home_path(r["clone"]["env"], r["clone"]["default"])
-                              for t in PROFILES.values() for r in (t["code"], t["docs"])))
+    return list(dict.fromkeys(side.clone() for t in TARGETS.values() for side in t.repos))
 
 
 def cleanup(run: Path) -> list[str]:
@@ -2105,18 +2038,17 @@ RULES_LINE = re.compile(r"^rules \S+ (\S+/\S+): lock [0-9a-f]{12} -> \S+ ([0-9a-
 def rules_report(name: str, lock: dict) -> tuple[list[str], dict[str, str]]:
     """The `rules` lines for one target, and each of its repos' head commit."""
     lines, heads = [], {}
-    for side in ("code", "docs"):
-        block = PROFILES[name][side]
-        repo = block["repo"]
-        head = heads[repo] = branch_head(repo, block["base"])
+    for block in TARGETS[name].repos:
+        repo = block.repo
+        head = heads[repo] = branch_head(repo, block.base)
         locked = lock.get(name, {}).get(repo)
         if not locked:
-            lines.append(f"rules {name} {repo}: lock none -> {block['base']} {head}, not in the lock; "
+            lines.append(f"rules {name} {repo}: lock none -> {block.base} {head}, not in the lock; "
                          "review its guidance and add it to swarms/rules.lock")
             continue
-        changes = guidance_diff(repo, block["guidance"], locked, head)
+        changes = guidance_diff(repo, list(block.guidance), locked, head)
         count = f"{len(changes)} guidance file{'s' * (len(changes) != 1)} changed" if changes else "no change"
-        lines.append(f"rules {name} {repo}: lock {locked[:12]} -> {block['base']} {head}, {count}")
+        lines.append(f"rules {name} {repo}: lock {locked[:12]} -> {block.base} {head}, {count}")
         lines += [diff for _, diff in changes]
     return lines, heads
 
@@ -2132,15 +2064,16 @@ def lock_waits(root: Path, since: dt.date) -> list[str]:
         moved_at = dt.datetime.fromisoformat(moved.replace("Z", "+00:00"))
         before = json.loads(git(root, "show", f"{sha}^:swarms/rules.lock", check=False) or "{}")
         after = json.loads(git(root, "show", f"{sha}:swarms/rules.lock"))
-        for target, repos in after.items():
+        for name, repos in after.items():
             for repo, new in repos.items():
-                old = before.get(target, {}).get(repo)
-                if not old or old == new or not repo_target(repo)[1]:
+                old = before.get(name, {}).get(repo)
+                side = TARGETS.owning(repo)[1]
+                if not old or old == new or not side:
                     continue
                 # The commits the move added, so a change merged after `old` counts whatever its commit date.
                 added = set(gh("api", "--paginate", f"repos/{repo}/compare/{old}...{new}?per_page=100",
                                "--jq", ".commits[].sha", json_out=False).split())
-                for path in repo_target(repo)[1]["guidance"]:
+                for path in side.guidance:
                     for c in gh("api", f"repos/{repo}/commits?sha={new}&path={path}&per_page=100") or []:
                         if c["sha"] not in added:
                             continue
@@ -2161,46 +2094,48 @@ MODEL_ID = re.compile(r"\([^(),]+,\s*[a-z0-9][a-z0-9._-]*\)\s*$")
 LABELERS = ("triage", "push", "maintain", "admin")
 
 
-def disclosure_problem(text: str, line_start: bool = False) -> str:
-    """What's wrong with a text's AI disclosure line under the active target's rule, or an empty string."""
+def disclosure_problem(t: Target, text: str, line_start: bool = False) -> str:
+    """What's wrong with a text's AI disclosure line under target t's rule, or an empty string."""
     found = [line.strip() for line in text.splitlines()
-             if (line.strip().startswith(ROBOT_LINE) if line_start else ROBOT_LINE in line)]
+             if (line.strip().startswith(t.disclosure) if line_start else t.disclosure in line)]
     if not found:
-        return f"has no '{ROBOT_LINE}' line; the repo requires AI disclosure"
-    if TARGET["disclosure"]["model_id"] and not MODEL_ID.search(found[-1]):
+        return f"has no '{t.disclosure}' line; the repo requires AI disclosure"
+    if t.disclosure_model_id and not MODEL_ID.search(found[-1]):
         return ("has a disclosure line that names no model ID; end it with the model's name and ID, "
                 "such as (Claude Opus 5.5, claude-opus-5-5)")
     return ""
 
 
-def labels_at_create_problem(title: str, labels: list[str]) -> str:
+def labels_at_create_problem(t: Target, title: str, labels: list[str]) -> str:
     """What's wrong with the labels a PR gets at create (one category, at least one area), or an empty string."""
-    want = CATEGORY.get(pr_type(title))
+    want = t.title_types.get(pr_type(title))
     if not want:
-        return f"the title's type {pr_type(title) or '(none)'} isn't one of {', '.join(CATEGORY)}"
-    categories = [label for label in labels if any(label in v for v in CATEGORY.values())]
+        return f"the title's type {pr_type(title) or '(none)'} isn't one of {', '.join(t.title_types)}"
+    categories = [label for label in labels if any(label in v for v in t.title_types.values())]
     if len(categories) != 1 or categories[0] not in want:
         return (f"needs the category label {' or '.join(want)} for {pr_type(title)} and no other category, "
                 f"not {categories or 'none'}")
-    if not any(label in AREAS for label in labels):
-        return f"needs at least one area label: {', '.join(AREAS)}"
+    if not any(label in t.areas for label in labels):
+        return f"needs at least one area label: {', '.join(t.areas)}"
     return ""
 
 
 def body_edit_args(repo: str, url: str, body_file: Path) -> list[str]:
-    """The gh arguments that replace a posted PR's body, the way the target's repo allows."""
-    if TARGET["body_edit"] == "gh-api-patch":  # gh pr edit fails there
+    """The gh arguments that replace a posted PR's body, the way the repo's target allows."""
+    owner = TARGETS.owning(repo)[0]
+    if owner and owner.body_edit == "gh-api-patch":  # gh pr edit fails there
         return ["api", "-X", "PATCH", f"repos/{repo}/pulls/{url.rstrip('/').split('/')[-1]}", "-F", f"body=@{body_file}"]
     return ["pr", "edit", url, "--body-file", str(body_file)]
 
 
-def load_manifest(task: Path) -> dict:
+def load_manifest(task: Path, t: Target, typed: bool = False) -> tuple[dict, Target]:
+    """publish.json with its defaults filled, and its target. The target init recorded, and Khalil approved with
+    the text, wins over the command's t; a --target typed that names another fails."""
     path = task / "publish.json"
     if not path.exists():
         raise SystemExit(f"FAIL no publish.json in {task}")
     m = json.loads(path.read_text(encoding="utf-8"))
-    if m.get("target"):  # recorded by init and approved with the text, so it wins over the working tree
-        use_target(m["target"])
+    t = recorded_target(m.get("target"), t, typed, path)
     ids = []
     for pr in m.get("prs") or []:
         for key in ("id", "repo", "head", "sha", "title", "body"):
@@ -2208,14 +2143,15 @@ def load_manifest(task: Path) -> dict:
                 raise SystemExit(f"FAIL publish.json: a PR is missing '{key}'")
         if ":" not in pr["head"]:
             raise SystemExit(f"FAIL publish.json: head must be owner:branch, got {pr['head']}")
-        pr.setdefault("base", DEFAULT_BRANCH.get(pr["repo"], "main"))
-        pr.setdefault("label", pr["repo"] == SWARMS and bool(AI_LABEL))  # wait for the labeler's AI label
+        side = t.side(pr["repo"])
+        pr.setdefault("base", side.base if side else "main")
+        pr.setdefault("label", side is t.code and bool(t.ai_label))  # wait for the labeler's AI label
         pr.setdefault("labels", [])  # set at create when the target's labels.mode is at-create
         pr.setdefault("drift", "fail")
         ids.append(pr["id"])
     if not ids or len(ids) != len(set(ids)):
         raise SystemExit("FAIL publish.json needs at least one PR, with unique ids")
-    return m
+    return m, t
 
 
 GATE_QUESTION = "text-gate.md"  # the text gate question, as Khalil saw it
@@ -2262,17 +2198,17 @@ def render(text: str, posted: dict[str, dict], pending: str = "(linked in a mome
     return REF.sub(sub, text)
 
 
-def issue_ref(text: str) -> re.Match | None:
+def issue_ref(t: Target, text: str) -> re.Match | None:
     """The body's link to its issue, in one of the profile's `issue_link` words and, when the profile sets
     `issue_link_lines`, within that many first non-blank lines."""
-    words = "|".join(re.escape(w).replace("\\ ", r"\s+") for w in TARGET["issue_link"])
-    lines = TARGET.get("issue_link_lines")
+    words = "|".join(re.escape(w).replace("\\ ", r"\s+") for w in t.issue_link)
+    lines = t.issue_link_lines
     if lines:
         text = "\n".join([line for line in text.splitlines() if line.strip()][:lines])
     return re.search(rf"(?i)\b(?:{words})\s+#(\d+)", text)
 
 
-def issue_checks(task: Path, m: dict) -> list[str]:
+def issue_checks(t: Target, task: Path, m: dict) -> list[str]:
     """Each code PR closes an open issue, and each docs PR names it. A security fix gets no public issue."""
     if m.get("security"):
         return []
@@ -2281,61 +2217,62 @@ def issue_checks(task: Path, m: dict) -> list[str]:
     def read(name: str) -> str:
         return (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
 
-    for pr in (p for p in m["prs"] if p["repo"] == SWARMS):
+    code = t.code.repo
+    for pr in (p for p in m["prs"] if p["repo"] == code):
         for name in texts(pr)[1:]:
-            found = issue_ref(strip_code(read(name)))
-            where = f" in its first {TARGET['issue_link_lines']} lines" if TARGET.get("issue_link_lines") else ""
+            found = issue_ref(t, strip_code(read(name)))
+            where = f" in its first {t.issue_link_lines} lines" if t.issue_link_lines else ""
             if found:
                 numbers.add(int(found.group(1)))
             else:
                 lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
                              "or Part of #N for one PR of a split")
-            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not docs_sections(read(name)):
+            if name == pr["body"] and t.docs_rule == "docs-impact" and not docs_sections(t, read(name)):
                 lines.append(f"FAIL [{pr['id']}] {name} has no Docs line: list the docs pages to change, "
                              "or write 'Docs: checked, no update needed'")
     if len(numbers) > 1:
-        return lines + [f"FAIL the {TARGET['code']['label']} bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
+        return lines + [f"FAIL the {t.code.label} bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
     for number in numbers:
         try:
-            issue = gh("api", f"repos/{SWARMS}/issues/{number}")
+            issue = gh("api", f"repos/{code}/issues/{number}")
             ok = issue["state"] == "open" and "pull_request" not in issue
             lines.append(f"PASS #{number} is an open issue" if ok else f"FAIL #{number} is not an open issue")
         except GhError as e:
             lines.append(f"FAIL could not read issue #{number}: {e}")
-        for pr in (p for p in m["prs"] if p["repo"] != SWARMS):
-            if not re.search(rf"{re.escape(SWARMS)}(?:#|/issues/){number}\b", read(pr["body"])):
-                lines.append(f"FAIL [{pr['id']}] {pr['body']} doesn't name {SWARMS}#{number}")
+        for pr in (p for p in m["prs"] if p["repo"] != code):
+            if not re.search(rf"{re.escape(code)}(?:#|/issues/){number}\b", read(pr["body"])):
+                lines.append(f"FAIL [{pr['id']}] {pr['body']} doesn't name {code}#{number}")
     return lines
 
 
-def upstream_checks(task: Path, m: dict) -> list[str]:
+def upstream_checks(t: Target, task: Path, m: dict) -> list[str]:
     """Upstream guidance is what it was when Khalil approved the text, so he approved it with the current rules in view."""
     if not m.get("approval"):
         return []
     seen = m["approval"].get("upstream")
     if not seen:  # approvals from before the rules watch, scheduled publishes included
         return [f"FAIL the approval doesn't record which upstream guidance Khalil saw. To approve again: run `python3 "
-                f"swarms.py rules --target {TARGET['name']}`, add its output to the end of {task / GATE_QUESTION}, ask "
+                f"swarms.py rules --target {t.name}`, add its output to the end of {task / GATE_QUESTION}, ask "
                 f"Khalil that question again, then run `python3 swarms.py publish approve {task} --question "
                 f"{task / GATE_QUESTION} --answer <his reply, word for word>`"]
     lines = []
     for repo, sha in seen.items():
-        _, block = repo_target(repo)
+        _, block = TARGETS.owning(repo)
         if not block:
             lines.append(f"FAIL {repo} is in no profile, so its guidance can't be checked; approve again")
             continue
         try:
-            changed = [path for path, _ in guidance_diff(repo, block["guidance"], sha, branch_head(repo, block["base"]))]
+            changed = [path for path, _ in guidance_diff(repo, list(block.guidance), sha, branch_head(repo, block.base))]
         except GhError as e:
             lines.append(f"FAIL could not read the upstream guidance of {repo}: {e}")
             continue
         lines.append(f"FAIL {repo} changed its guidance ({', '.join(changed)}) after Khalil approved the text; run `swarms.py rules "
-                     f"--target {TARGET['name']}`, ask the text gate question again with its output, and approve again"
+                     f"--target {t.name}`, ask the text gate question again with its output, and approve again"
                      if changed else f"PASS {repo} guidance unchanged since the approval")
     return lines
 
 
-def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
+def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
     lines: list[str] = []
 
     def say(status: str, text: str):
@@ -2374,8 +2311,8 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
     if not (m.get("approval") or {}).get("answer"):  # only Khalil approves PR text; Sol's APPROVE is not an answer
         say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
                     "`publish approve --question <file> --answer <his reply>`")
-    lines += upstream_checks(task, m)
-    lines += issue_checks(task, m)
+    lines += upstream_checks(t, task, m)
+    lines += issue_checks(t, task, m)
     for pr in m["prs"]:
         repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
         fork = f"{owner}/{repo.split('/')[1]}"
@@ -2386,11 +2323,11 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
             holes = sorted(set(PLACEHOLDER.findall(text)))
             if holes:
                 say("FAIL", f"{tag} {name} still has placeholders: {' '.join(holes)}")
-            problem = disclosure_problem(text) if name != pr["title"] else ""
+            problem = disclosure_problem(t, text) if name != pr["title"] else ""
             if problem:
                 say("FAIL", f"{tag} {name} {problem}")
-        if repo == SWARMS and TARGET["labels"]["mode"] == "at-create":
-            problem = labels_at_create_problem(title, pr["labels"])
+        if repo == t.code.repo and t.label_mode == "at-create":
+            problem = labels_at_create_problem(t, title, pr["labels"])
             say("FAIL" if problem else "PASS", f"{tag} labels {problem or ', '.join(pr['labels'])}")
         elif pr["labels"]:
             say("FAIL", f"{tag} has labels to set at create, but {repo} takes them another way; remove them")
@@ -2409,24 +2346,24 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
         try:
             cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['sha']}")
             say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
-            if repo == SWARMS and TARGET["labels"]["mode"] == "body-line":
+            if repo == t.code.repo and t.label_mode == "body-line":
                 paths = [f["filename"] for f in cmp.get("files") or []]
                 for name in texts(pr):
                     text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
-                    problem = labels_problem(title, text, paths) if name != pr["title"] else ""
+                    problem = labels_problem(t, title, text, paths) if name != pr["title"] else ""
                     if problem:
                         say("FAIL", f"{tag} {name} {problem}")
             if pr.get("commits") and cmp["ahead_by"] != pr["commits"]:
                 say("FAIL", f"{tag} expected {pr['commits']} commit(s) ahead of {pr['base']}, found {cmp['ahead_by']}")
-            if repo == SWARMS:
+            if repo == t.code.repo:
                 copies, broken = [], ""
                 try:
                     patch = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['sha']}", "-H",
                                "Accept: application/vnd.github.diff", json_out=False)
-                    if added_defs(patch):  # only then does it need the clone
-                        clone = clone_for(repo)
+                    if added_defs(t, patch):  # only then does it need the clone
+                        clone = t.code.clone()
                         remote = upstream_remote(clone, repo)
-                        copies = copies_for(patch, clone, f"{remote}/{pr['base']}", set(pr.get("copies_allow") or []),
+                        copies = copies_for(t, patch, clone, f"{remote}/{pr['base']}", set(pr.get("copies_allow") or []),
                                             fetch=(remote, pr["base"]))
                 except (SystemExit, GhError) as e:
                     broken = str(e)
@@ -2475,12 +2412,12 @@ def publish_checks(task: Path, m: dict, on: str | None) -> list[str]:
     return lines
 
 
-def wait_for_label(url: str, seconds: int) -> bool:
+def wait_for_label(t: Target, url: str, seconds: int) -> bool:
     deadline = time.monotonic() + seconds
     while True:
         try:
             labels = gh("pr", "view", url, "--json", "labels")["labels"]
-            if any(label["name"] == AI_LABEL for label in labels):
+            if any(label["name"] == t.ai_label for label in labels):
                 return True
         except GhError:
             pass
@@ -2520,7 +2457,7 @@ def check_labels(pr: dict, number: int) -> str:
     return f"LABEL [{pr['id']}] {', '.join(pr['labels'])} set"
 
 
-def publish_post(task: Path, m: dict, label_wait: int) -> int:
+def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
     posted: dict[str, dict] = {}
     scratch = Path(tempfile.mkdtemp(prefix="swarms-publish-"))
     for pr in m["prs"]:
@@ -2565,8 +2502,8 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
         if not pr["label"]:
             continue
         url = posted[pr["id"]]["url"]
-        if wait_for_label(url, label_wait):
-            print(f"LABEL [{pr['id']}] {AI_LABEL} present")
+        if wait_for_label(t, url, label_wait):
+            print(f"LABEL [{pr['id']}] {t.ai_label} present")
         elif pr.get("relabel_body"):
             body_file = scratch / f"{pr['id']}.relabel.md"
             body_file.write_text(render((task / pr["relabel_body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
@@ -2574,12 +2511,12 @@ def publish_post(task: Path, m: dict, label_wait: int) -> int:
                 gh(*body_edit_args(pr["repo"], url, body_file), json_out=False)
                 if unfinished.pop(pr["id"], None):
                     print(f"LINKED {pr['id']} the wording edit filled the links")
-                got = wait_for_label(url, label_wait)
-                print(f"LABEL [{pr['id']}] {AI_LABEL} {'present after the wording edit' if got else 'still missing after the wording edit'}")
+                got = wait_for_label(t, url, label_wait)
+                print(f"LABEL [{pr['id']}] {t.ai_label} {'present after the wording edit' if got else 'still missing after the wording edit'}")
             except GhError as e:
                 print(f"WARN [{pr['id']}] relabel edit failed: {e}")
         else:
-            print(f"WARN [{pr['id']}] {AI_LABEL} missing and no relabel_body to re-run the labeler")
+            print(f"WARN [{pr['id']}] {t.ai_label} missing and no relabel_body to re-run the labeler")
     shutil.rmtree(scratch, ignore_errors=True)
     record_post(m, posted)
     urls = " ".join(p["url"] for p in posted.values())
@@ -2738,7 +2675,7 @@ def cmd_today(a):
 def cmd_discord(a):
     groups = prs_on_day(parse_day(a.date))
     messages = discord_messages(groups)
-    counts = ", ".join(f"{repo_target(r)[1]['label']}: {len(p)}" for r, p in groups.items() if p)
+    counts = ", ".join(f"{owner_repo(r).label}: {len(p)}" for r, p in groups.items() if p)
     if not messages:
         print(f"No PRs opened on {parse_day(a.date)}.")
         return 0
@@ -2762,7 +2699,7 @@ def cmd_prs_today(a):
     for repo, prs in groups.items():
         for p in prs:
             facts = gh("pr", "view", str(p["number"]), "--repo", repo, "--json", VIEW_FIELDS)
-            path = out / f"{repo_target(repo)[1]['short']}-{p['number']}.json"
+            path = out / f"{owner_repo(repo).short}-{p['number']}.json"
             path.write_text(json.dumps(facts, indent=1), encoding="utf-8")
             print(path)
     if not any(groups.values()):
@@ -2771,12 +2708,12 @@ def cmd_prs_today(a):
 
 def cmd_checkout(a):
     items = []
-    for target in a.targets:
-        repo = DOCS if target.startswith("docs#") else SWARMS
-        ref = target.split("#", 1)[1] if "#" in target else target
+    for spec in a.targets:
+        repo = a.t.docs.repo if spec.startswith("docs#") else a.t.code.repo
+        ref = spec.split("#", 1)[1] if "#" in spec else spec
         items.append((repo, f"pr:{ref}" if ref.isdigit() else ref))
     if not items:  # every target's facts JSON in the run, as prs-today names them
-        repos = {repo_target(r)[1]["short"]: r for r in report_repos()}
+        repos = {owner_repo(r).short: r for r in report_repos()}
         for path in sorted(Path(a.run).glob("*.json")):
             short, _, n = path.stem.rpartition("-")
             if n.isdigit() and short in repos:
@@ -2833,17 +2770,18 @@ def base_jobs(repo: str, sha: str) -> dict[str, dict]:
 def still_running(repo: str, check: dict) -> bool:
     """Whether a check in a PR's status rollup hasn't finished; status contexts and noise checks never count."""
     name = check.get("name") or check.get("context", "")
-    return name not in NOISE_CHECKS.get(repo, set()) and (check.get("status") or "").upper() != "COMPLETED" and "context" not in check
+    return name not in noise_checks(repo) and (check.get("status") or "").upper() != "COMPLETED" and "context" not in check
 
 
 def ci_report(repo: str, number: int) -> tuple[list[str], int]:
     """Each failing check on the PR, and its failures that the same job didn't have on the base the run tested against."""
-    base = DEFAULT_BRANCH.get(repo, "main")
+    side = TARGETS.owning(repo)[1]
+    base = side.base if side else "main"
     pr = gh("pr", "view", str(number), "--repo", repo, "--json", "statusCheckRollup,headRefOid")
     lines, bases, fork, new, unknown, pending = [], {}, None, False, False, False
     for check in pr.get("statusCheckRollup") or []:
         name = check.get("name") or check.get("context", "")
-        if name in NOISE_CHECKS.get(repo, set()):
+        if name in noise_checks(repo):
             continue
         if still_running(repo, check):
             lines.append(f"INFO {name}: still running")
@@ -2887,7 +2825,7 @@ def ci_report(repo: str, number: int) -> tuple[list[str], int]:
 
 
 def cmd_ci(a):
-    repo = {"swarms": SWARMS, "docs": DOCS}[a.repo]
+    repo = {"swarms": a.t.code.repo, "docs": a.t.docs.repo}[a.repo]
     deadline = time.monotonic() + a.wait * 60
     while a.wait and time.monotonic() < deadline and any(
         still_running(repo, c)
@@ -2916,7 +2854,8 @@ def cmd_status(a):
         shared[p["repo"]] &= set(p["ci"]["failing_also_on_base"])
     for repo, names in shared.items():
         if names:
-            print(f"{repo}: {', '.join(sorted(names))} fail on {(repo_target(repo)[1] or {}).get('base', 'the default branch')} too, on every PR")
+            side = TARGETS.owning(repo)[1]
+            print(f"{repo}: {', '.join(sorted(names))} fail on {side.base if side else 'the default branch'} too, on every PR")
     for p in data["prs"]:
         extra = sorted(set(p["ci"]["failing_also_on_base"]) - shared.get(p["repo"], set()))
         flags = p["signals"] + ([f"also failing on the base: {', '.join(extra)}"] if extra else [])
@@ -2940,7 +2879,7 @@ def cmd_ledger(a):
                              "issue #N, old issue #N, meeting YYYY-MM-DD, bounty, kye request, bug found by reading, "
                              "bug found by running, deletion, lint lead, sibling of #N, style rule, speed")
         with ledger_edit(f"Listed {a.item or a.pr}", path) as rows:
-            dropped = None if a.pr else dropped_row(rows, a.source, a.brief)
+            dropped = None if a.pr else dropped_row(a.t, rows, a.source, a.brief)
             note = None if a.pr else dropped_note(a.brief)
             if dropped or note:
                 why = f"{dropped.get('pr') or dropped['item']}: {dropped.get('reason')}" if dropped else f"the reason in {note}"
@@ -2949,6 +2888,7 @@ def cmd_ledger(a):
             row = ledger_upsert(rows, listed=a.listed or dt.date.today().isoformat(), item=a.item, source=a.source,
                                 type=a.type or pr_type(a.item or ""), est_lines=a.est, pr=a.pr, brief=a.brief,
                                 state="listed" if not a.pr else None)
+            row["target"] = row.get("target") or a.t.name  # a pick has no PR to name its target yet
         print("\t".join(row.get(c, "") for c in LEDGER_COLUMNS))
     elif a.action == "unexplained":
         since = dt.date.fromisoformat(a.since) if a.since else REASONS_START
@@ -2962,7 +2902,7 @@ def cmd_ledger(a):
             else:  # an item dropped at the spec step: its DROPPED.md comes first
                 row = pick_for(rows, a.brief) if dropped_note(a.brief) else None
             if row is None or not clean_cell(a.reason):
-                raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {SWARMS}#4077, "
+                raise SystemExit(f"FAIL give --reason, and --pr as the ledger names it, like {a.t.code.repo}#4077, "
                                  f"or --lead for a listed item whose DROPPED.md is written: {a.pr or a.brief!r}")
             if row.get("reason") not in ("", NO_COMMENT) and not a.force:
                 raise SystemExit(f"FAIL {a.pr or row['item']} already has a reason: {row['reason']!r}. "
@@ -2976,17 +2916,17 @@ def cmd_ledger(a):
         rows = read_ledger(path) if path else ledger_rows()
         for other in a.add or []:
             rows = merge_ledgers(rows, read_ledger(Path(other)))
-        print(ledger_stats(rows, a.days, {"swarms": SWARMS, "docs": DOCS}.get(a.repo)))
+        print(ledger_stats(rows, a.days, {"swarms": a.t.code.repo, "docs": a.t.docs.repo}.get(a.repo)))
 
 
 def cmd_scan(a):
     tree, docs = Path(a.tree).resolve(), Path(a.docs).resolve() if a.docs else None
-    for name, entry in scan_names(a.names, tree, docs).items():
+    for name, entry in scan_names(a.t, a.names, tree, docs).items():
         areas = ", ".join(f"{k} {v}" for k, v in sorted(entry["areas"].items())) or "none"
         print(f"{name}: {entry['total']} ({areas})")
         for hit in entry["hits"]:
             print(f"  {hit}")
-    for reader in telemetry_readers(a.names, tree):
+    for reader in telemetry_readers(a.t, a.names, tree):
         print(f"WARN telemetry reads {reader}: capture_init reports every constructor parameter, "
               "so removing the attribute changes swarms.config")
 
@@ -3005,7 +2945,7 @@ def cmd_unused(a):
 def cmd_leads(a):
     tree = Path(a.tree).resolve()
     rules = a.select.split(",") if a.select else list(LEAD_RULES)
-    p = subprocess.run([*ruff_command(), "check", "--isolated", "--no-cache", "--exit-zero", "--select", ",".join(rules),
+    p = subprocess.run([*ruff_command(a.t), "check", "--isolated", "--no-cache", "--exit-zero", "--select", ",".join(rules),
                         "--output-format", "json", *a.paths], cwd=tree, capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     if p.returncode != 0:
@@ -3019,21 +2959,21 @@ def cmd_leads(a):
 
 
 def cmd_merged(a):
-    repo = DOCS if a.repo == "docs" else SWARMS
-    types = {t.upper() for t in a.type or []}
+    repo = a.t.docs.repo if a.repo == "docs" else a.t.code.repo
+    types = {kind.upper() for kind in a.type or []}
     prs = [p for p in merged_prs(repo, a.days) if not types or pr_type(p["title"]) in types]
     print(f"# {len(prs)} PRs merged into {repo} in the last {a.days} days, newest first; tests and examples left out of the files")
     for p in prs:
-        paths = [f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{TESTS}/", f"{EXAMPLES}/"))]
+        paths = [f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{a.t.code.tests}/", f"{a.t.code.examples}/"))]
         print(f"#{p['number']} {p['mergedAt'][:10]} {p['author']['login']} {p['title']}")
         if paths:
             print(f"  {', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''}")
 
 
-def unclaimed_issues(hours: float, now: dt.datetime, profile: dict | None = None) -> list[dict]:
-    """Kye's issues in a target's code repo (the active one by default), opened in the hours before now,
-    that no PR, open or closed, named by then."""
-    repo, maintainer = (profile["code"]["repo"], profile["maintainer"]) if profile else (SWARMS, MAINTAINER)
+def unclaimed_issues(t: Target, hours: float, now: dt.datetime) -> list[dict]:
+    """Kye's issues in target t's code repo, opened in the hours before now, that no PR, open or closed,
+    named by then."""
+    repo, maintainer = t.code.repo, t.maintainer
     since = now - dt.timedelta(hours=hours)
     stamp = since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     issues = gh("issue", "list", "--repo", repo, "--author", maintainer, "--state", "all", "--limit", "200",
@@ -3060,25 +3000,27 @@ def issue_refs(pr: dict) -> set[int]:
 REGULAR_DAYS = 5  # merges on this many days in the last 30 make a daily contributor; outsiders had 3 at most in Nov 2026
 
 
-def regulars(days: int = 30, min_days: int = REGULAR_DAYS) -> set[str]:
-    """The daily contributors: authors with merges on min_days separate days in the last N days, plus Kye and me."""
+def regulars(t: Target, days: int = 30, min_days: int = REGULAR_DAYS) -> set[str]:
+    """The daily contributors to t's code repo: authors with merges on min_days separate days in the last N days,
+    plus Kye and me."""
     merge_days: dict[str, set[str]] = collections.defaultdict(set)
-    for p in merged_prs(SWARMS, days, "author,mergedAt"):
+    for p in merged_prs(t.code.repo, days, "author,mergedAt"):
         merge_days[p["author"]["login"]].add(p["mergedAt"][:10])
-    return {a for a, d in merge_days.items() if len(d) >= min_days} | {MAINTAINER, USER}
+    return {a for a, d in merge_days.items() if len(d) >= min_days} | {t.maintainer, USER}
 
 
-def outside_claims(now: dt.datetime, min_age: float, team: set[str]) -> list[dict]:
+def outside_claims(t: Target, now: dt.datetime, min_age: float, team: set[str]) -> list[dict]:
     """Open, unassigned issues whose only open PRs are outside contributors' and min_age days old or more.
 
     Kye rarely merges those: of the 112 outside PRs that waited 7 days unmerged from 2026-09-07 to
     2026-11-26, 8 merged later. An issue that a merged PR names, or a daily contributor's open one, is left out.
     """
-    issues = gh("issue", "list", "--repo", SWARMS, "--state", "open", "--limit", "500",
+    repo = t.code.repo
+    issues = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "500",
                 "--json", "number,title,url,author,createdAt,assignees") or []
-    prs = gh("pr", "list", "--repo", SWARMS, "--state", "open", "--limit", "1000",
+    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
              "--json", "number,title,body,author,createdAt,additions,deletions") or []
-    merged = set().union(*map(issue_refs, gh("pr", "list", "--repo", SWARMS, "--state", "merged", "--limit", "5000",
+    merged = set().union(*map(issue_refs, gh("pr", "list", "--repo", repo, "--state", "merged", "--limit", "5000",
                                              "--json", "number,title,body") or []))
     by_issue: dict[int, list[dict]] = collections.defaultdict(list)
     for p in prs:
@@ -3092,17 +3034,17 @@ def outside_claims(now: dt.datetime, min_age: float, team: set[str]) -> list[dic
         if all(p["author"]["login"] not in team and now - parse_ts(p["createdAt"]) >= dt.timedelta(days=min_age)
                for p in live):
             out.append({**issue, "prs": live})
-    return sorted(out, key=lambda i: (i["author"]["login"] != MAINTAINER, -i["number"]))
+    return sorted(out, key=lambda i: (i["author"]["login"] != t.maintainer, -i["number"]))
 
 
-def open_kye_issues(profile: dict) -> list[dict]:
+def open_kye_issues(t: Target) -> list[dict]:
     """The maintainer's open, unassigned issues in a target's code repo, newest first, each with the open PRs naming it.
 
     Picks takes API leads from these first (spec #43, section 5). A PR naming an issue doesn't drop it,
     since the smaller PR tends to win; the lead weighs it.
     """
-    repo = profile["code"]["repo"]
-    issues = gh("issue", "list", "--repo", repo, "--author", profile["maintainer"], "--state", "open", "--limit", "200",
+    repo = t.code.repo
+    issues = gh("issue", "list", "--repo", repo, "--author", t.maintainer, "--state", "open", "--limit", "200",
                 "--json", "number,title,url,createdAt,labels,assignees") or []
     prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "500",
              "--json", "number,title,body,author,createdAt,additions,deletions") or []
@@ -3112,8 +3054,8 @@ def open_kye_issues(profile: dict) -> list[dict]:
 
 def cmd_kye_open(a):
     now = now_utc()
-    found = open_kye_issues(a.profile)
-    print(f"# {len(found)} open, unassigned issues by {a.profile['maintainer']} in {a.profile['code']['repo']}, newest first")
+    found = open_kye_issues(a.t)
+    print(f"# {len(found)} open, unassigned issues by {a.t.maintainer} in {a.t.code.repo}, newest first")
     for i in found:
         labels = ", ".join(lab["name"] for lab in i["labels"])
         print(f"#{i['number']} {(now - parse_ts(i['createdAt'])).days} days old  {i['title']}"
@@ -3127,10 +3069,10 @@ def cmd_slots(a):
     found = {}
     for pair in a.found:
         name, _, n = pair.partition("=")
-        if name not in PROFILES or not n.isdigit():
-            raise SystemExit(f"FAIL {pair!r} isn't TARGET=N with a known target ({', '.join(PROFILES)})")
+        if name not in TARGETS or not n.isdigit():
+            raise SystemExit(f"FAIL {pair!r} isn't TARGET=N with a known target ({', '.join(TARGETS)})")
         found[name] = int(n)
-    slots, notes = lead_slots({**{t: 0 for t in PROFILES}, **found}, a.total)
+    slots, notes = lead_slots({**{name: 0 for name in TARGETS}, **found}, a.total)
     for name, n in slots.items():
         print(f"{name}: {n} slots")
     for note in notes:
@@ -3141,9 +3083,9 @@ def cmd_kye_issues(a):
     now = parse_ts(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
         now = now.astimezone()
-    found = [(p["code"]["repo"], i) for p in PROFILES.values() for i in unclaimed_issues(a.hours, now, p)]
+    found = [(t.code.repo, i) for t in TARGETS.values() for i in unclaimed_issues(t, a.hours, now)]
     print(f"# {len(found)} of Kye's issues from the last {a.hours:g} hours that no PR names yet, "
-          f"in {', '.join(p['code']['repo'] for p in PROFILES.values())}")
+          f"in {', '.join(t.code.repo for t in TARGETS.values())}")
     for repo, i in found:
         age = (now - parse_ts(i["createdAt"])).total_seconds() / 3600
         print(f"{repo}#{i['number']} {age:.1f} h old  {i['title']}  <{i['url']}>")
@@ -3151,8 +3093,8 @@ def cmd_kye_issues(a):
 
 def cmd_outside_claims(a):
     now = dt.datetime.now(dt.timezone.utc)
-    team = regulars()
-    found = outside_claims(now, a.days, team)
+    team = regulars(a.t)
+    found = outside_claims(a.t, now, a.days, team)
     print(f"# {len(found)} open issues whose only open PRs are outside contributors' and {a.days:g}+ days old, Kye's first")
     print(f"# Daily contributors: {', '.join(sorted(team))}")
     for i in found:
@@ -3164,12 +3106,12 @@ def cmd_outside_claims(a):
 
 
 def cmd_competition(a):
-    repo = DOCS if a.repo == "docs" else SWARMS
+    repo = a.t.docs.repo if a.repo == "docs" else a.t.code.repo
     rows = competition(repo, a.terms, a.removed, set(a.allow or []))
     if not rows:
         print("none")
         return
-    team = regulars()
+    team = regulars(a.t)
     for r in rows:
         same = {True: "removes the same lines", False: "doesn't remove these lines", None: "diff unread"}
         tail = f", {same[r['removes_same']]}" if "removes_same" in r else ""
@@ -3202,23 +3144,23 @@ def cmd_snapshot(a):
         remove_clone(dest)
     dest.mkdir(parents=True)
     marker.write_text(local(now_utc()), encoding="utf-8")
-    for repo in REPO_LABEL:
-        target = dest / SHORT[repo]
+    for side in a.t.repos:
+        repo, folder = side.repo, dest / side.short
         # swarms has example paths near 180 characters, past Windows' 260 limit under a deep --dest.
         p = subprocess.run(["git", "clone", "--quiet", "--depth", "1", "-c", "core.longpaths=true",
-                            f"https://github.com/{repo}.git", str(target)], capture_output=True, text=True)
+                            f"https://github.com/{repo}.git", str(folder)], capture_output=True, text=True)
         if p.returncode != 0:
             raise SystemExit(f"FAIL clone {repo}: {p.stderr.strip()}")
-        print(f"{repo} {git(target, 'rev-parse', '--short', 'HEAD')} {target}")
+        print(f"{repo} {git(folder, 'rev-parse', '--short', 'HEAD')} {folder}")
 
 
 def cmd_run(a):
-    python = Path(a.python) if a.python else venv_python()
-    return run_pinned(Path(a.tree), a.cmd, python, Path(a.log) if a.log else None)
+    python = Path(a.python) if a.python else venv_python(a.t)
+    return run_pinned(a.t, Path(a.tree), a.cmd, python, Path(a.log) if a.log else None)
 
 
 def cmd_prove(a):
-    python = Path(a.python) if a.python else venv_python()
+    python = Path(a.python) if a.python else venv_python(a.t)
     base, head = Path(a.base).resolve(), Path(a.head).resolve()
     evidence = Path(a.evidence).resolve() if a.evidence else None
     for rel in a.copy or []:
@@ -3227,9 +3169,9 @@ def cmd_prove(a):
         shutil.copy2(src, dst)
         print(f"copied {rel} from head into base")
     print("== base")
-    base_rc = run_pinned(base, list(a.cmd), python, evidence / "base.log" if evidence else None)
+    base_rc = run_pinned(a.t, base, list(a.cmd), python, evidence / "base.log" if evidence else None)
     print("== head")
-    head_rc = run_pinned(head, list(a.cmd), python, evidence / "head.log" if evidence else None)
+    head_rc = run_pinned(a.t, head, list(a.cmd), python, evidence / "head.log" if evidence else None)
     if base_rc != 0 and head_rc == 0:
         print(f"PROOF red on base (exit {base_rc}), green on head")
         return 0
@@ -3361,28 +3303,28 @@ def cmd_doctor(a):
             say("PASS" if left > 200 else "WARN", f"gh {name} rate limit: {left} left")
     except GhError as e:
         say("FAIL", f"gh: {e}")
-    for profile in PROFILES.values():  # every target, whichever one is active
-        for side in ("code", "docs"):
-            repo, env = profile[side]["repo"], profile[side]["clone"]["env"]
-            clone = _home_path(env, profile[side]["clone"]["default"])
+    for t in TARGETS.values():  # every target, whichever one the command names
+        for side in t.repos:
+            repo, clone = side.repo, side.clone()
             if not clone.exists():
-                if side == "docs" and profile["docs_rule"] != "docs-pr":
-                    say("PASS", f"{repo}: no clone, and the {profile['name']} target needs none "
+                if side is t.docs and t.docs_rule != "docs-pr":
+                    say("PASS", f"{repo}: no clone, and the {t.name} target needs none "
                                 "(its docs changes go through gh)")
                 else:
-                    say("FAIL", f"{repo}: no clone at {clone} (set {env})")
+                    say("FAIL", f"{repo}: no clone at {clone} (set {side.clone_env})")
                 continue
-            remotes = read_remotes(clone)
+            remotes: dict[str, str] = {}
+            for name, url in target.remotes(clone):  # each remote's fetch URL, which git lists before its push URL
+                remotes.setdefault(name, url)
             # The org's repo under any remote name: the API docs clone has only origin, and no fork.
-            up = [n for n, u in remotes.items() if repo.lower() in u.lower() and USER.lower() not in u.lower()]
+            up = [n for n, u in remotes.items() if target.repo_of(u) == repo.lower()]
             say("PASS" if up else "FAIL", f"{repo}: clone {clone}, remotes {', '.join(f'{n}={redact(u)}' for n, u in remotes.items())}")
-        code = profile["code"]["clone"]
-        py = _home_path(code["env"], code["default"]) / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        py = venv_python(t)
         if py.exists():
             p = subprocess.run([str(py), "--version"], capture_output=True, text=True)
-            say("PASS", f"{profile['name']} venv {py} ({(p.stdout or p.stderr).strip()})")
+            say("PASS", f"{t.name} venv {py} ({(p.stdout or p.stderr).strip()})")
         else:
-            say("FAIL", f"no {profile['name']} venv python at {py}")
+            say("FAIL", f"no {t.name} venv python at {py}")
     say(*tasks_root_check(tasks_dir()))
     say("PASS" if ledger_path().exists() else "WARN", f"this machine's ledger {ledger_path()}")
     say("PASS" if shutil.which("npx") else "WARN", "npx for the docs checks (mint)")
@@ -3397,30 +3339,31 @@ def cmd_publish(a):
     if a.action == "init":
         if (task / "publish.json").exists():
             raise SystemExit(f"FAIL {task}/publish.json exists already")
-        if a.docs_branch and TARGET["docs_rule"] != "docs-pr":
-            raise SystemExit(f"FAIL the {a.target} target takes no docs PR with the code PR ({TARGET['docs_rule']})")
+        t = a.t
+        if a.docs_branch and t.docs_rule != "docs-pr":
+            raise SystemExit(f"FAIL the {t.name} target takes no docs PR with the code PR ({t.docs_rule})")
         task.mkdir(parents=True, exist_ok=True)
         prs = []
-        at_create = TARGET["labels"]["mode"] == "at-create"
-        for repo, branch in ((SWARMS, a.branch), (DOCS, a.docs_branch)):
+        at_create = t.label_mode == "at-create"
+        for repo, branch in ((t.code.repo, a.branch), (t.docs.repo, a.docs_branch)):
             if not branch:
                 continue
             fork = f"{USER}/{repo.split('/')[1]}"
             sha = gh("api", f"repos/{fork}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
-            code = repo == SWARMS
-            prs.append({"id": a.target if code else "docs", "repo": repo, "head": f"{USER}:{branch}", "sha": sha,
+            code = repo == t.code.repo
+            prs.append({"id": t.name if code else "docs", "repo": repo, "head": f"{USER}:{branch}", "sha": sha,
                         "title": "pr_title.txt" if code else "docs_title.txt",
                         "body": "pr_body.md" if code else "docs_body.md",
-                        "relabel_body": "pr_body_relabel.md" if code and AI_LABEL else None,
+                        "relabel_body": "pr_body_relabel.md" if code and t.ai_label else None,
                         **({"labels": []} if code and at_create else {}),
                         "competition": {"terms": [], "removed": None, "allow": []}})
-        manifest = {"target": a.target, "item": a.item or "", "brief": a.brief or "", "source": a.source or "",
+        manifest = {"target": t.name, "item": a.item or "", "brief": a.brief or "", "source": a.source or "",
                     "est_lines": a.est or "", "security": False, "prs": prs}
         (task / "publish.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         print(f"wrote {task / 'publish.json'}; fill in competition terms{' and labels' if at_create else ''}, "
               "then write the text files it names")
         return 0
-    m = load_manifest(task)
+    m, t = load_manifest(task, a.t, a.target_given)
     if a.action == "approve":
         missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
         if missing:
@@ -3428,21 +3371,21 @@ def cmd_publish(a):
         texts = {name: (task / name).read_text(encoding="utf-8") for pr in m["prs"] for name in (pr["title"], pr["body"])}
         question, answer = khalils_answer(a.question, texts, a.answer)
         seen = dict(RULES_LINE.findall(question))  # the upstream heads whose guidance the question showed
-        unshown = [repo for repo in (SWARMS, DOCS) if repo not in seen]
+        unshown = [side.repo for side in t.repos if side.repo not in seen]
         if unshown:
-            raise SystemExit(f"FAIL the --question file doesn't show `swarms.py rules --target {m.get('target') or a.target}` "
+            raise SystemExit(f"FAIL the --question file doesn't show `swarms.py rules --target {t.name}` "
                              f"for {', '.join(unshown)}; paste its output into the question")
         (task / GATE_QUESTION).write_text(question, encoding="utf-8")
         raw = json.loads((task / "publish.json").read_text(encoding="utf-8"))
         raw.pop("approved_by", None)
         raw["approval"] = {"question": GATE_QUESTION, "answer": answer,  # hashed with the manifest
-                           "upstream": {repo: seen[repo] for repo in (SWARMS, DOCS)}}
+                           "upstream": {side.repo: seen[side.repo] for side in t.repos}}
         (task / "publish.json").write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
-        lines = [f"{sha256(task / f)}  {f}" for f in approved_files(load_manifest(task))]
+        lines = [f"{sha256(task / f)}  {f}" for f in approved_files(load_manifest(task, t)[0])]
         (task / "approved.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
         print("\n".join(lines))
         return 0
-    lines = publish_checks(task, m, a.on)
+    lines = publish_checks(t, task, m, a.on)
     print("\n".join(lines), flush=True)
     if any(line.startswith("FAIL") for line in lines):
         print("RESULT checks failed, nothing posted")
@@ -3450,7 +3393,7 @@ def cmd_publish(a):
     if a.action == "check":
         print("RESULT checks passed, nothing posted (check only)")
         return 0
-    return publish_post(task, m, a.label_wait)
+    return publish_post(t, task, m, a.label_wait)
 
 
 def cmd_rules(a):
@@ -3464,7 +3407,7 @@ def cmd_rules(a):
               or f"no guidance change reached the lock in the last {a.days} days")
         return 0
     lock = read_lock(path)
-    for name in [a.target] if a.target_given else list(PROFILES):
+    for name in [a.t.name] if a.target_given else list(TARGETS):
         lines, heads = rules_report(name, lock)
         print("\n".join(lines), flush=True)
         if a.update:
@@ -3475,14 +3418,14 @@ def cmd_rules(a):
     return 0
 
 
-def open_draft(draft: Path, repo: str, labels: list[str]) -> tuple[list[str], str]:
+def open_draft(t: Target, draft: Path, repo: str, labels: list[str]) -> tuple[list[str], str]:
     """Check an issue draft and open it on `repo`, unless I have an open issue with its title there.
     Returns (problems, "OPENED <url>" or "EXISTS <url>"); with problems, nothing is opened."""
     # A draft holds the title on its first line, after an optional "# ", then the body.
     title, _, body = draft.read_text(encoding="utf-8").partition("\n")
     title, body = title.removeprefix("# ").strip(), body.strip() + "\n"
     fails = ([] if title.startswith("[") else ["the first line must be the [TYPE][Symbol][Description] title"]) \
-        + draft_problems(draft)
+        + draft_problems(t, draft)
     if labels and fails == []:
         # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
         if not can_label(repo):
@@ -3506,7 +3449,7 @@ def can_label(repo: str) -> bool:
 
 
 def cmd_open_issue(a):
-    fails, done = open_draft(Path(a.draft), DOCS if a.repo == "docs" else SWARMS, a.label or [])
+    fails, done = open_draft(a.t, Path(a.draft), a.t.docs.repo if a.repo == "docs" else a.t.code.repo, a.label or [])
     print("\n".join(f"FAIL {a.draft} {f}" for f in fails) or done)
     return 1 if fails else 0
 
@@ -3528,7 +3471,7 @@ DOCS_ISSUE_DAYS = 7  # merges this recent get a draft; older ones were drafted b
 DOCS_ISSUES = "docs-issues"  # the folder under the tasks root
 
 
-def docs_sections(body: str) -> list[str]:
+def docs_sections(t: Target, body: str) -> list[str]:
     """The text of each Docs section or line in a PR body: a "## Docs" or "**Docs**" heading up to the next
     heading, or a "Docs:" line and the list or indented lines under it. publish check wants one."""
     lines, found = body.splitlines(), []
@@ -3536,7 +3479,7 @@ def docs_sections(body: str) -> list[str]:
         heading = bool(HEADING.match(lines[start]))
         section = [] if heading else [DOCS_LABEL.sub("", lines[start]).strip()]
         for line in lines[start + 1:]:
-            if line.strip().startswith(ROBOT_LINE) or (HEADING.match(line) if heading else
+            if line.strip().startswith(t.disclosure) or (HEADING.match(line) if heading else
                                                        not re.match(r"\s+\S|\s*(?:[-*]|\d+\.)\s", line)):
                 break
             section.append(line)
@@ -3546,14 +3489,14 @@ def docs_sections(body: str) -> list[str]:
     return found
 
 
-def docs_impact(body: str) -> str:
+def docs_impact(t: Target, body: str) -> str:
     """What a PR body's Docs sections ask of the docs, or "" when each says no update is needed.
     Only a section's first sentence can say so, and only when the rest names no page:
     "Update pricing.mdx. No other page changes needed." asks, and so does "No pricing change. Update errors.mdx"."""
     def asks(text: str) -> bool:
         first, rest = (re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1) + [""])[:2]
         return not NO_DOCS_UPDATE.search(first) or bool(DOCS_PAGE.search(rest))
-    return "\n".join(text for text in docs_sections(body) if asks(text))
+    return "\n".join(text for text in docs_sections(t, body) if asks(text))
 
 
 def docs_issue_names_pr(issue: dict, repo: str, number: int) -> bool:
@@ -3569,18 +3512,18 @@ def related_issues(issues: list[dict], pages: str) -> list[str]:
             for i in issues if mine & set(DOCS_PAGE.findall(i.get("body") or ""))][:3]
 
 
-def docs_issue_draft(p: dict, pages: str, model: str) -> str:
+def docs_issue_draft(t: Target, p: dict, pages: str, model: str) -> str:
     """A WARP title whose description, left for the drafting agent, says what the pages should say,
     not what the code PR changed. The body names the PR, which is how a rerun finds the issue."""
     parts = re.match(r"\[[^\]]+\]\[([^\]]+)\]\[(.+)\]\s*$", p["title"])
     symbol = parts.group(1) if parts else ""
-    area = next((label["name"] for label in p.get("labels") or [] if label["name"] in AREAS), symbol or "API")
+    area = next((label["name"] for label in p.get("labels") or [] if label["name"] in t.areas), symbol or "API")
     merged = parse_ts(p["mergedAt"]).astimezone().date()
     return (f"# [DOCS][{area}][<what the pages should say, in the imperative>]\n\n"
-            f"## API change\n\n{SWARMS}#{p['number']} merged on {merged}: {p['title']}\n\n"
+            f"## API change\n\n{t.code.repo}#{p['number']} merged on {merged}: {p['title']}\n\n"
             f"## Pages to update\n\n{pages}\n\n"
             "## New behavior\n\n<what a reader of these pages sees now, from the PR body>\n\n"
-            f"{ROBOT_LINE} [Claude Code](https://claude.com/claude-code) ({model})\n")
+            f"{t.disclosure} [Claude Code](https://claude.com/claude-code) ({model})\n")
 
 
 def docs_issue_states(root: Path) -> list[tuple[Path, dict]]:
@@ -3590,30 +3533,29 @@ def docs_issue_states(root: Path) -> list[tuple[Path, dict]]:
 def draft_docs_issues(model: str, days: int) -> list[str]:
     """Draft one docs issue per merged PR of a docs-impact target whose body names docs pages."""
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
-    lines, before = [], next(n for n, prof in PROFILES.items() if prof is TARGET)
+    lines = []
     with tasks_write("docs issue drafts") as root:
-        for name in [n for n, prof in PROFILES.items() if prof["docs_rule"] == "docs-impact"]:
-            use_target(name)
-            prs = gh("pr", "list", "--repo", SWARMS, "--author", USER, "--state", "merged", "--limit", "100",
+        for t in [t for t in TARGETS.values() if t.docs_rule == "docs-impact"]:
+            name, code, docs = t.name, t.code.repo, t.docs.repo
+            prs = gh("pr", "list", "--repo", code, "--author", USER, "--state", "merged", "--limit", "100",
                      "--search", f"merged:>={since}", "--json", "number,title,body,url,labels,mergedAt,state") or []
             issues = None
             for p in prs:
                 state = root / DOCS_ISSUES / f"{name}-{p['number']}.json"
-                pages = docs_impact(p.get("body") or "")
-                linked = re.search(rf"^Docs issue: \S*{re.escape(DOCS)}/issues/\d+", strip_code(p.get("body") or ""), re.M)
+                pages = docs_impact(t, p.get("body") or "")
+                linked = re.search(rf"^Docs issue: \S*{re.escape(docs)}/issues/\d+", strip_code(p.get("body") or ""), re.M)
                 if p.get("state") != "MERGED" or not p.get("mergedAt") or not pages or linked or state.exists():
                     continue
                 if issues is None:
-                    issues = gh("issue", "list", "--repo", DOCS, "--state", "open", "--limit", "300",
+                    issues = gh("issue", "list", "--repo", docs, "--state", "open", "--limit", "300",
                                 "--json", "number,title,body,url") or []
-                reuse = next((i for i in issues if docs_issue_names_pr(i, SWARMS, p["number"])), None)
+                reuse = next((i for i in issues if docs_issue_names_pr(i, code, p["number"])), None)
                 state.parent.mkdir(parents=True, exist_ok=True)
-                state.with_suffix(".md").write_text(docs_issue_draft(p, pages, model), encoding="utf-8")
+                state.with_suffix(".md").write_text(docs_issue_draft(t, p, pages, model), encoding="utf-8")
                 state.write_text(json.dumps({"target": name, "pr": p["url"], "number": p["number"],
                                              "reuse": reuse and reuse["url"], "related": related_issues(issues, pages),
                                              "approved": None, "issue": None, "linked": False}, indent=1),
                                  encoding="utf-8")
-        use_target(before)
         for f, st in docs_issue_states(root):
             if not st["linked"] and not st.get("dropped"):
                 todo = f"comment on {st['reuse']}" if st["reuse"] else "new issue"
@@ -3623,29 +3565,30 @@ def draft_docs_issues(model: str, days: int) -> list[str]:
     return lines
 
 
-def load_docs_issue(root: Path, ident: str) -> tuple[Path, dict, Path]:
-    """A draft's state file, its state, and the draft; the draft's target becomes the active one."""
+def load_docs_issue(root: Path, ident: str, t: Target, typed: bool = False) -> tuple[Path, dict, Path, Target]:
+    """A draft's state file, its state, the draft, and the target the draft recorded, which wins over the
+    command's t; a --target typed that names another fails."""
     f = root / DOCS_ISSUES / f"{ident}.json"
     if not f.exists():
         raise SystemExit(f"FAIL no docs issue draft {ident}; run docs-issues draft")
     st = json.loads(f.read_text(encoding="utf-8"))
-    use_target(st["target"])
-    return f, st, f.with_suffix(".md")
+    return f, st, f.with_suffix(".md"), recorded_target(st.get("target"), t, typed, f"the docs issue draft {ident}")
 
 
-def draft_problems(draft: Path) -> list[str]:
+def draft_problems(t: Target, draft: Path) -> list[str]:
     """What keeps an issue draft from opening: a placeholder, or a disclosure line the target refuses."""
     text = draft.read_text(encoding="utf-8")
     holes = sorted(set(PLACEHOLDER.findall(strip_code(text))))
-    return [p for p in (disclosure_problem(text, line_start=True),
+    return [p for p in (disclosure_problem(t, text, line_start=True),
                         holes and f"still has placeholders: {' '.join(holes)}") if p]
 
 
 def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question: str | None,
-                        answer: str | None) -> list[str]:
+                        answer: str | None, t: Target, typed: bool = False) -> list[str]:
     """Record Khalil's approval of drafts: the question that showed them in full and his reply."""
-    drafts = {ident: load_docs_issue(root, ident)[2] for ident in ids}
-    problems = [f"FAIL {draft} {p}" for draft in drafts.values() for p in draft_problems(draft)]
+    loaded = {ident: load_docs_issue(root, ident, t, typed) for ident in ids}
+    drafts = {ident: draft for ident, (_, _, draft, _) in loaded.items()}
+    problems = [f"FAIL {draft} {p}" for _, _, draft, own in loaded.values() for p in draft_problems(own, draft)]
     if problems:
         raise SystemExit("\n".join(problems))
     shown, answer = khalils_answer(question, {str(d): d.read_text(encoding="utf-8") for d in drafts.values()}, answer)
@@ -3661,7 +3604,7 @@ def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question:
     header = re.sub(r"^\s*(```|~~~).*?^\s*\1.*?$", "", header, flags=re.M | re.S)  # fenced examples
     states = []
     for ident in ids:  # each draft's line in the question, "<id> -> <issue URL or new issue>", shows where it goes
-        f, st, draft = load_docs_issue(root, ident)
+        f, st, draft, _ = loaded[ident]
         if reuse is not None:  # Khalil picked an issue to reuse, or "" for a new one
             st["reuse"] = reuse or None
         if re.findall(rf"^\W*{re.escape(ident)}`? -> `?(.+?)`?\s*$", header, re.M) != [st["reuse"] or "new issue"]:
@@ -3678,9 +3621,10 @@ def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question:
     return out
 
 
-def open_docs_issue(root: Path, ident: str) -> list[str]:
+def open_docs_issue(root: Path, ident: str, t: Target, typed: bool = False) -> list[str]:
     """Open an approved draft, or comment it on the issue it reuses, then link the issue from the PR body."""
-    f, st, draft = load_docs_issue(root, ident)
+    f, st, draft, t = load_docs_issue(root, ident, t, typed)
+    code, docs = t.code.repo, t.docs.repo
     approval = st.get("approval") or {}
     if (not st["approved"] or st["approved"] != sha256(draft) or not approval.get("answer")
             or approval.get("reuse") != st["reuse"]):
@@ -3697,23 +3641,23 @@ def open_docs_issue(root: Path, ident: str) -> list[str]:
         st["issue"] = st["reuse"]
         out.append(f"COMMENTED {st['reuse']}")
     elif not st["issue"]:
-        labels = ["documentation"] if can_label(DOCS) else []
-        fails, done = open_draft(draft, DOCS, labels)
+        labels = ["documentation"] if can_label(docs) else []
+        fails, done = open_draft(t, draft, docs, labels)
         if fails:
             return [f"FAIL {draft} {x}" for x in fails]
         st["issue"] = done.split()[-1]
-        out.append(done + ("" if labels else f" without the documentation label: you can't set labels on {DOCS}; "
+        out.append(done + ("" if labels else f" without the documentation label: you can't set labels on {docs}; "
                                             "ask Kye to add it"))
     f.write_text(json.dumps(st, indent=1), encoding="utf-8")
-    body = gh("pr", "view", str(st["number"]), "--repo", SWARMS, "--json", "body")["body"]
+    body = gh("pr", "view", str(st["number"]), "--repo", code, "--json", "body")["body"]
     if not re.search(rf"^Docs issue: {re.escape(st['issue'])}\s*$", strip_code(body), re.M):
         lines = body.rstrip().splitlines()
-        at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(ROBOT_LINE)), len(lines))
+        at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(t.disclosure)), len(lines))
         lines[at:at] = [f"Docs issue: {st['issue']}", ""]
         edited = f.with_suffix(".body.md")
         edited.write_text("\n".join(lines) + "\n", encoding="utf-8")
         try:
-            gh(*body_edit_args(SWARMS, st["pr"], edited), json_out=False, tries=1)
+            gh(*body_edit_args(code, st["pr"], edited), json_out=False, tries=1)
         finally:
             edited.unlink()
     st["linked"] = True
@@ -3731,24 +3675,27 @@ def cmd_docs_issues(a):
         raise SystemExit(f"FAIL name the drafts to {a.action}, such as api-1185")
     with tasks_write(f"docs issues {a.action} {' '.join(a.ids)}") as root:
         if a.action == "approve":
-            print("\n".join(approve_docs_issues(root, a.ids, "" if a.new else a.reuse, a.question, a.answer)))
+            print("\n".join(approve_docs_issues(root, a.ids, "" if a.new else a.reuse, a.question, a.answer,
+                                                 a.t, a.target_given)))
             return 0
         if a.action == "drop":  # Khalil said the docs need nothing; the draft stays as a record
             for i in a.ids:
-                f, st, _ = load_docs_issue(root, i)
+                f, st, _, _ = load_docs_issue(root, i, a.t, a.target_given)
                 f.write_text(json.dumps({**st, "dropped": True}, indent=1), encoding="utf-8")
                 print(f"DROPPED {i}")
             return 0
-        lines = [line for i in a.ids for line in open_docs_issue(root, i)]
+        lines = [line for i in a.ids for line in open_docs_issue(root, i, a.t, a.target_given)]
     print("\n".join(lines))
     return 1 if any(line.startswith("FAIL") for line in lines) else 0
 
 
 def change_under_review(a):
-    """The diff of swarms PR a.number, or of a.tree's commits since a.base, and a reader for its files."""
+    """The diff of PR a.number in the target's code repo, or of a.tree's commits since a.base, and a reader for
+    its files."""
     if a.number:
-        diff = gh("pr", "diff", str(a.number), "--repo", SWARMS, json_out=False)
-        return diff, lambda path: raw_file(SWARMS, path, f"refs/pull/{a.number}/head")
+        repo = a.t.code.repo
+        diff = gh("pr", "diff", str(a.number), "--repo", repo, json_out=False)
+        return diff, lambda path: raw_file(repo, path, f"refs/pull/{a.number}/head")
     if not a.tree:
         raise SystemExit("FAIL give a PR number or --tree")
     tree = Path(a.tree).resolve()
@@ -3767,23 +3714,23 @@ def change_under_review(a):
 
 def cmd_test_budget(a):
     diff, _ = change_under_review(a)
-    source, tests, budget = budget_for(diff_files(diff))
+    source, tests, budget = budget_for(a.t, diff_files(diff))
     ok = tests <= budget
     print(f"{'PASS' if ok else 'FAIL'} tests add {tests} non-blank lines; the budget is {budget}, "
-          f"the larger of {TEST_FLOOR} and the {source} non-blank lines added under {SOURCE}/")
+          f"the larger of {a.t.test_floor} and the {source} non-blank lines added under {a.t.code.source}/")
     return 0 if ok else 1
 
 
 def cmd_copies(a):
     diff, _ = change_under_review(a)
-    where = Path(a.tree).resolve() if a.tree else clone_for(SWARMS)
-    found = copies_for(diff, where, a.base, set(a.allow or []), a.number)
+    where = Path(a.tree).resolve() if a.tree else a.t.code.clone()
+    found = copies_for(a.t, diff, where, a.base, set(a.allow or []), a.number)
     for line in found:
         print(line)
     if found:
         print(f"FAIL {len(found)} repeated functions: {COPY_ADVICE}")
         return 1
-    print(f"PASS no new function under {SOURCE}/ repeats one on {a.base} or in another of my open PRs")
+    print(f"PASS no new function under {a.t.code.source}/ repeats one on {a.base} or in another of my open PRs")
     return 0
 
 
@@ -3803,7 +3750,7 @@ def cmd_style(a):
         if text is None:
             continue
         try:
-            found = style_findings(path, text, added, removed)
+            found = style_findings(a.t, path, text, added, removed)
         except (SyntaxError, tokenize.TokenError) as e:
             print(f"WARN {path} doesn't parse, so it wasn't checked: {e}")
             continue
@@ -3815,7 +3762,7 @@ def cmd_style(a):
     if total:
         print(f"FAIL {total} places break the swarms CLAUDE.md style rules, in {where}")
         return 1
-    print(f"PASS no docstring backticks, comment blocks or dividers, and no {fresh}definition under {SOURCE}/ "
+    print(f"PASS no docstring backticks, comment blocks or dividers, and no {fresh}definition under {a.t.code.source}/ "
           f"without a docstring or type hints, in {where}")
     return 0
 
@@ -4075,7 +4022,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_transcripts)
 
     for p in sub.choices.values():
-        p.add_argument("--target", help=f"{', '.join(PROFILES)}; default: the target the working tree "
+        p.add_argument("--target", help=f"{', '.join(TARGETS)}; default: the target the working tree "
                                         f"(--tree when given) belongs to, else {DEFAULT_TARGET}")
     return parser
 
@@ -4087,10 +4034,13 @@ def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     tree = getattr(a, "tree", None) or getattr(a, "head", None)  # prove names its trees --base and --head
     a.target_given = a.target is not None  # rules covers every target unless one is named
-    a.target = a.target or detect_target(Path(tree) if tree else Path.cwd()) or DEFAULT_TARGET
-    a.profile = use_target(a.target)
+    if a.target_given and a.target not in TARGETS:
+        raise SystemExit(f"FAIL unknown target {a.target!r}; the known targets are {', '.join(TARGETS)}")
+    a.t = TARGETS[a.target] if a.target_given else (
+        TARGETS.of_tree(Path(tree) if tree else Path.cwd())[0] or TARGETS[DEFAULT_TARGET])
+    a.target = a.t.name
     if hasattr(a, "base") and a.command in ("test-budget", "copies", "style"):
-        a.base = a.base or f"upstream/{TARGET['code']['base']}"
+        a.base = a.base or f"upstream/{a.t.code.base}"
     if getattr(a, "cmd", None) and a.cmd[:1] == ["--"]:
         a.cmd = a.cmd[1:]
     try:

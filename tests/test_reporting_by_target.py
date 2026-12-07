@@ -1,20 +1,14 @@
 """swarms-prs, swarms-standup and swarms-retro cover every target. Offline: gh is faked."""
 from __future__ import annotations
 
-import importlib.util
 import io
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("swarms_cli_reporting", ROOT / "skills/swarms-tools/scripts/swarms.py")
-swarms = importlib.util.module_from_spec(spec)
-sys.modules["swarms_cli_reporting"] = swarms
-spec.loader.exec_module(swarms)
+from _load import swarms
 
 SWARMS, DOCS = "kyegomez/swarms", "The-Swarm-Corporation/swarms-framework-docs"
 API = "The-Swarm-Corporation/Swarms-API"

@@ -13,33 +13,22 @@ from __future__ import annotations
 import functools
 import importlib.util
 import json
-import re
-import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RULES = ROOT / "swarms/RULES.md"
-PROFILES_DIR = ROOT / "swarms/profiles"
+SCRIPTS = ROOT / "skills/swarms-tools/scripts"
 
 
-def load_targets() -> dict[str, tuple[str, ...]]:
-    """The code repo and docs repo of each target, lower-cased, from swarms/profiles/ as guard.py reads them."""
-    return {f.stem: tuple(json.loads(f.read_text(encoding="utf-8"))[part]["repo"].lower() for part in ("code", "docs"))
-            for f in sorted(PROFILES_DIR.glob("*.json"))}
+def target_name(cwd: Path) -> str:
+    """The Target of the git tree holding cwd, as swarms.py and guard.py find it, or "" when it has none."""
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    import target
 
-
-def target(cwd: Path) -> str:
-    """The target whose repo is one of cwd's git remotes, or "" when none is."""
-    try:
-        p = subprocess.run(["git", "-C", str(cwd), "remote", "-v"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    remotes = p.stdout.lower() if p.returncode == 0 else ""
-    for name, repos in load_targets().items():
-        if any(re.search(rf"[/:]{re.escape(r)}(\.git)?/?(\s|$)", remotes) for r in repos):
-            return name
-    return ""
+    found, _ = target.load().of_tree(cwd)
+    return found.name if found else ""
 
 
 @functools.cache
@@ -56,7 +45,7 @@ def warnings() -> list[str]:
 
 
 def context(cwd: Path) -> str:
-    if not target(cwd):
+    if not target_name(cwd):
         return ""
     return "\n".join([*warnings(), RULES.read_text(encoding="utf-8")])
 

@@ -131,9 +131,9 @@ def cli_errors(rel: str, body: str, parser: argparse.ArgumentParser) -> list[str
 @functools.cache
 def upstream_patterns() -> list[tuple[re.Pattern, str]]:
     """Built on first use, so a broken profile fails the skills check and not every import of this module."""
-    pairs = sorted({(t, label) for p in swarms.load_profiles().values() for t, labels in p["title_types"].items()
-                    for label in ([labels] if isinstance(labels, str) else labels)})
-    pair = "|".join(rf"\b{t}\b[`\s|,]{{1,6}}(?:is\s+)?`?{label}\b`?" for t, label in pairs)
+    pairs = sorted({(kind, label) for t in swarms.target.load().values() for kind, labels in t.title_types.items()
+                    for label in labels})
+    pair = "|".join(rf"\b{kind}\b[`\s|,]{{1,6}}(?:is\s+)?`?{label}\b`?" for kind, label in pairs)
     # One pair in a table row, a pair with the label in backticks, or two pairs in a row, is the table.
     # A lone pair in prose ("a FIX bug report") is not.
     marked = "|".join(rf"\b{t}\b`?\s*\|\s*`?{label}\b|\b{t}\b[`\s|,]{{1,6}}(?:(?:is|are)\s+)?`{label}`"

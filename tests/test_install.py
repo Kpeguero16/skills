@@ -15,11 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("install", ROOT / "scripts/install.py")
 install = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(install)
-swarms = sys.modules.get("swarms_cli")  # test_swarms_tools may have loaded it
-if swarms is None:
-    spec = importlib.util.spec_from_file_location("swarms_cli", ROOT / "skills/swarms-tools/scripts/swarms.py")
-    swarms = sys.modules["swarms_cli"] = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(swarms)
+from _load import swarms  # noqa: E402
 
 
 def git(cwd, *args):
