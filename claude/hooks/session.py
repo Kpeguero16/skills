@@ -18,16 +18,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RULES = ROOT / "swarms/RULES.md"
 PROFILES_DIR = ROOT / "swarms/profiles"
-# The API's repos until #51 adds swarms/profiles/api.json; a profile named api replaces this.
-API_REPOS = ("the-swarm-corporation/swarms-api", "the-swarm-corporation/swarms-api-docs")
 
 
 def load_targets() -> dict[str, tuple[str, ...]]:
     """The code repo and docs repo of each target, lower-cased, from swarms/profiles/ as guard.py reads them."""
-    targets = {f.stem: tuple(json.loads(f.read_text(encoding="utf-8"))[part]["repo"].lower() for part in ("code", "docs"))
-               for f in sorted(PROFILES_DIR.glob("*.json"))}
-    targets.setdefault("api", API_REPOS)
-    return targets
+    return {f.stem: tuple(json.loads(f.read_text(encoding="utf-8"))[part]["repo"].lower() for part in ("code", "docs"))
+            for f in sorted(PROFILES_DIR.glob("*.json"))}
 
 
 def target(cwd: Path) -> str:
