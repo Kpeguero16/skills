@@ -133,7 +133,7 @@ class RulesWatch(unittest.TestCase):
         fail = swarms.upstream_checks(Path("tasks/fix"), m)
         self.assertEqual(len(fail), 1)
         self.assertIn("python3 swarms.py rules --target framework", fail[0])
-        self.assertIn("publish approve tasks/fix --question", fail[0])
+        self.assertIn("publish approve tasks/fix --question", fail[0].replace("\\", "/"))
         m["approval"]["upstream"] = {"someone/else": OLD}
         self.assertIn("FAIL someone/else is in no profile", swarms.upstream_checks(Path("tasks/fix"), m)[0])
 
