@@ -490,17 +490,27 @@ def search_prs(*filters: str, fields: str = "url,number,title,createdAt,state,re
 
 def report_repos() -> list[str]:
     """Every target's code repo, and its docs repo when it takes docs PRs, the default target first:
-    the order of the Discord list and the standup. A docs-impact target's docs change comes as an issue."""
-    names = [DEFAULT_TARGET] + [n for n in TARGETS if n != DEFAULT_TARGET]
-    return [side.repo for n in names for side in TARGETS[n].repos
+    the standup's repos. A docs-impact target's docs change comes as an issue."""
+    return [side.repo for n in target_names() for side in TARGETS[n].repos
             if side is TARGETS[n].code or TARGETS[n].docs_rule != "docs-impact"]
 
 
-def prs_on_day(day: dt.date) -> dict[str, list[dict]]:
-    """My PRs created on day, per repo of every target."""
+def target_names() -> list[str]:
+    """Every target's name, the default target first."""
+    return [DEFAULT_TARGET] + [n for n in TARGETS if n != DEFAULT_TARGET]
+
+
+def discord_repos() -> list[str]:
+    """Every target's code and docs repo, the default target first. The Discord list takes a docs-impact
+    target's docs PRs too, when I open one, since each target's channel gets its docs PRs."""
+    return [side.repo for n in target_names() for side in TARGETS[n].repos]
+
+
+def prs_on_day(day: dt.date, repos: list[str] | None = None) -> dict[str, list[dict]]:
+    """My PRs created on day, per repo: every target's repo that report_repos names, unless repos says."""
     start, end = day_range(day)
     out = {}
-    for repo in report_repos():
+    for repo in report_repos() if repos is None else repos:
         out[repo] = search_prs("--author=@me", "--repo", repo, f"--created={start}..{end}",
                                fields="number,title,url,createdAt,state")
     return out
@@ -2674,22 +2684,41 @@ def cmd_today(a):
 
 
 def cmd_discord(a):
-    groups = prs_on_day(parse_day(a.date))
-    messages = discord_messages(groups)
-    counts = ", ".join(f"{owner_repo(r).label}: {len(p)}" for r, p in groups.items() if p)
-    if not messages:
-        print(f"No PRs opened on {parse_day(a.date)}.")
+    """One block per target, since each target has its own Discord channel: its code PRs and docs PRs."""
+    day = parse_day(a.date)
+    groups = prs_on_day(day, discord_repos())
+    if a.out:  # an earlier run's files at the same --out would read as today's list for a channel
+        out = Path(a.out)
+        mine = rf"{re.escape(out.stem)}-({'|'.join(map(re.escape, TARGETS))})(-\d+)?{re.escape(out.suffix)}"
+        for f in out.parent.iterdir() if out.parent.is_dir() else ():
+            if re.fullmatch(mine, f.name):
+                f.unlink()
+    channels = []  # (target, its messages)
+    for name in target_names():
+        t = TARGETS[name]
+        messages = discord_messages({r: groups[r] for r in (t.code.repo, t.docs.repo)})
+        if messages:
+            channels.append((t, messages))
+    if not channels:
+        print(f"No PRs opened on {day}.")
         return 0
+    counts = ", ".join(f"{owner_repo(r).label}: {len(p)}" for r, p in groups.items() if p)
     mix = mix_text(code_mix(r for r, prs in groups.items() for _ in prs))
-    for i, message in enumerate(messages, 1):
-        if a.out:  # the first message at --out, the next ones beside it as <name>-2, <name>-3
-            out = Path(a.out)
-            (out if i == 1 else out.with_name(f"{out.stem}-{i}{out.suffix}")).write_text(message + "\n", encoding="utf-8")
-        print(message if i == 1 else f"\n----- message {i} of {len(messages)} -----\n{message}")
-    sizes = " and ".join(str(len(m)) for m in messages)
-    split = f"{len(messages)} messages, " if len(messages) > 1 else ""
-    over = " OVER THE LIMIT, shorten the longest title." if max(map(len, messages)) >= DISCORD_LIMIT else ""
-    print(f"\n# {split}{sizes} characters.{over} {counts}. Day's mix: {mix}", file=sys.stderr)
+    sizes = []
+    for c, (t, messages) in enumerate(channels):
+        repos = " and ".join(side.label for side in t.repos)
+        print(("\n" if c else "") + f"===== {t.label} channel: {repos} =====")
+        for i, message in enumerate(messages, 1):
+            if a.out:  # <name>-<target> at --out's folder, the next messages as <name>-<target>-2, -3
+                out = Path(a.out)
+                suffix = f"-{t.name}" + (f"-{i}" if i > 1 else "")
+                out.with_name(f"{out.stem}{suffix}{out.suffix}").write_text(message + "\n", encoding="utf-8")
+            print(message if i == 1 else f"\n----- {t.label} message {i} of {len(messages)} -----\n{message}")
+        split = f"{len(messages)} messages, " if len(messages) > 1 else ""
+        sizes.append(f"{t.label} channel: {split}{' and '.join(str(len(m)) for m in messages)} characters")
+    over = any(len(m) >= DISCORD_LIMIT for _, messages in channels for m in messages)
+    over = " OVER THE LIMIT, shorten the longest title." if over else ""
+    print(f"\n# {'. '.join(sizes)}.{over} {counts}. Day's mix: {mix}", file=sys.stderr)
     return 0
 
 
@@ -3819,7 +3848,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--date", help="today, yesterday or YYYY-MM-DD")
     p.set_defaults(func=cmd_today)
 
-    p = sub.add_parser("discord", help="the Discord list of PRs opened on a day")
+    p = sub.add_parser("discord", help="the Discord lists of PRs opened on a day, one per target's channel")
     p.add_argument("--date")
     p.add_argument("--out")
     p.set_defaults(func=cmd_discord)
