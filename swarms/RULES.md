@@ -28,6 +28,7 @@ What counts is merged PRs, and Kye is the only one who merges. I open 5 to 10 a 
 - A test budget. A PR's non-blank test lines stay within the budget the target's profile sets, which `swarms.py test-budget` checks.
 - One helper, not copies. When several places need the same new logic, one PR adds a shared helper and calls it from each place. Sibling PRs are for fixes that delete or edit lines in place. `swarms.py copies` checks this, and so does `publish check`.
 - "No internal callers" isn't enough to delete public API that has docs, a bug-fix history and tests. Lead with what's wrong with the code.
+- Tests that call a real model stay, even when they fail in CI for lack of a key. Kye closed #4085, which deleted some, saying he needs those suites. Don't delete them or make them skip without a key.
 
 ## PRs
 
