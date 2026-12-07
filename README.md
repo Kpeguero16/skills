@@ -66,7 +66,7 @@ Three files, so house rules stay out of my other projects:
 - [`swarms/RULES.md`](swarms/RULES.md) is my house rules for Swarms work. It never repeats Kye's own `AGENTS.md` and `CLAUDE.md`, which agents read in the worktree. In Claude Code, the session hook prints it at the start of a session whose folder has a remote on one of the four Swarms repos, and prints nothing anywhere else. A test keeps it under the hook's 10,000-character limit.
 - `AGENTS.md` at the root describes this repo only.
 
-[`swarms/rules.lock`](swarms/rules.lock) records, per target, the commit at which I last reviewed Kye's guidance files in each repo. `swarms.py rules` prints what changed since. Moving the lock is a PR to this repo, made with `swarms.py rules --update`, that also changes a profile or check when the new guidance needs it.
+[`swarms/rules.lock`](swarms/rules.lock) records, per target, the commit at which I last reviewed each repo's upstream guidance. `swarms.py rules` prints what changed since. Moving the lock is a PR to this repo, made with `swarms.py rules --update` in a worktree, since it refuses to write the installed clone's lock. The PR also changes a profile or check when the new guidance needs it.
 
 The installer adds `@~/skills/global/AGENTS.md` to `~/.claude/CLAUDE.md`, in place of an older import of the root `AGENTS.md`, and keeps the rest of the file. It links `~/.codex/AGENTS.md` to `global/AGENTS.md`. On Windows without Developer Mode a file symlink isn't allowed, so it copies the file instead, and `doctor` fails once the copy is out of date.
 
