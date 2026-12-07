@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """PreToolUse hook for Bash and PowerShell: turns the AGENTS.md rules that can't be undone into blocks.
 
-- `git stash` anywhere. Other sessions share the stash.
+- `git stash` anywhere, except `stash list` and `stash show`. Other sessions share the stash.
 - In a swarms main clone, any git but `fetch`, `worktree` and read-only commands.
 - `gh pr merge` on swarms or swarms docs. Kye merges.
 - `gh pr create` and `gh issue create` on those repos. They go out through `swarms.py publish` and `open-issue`.
-- python, pytest or uv inside a swarms tree, except running `swarms.py` (or `$T`), whose `run` keeps
-  telemetry off and the model keys blank.
+- pytest, uv, or python that imports swarms or runs a script, inside a swarms tree, except running
+  `swarms.py` (or `$T`, or a variable the command sets to it), whose `run` keeps telemetry off and the
+  model keys blank. Python code given with -c or on stdin that doesn't import swarms passes.
 - `git push` from a swarms worktree whose commits fail `swarms.py test-budget` or `style`. A guarded push
   sends `HEAD`, the commits the checks saw. A comment `# budget-override: <reason>` at the end of the push
   skips the checks, for a full stop run that will explain the failure in the approval question.
@@ -45,13 +46,17 @@ PUNCT = "();&|\n"  # command separators
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.S)
 OVERRIDE = re.compile(r"(?m)\bgit\s+push\b[^\n#]*\s#\s*budget-override:\s*[^\s\"']+[^\"'\n]*$")
 HERESTRING = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.S)
+# A redirection and its target, such as 2>&1, >/dev/null or < in.txt; they aren't arguments.
+REDIRECT = re.compile(r"(?:(?<=\s)|^)(?:\d*|&)(?:>>?|<)(?:&\d+|\s*[^\s;&|()<>'\"]+)")
+IMPORTS_SWARMS = re.compile(r"\b(?:import\s+swarms|from\s+swarms[\s.])")
+TEST_MODULES = {"pytest", "unittest", "swarms"}
 
 
 def segments(command: str) -> list[tuple[list[str], str]]:
     """Each simple command's words and its trailing `#` comment. Quoted text and heredoc bodies stay
     inside their word, so a commit message that mentions `git stash` isn't a command. A comment runs
     to the end of its line only. Backslashes become slashes first, which keeps Windows paths whole."""
-    command = HEREDOC.sub(lambda m: "'' " + m.group(3), command)
+    command = REDIRECT.sub("", HEREDOC.sub(lambda m: "'' " + m.group(3), command))
     command, comments = split_comments(HERESTRING.sub("''", command).replace("\\", "/"))
     lex = shlex.shlex(command, posix=True, punctuation_chars=PUNCT)
     lex.whitespace = " \t\r"
@@ -213,14 +218,34 @@ def push_gate(cwd: Path) -> str:
     return "\n\n".join(failed)
 
 
-def python_script(words: list[str]) -> str:
-    """The script a python command runs: the first argument that isn't an option (`-m` counts as none)."""
+def python_target(words: list[str]) -> tuple[str, str]:
+    """What a python command runs: ("-c", code), ("-m", module), ("-", "") for stdin, or ("", script)."""
     i = 1
-    while i < len(words) and words[i].startswith("-"):
+    while i < len(words) and words[i].startswith("-") and words[i] != "-":
         if words[i] in ("-m", "-c"):
-            return ""
+            return words[i], words[i + 1] if i + 1 < len(words) else ""
         i += 1
-    return words[i] if i < len(words) else ""
+    if i < len(words) and words[i] == "-":
+        return "-", ""
+    return "", words[i] if i < len(words) else ""
+
+
+def python_problem(words: list[str], exe: str, command: str, assigned: dict[str, str], cwd: Path) -> bool:
+    """Whether this python, pytest or uv call in a swarms tree should go through swarms.py run."""
+    if exe not in ("python", "python3", "py"):
+        return True  # pytest, uv and uvx run the tree's code
+    kind, target = python_target(words)
+    if kind == "-m":
+        return target.split(".")[0] in TEST_MODULES
+    if kind in ("-c", "-"):  # the code is inline or in a heredoc, so the command text shows its imports
+        return bool(IMPORTS_SWARMS.search(command))
+    script = re.sub(r"\$\{?(\w+)\}?", lambda m: assigned.get(m.group(1), m.group(0)), target)
+    if Path(script).name == "swarms.py" or target in ("$T", "${T}"):
+        return False
+    try:  # a script that can be read and doesn't import swarms is fine
+        return bool(IMPORTS_SWARMS.search(local_path(cwd, script).read_text(encoding="utf-8", errors="replace")))
+    except OSError:
+        return True
 
 
 def check(command: str, cwd: Path) -> str:
@@ -230,22 +255,24 @@ def check(command: str, cwd: Path) -> str:
     # The override counts only as an unquoted comment on the call's one push.
     override = pushes == 1 and OVERRIDE.search(command)
     ps_env: dict[str, str] = {}
+    assigned: dict[str, str] = {}
     for words, comment in parsed:
         if words[0].lower().startswith("$env:"):  # PowerShell's $env:GH_REPO = '...', applied in order
             name, _, value = " ".join(words)[5:].partition("=")
             ps_env[name.strip().upper()] = value.strip()
             continue
         env, words = strip_env(words)
-        env = {**ps_env, **env}
         if not words:
+            assigned.update(env)  # NAME=value on its own sets a shell variable for later commands
             continue
+        env = {**ps_env, **env}
         exe = Path(words[0]).name.lower().removesuffix(".exe")
         if exe in ("cd", "set-location", "pushd", "sl") and len(words) > 1:
             cwd = local_path(cwd, words[1])
             continue
         if exe == "git":
             where, sub, rest = git_parts(words, cwd)
-            if sub == "stash":
+            if sub == "stash" and rest[:1] not in (["list"], ["show"]):
                 return "git stash is shared with other sessions (AGENTS.md). Commit to a temporary branch instead."
             if not read_only(sub, rest) and is_main_clone(where):
                 return (f"git {sub} in the swarms main clone {where}. Other sessions and scheduled jobs share it; "
@@ -262,8 +289,7 @@ def check(command: str, cwd: Path) -> str:
                                 "failure in the approval question, end the push with "
                                 "`# budget-override: <reason>`.\n\n" + failures)
         elif exe in PYTHONS and swarms_tree(cwd):
-            script = python_script(words) if exe in ("python", "python3", "py") else ""
-            if not (Path(script).name == "swarms.py" or script in ("$T", "${T}")):
+            if python_problem(words, exe, command, assigned, cwd):
                 return ("Run swarms code through `swarms.py run --tree <tree> -- <command>` (verify-swarms). It "
                         "turns telemetry off, blanks the API keys and checks swarms imports from the tree under test.")
         elif exe == "gh" and len(words) >= 3:
