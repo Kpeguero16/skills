@@ -22,7 +22,7 @@
     "clone": {"env": "SWARMS_API_DOCS_REPO", "default": "Documents/Programming/swarms-api-docs"},
     "noise_checks": ["Check Accessibility", "Check External Links", "Check Internal Links", "Validate Docs Build"]
   },
-  "title_types": {"BUGF": "bug", "FEAT": "enhancement", "IMPROVEMENT": "enhancement", "SECURITY": "security",
+  "title_types": {"BUGF": "bug", "FEAT": "enhancement", "IMPROVEMENT": ["enhancement", "performance"], "SECURITY": "security",
                   "CLEANUP": "cleanup", "TEST": "tests", "CI": "github_actions", "DOCS": "documentation"},
   "labels": {
     "mode": "at-create",
@@ -45,6 +45,7 @@
     }
   },
   "issue_link": ["Closes", "Part of"],
+  "issue_link_lines": 3,
   "docs_rule": "docs-impact",
   "proof": "api-tests",
   "ci": "none",

@@ -48,7 +48,10 @@ def load_profiles(folder: Path = PROFILES_DIR) -> dict[str, dict]:
     if not folder.is_dir():
         raise SystemExit(f"FAIL no target profiles at {folder}. swarms.py reads swarms/profiles/ from the skills "
                          "clone it runs from; install the skills as links to the clone, not copies.")
-    return {f.stem: {**json.loads(f.read_text(encoding="utf-8")), "name": f.stem} for f in sorted(folder.glob("*.json"))}
+    profiles = {f.stem: {**json.loads(f.read_text(encoding="utf-8")), "name": f.stem} for f in sorted(folder.glob("*.json"))}
+    for p in profiles.values():  # a title type may allow several category labels, such as enhancement or performance
+        p["title_types"] = {t: v if isinstance(v, list) else [v] for t, v in p["title_types"].items()}
+    return profiles
 
 
 PROFILES = load_profiles()
@@ -279,7 +282,7 @@ def pr_type(title: str) -> str:
 
 def labels_line(title: str, paths: list[str]) -> str:
     """The 'Labels:' line a swarms PR body starts with, or an empty string when the title has no category."""
-    category = CATEGORY.get(pr_type(title))
+    category = CATEGORY.get(pr_type(title), [""])[0]
     if not category:
         return ""
     areas = sorted(area for area, prefixes in AREAS.items() if any(p.startswith(tuple(prefixes)) for p in paths))
@@ -1367,7 +1370,7 @@ def undone_later(mine: list[dict], merged: list[dict], diffs_of, profile: dict |
             out[int(m.group(1))] = f"reverted by #{p['number']}"
     files = {p["number"]: {f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{tests}/", f"{examples}/"))}
              for p in merged}
-    fix_types = {t for t, label in profile["title_types"].items() if label == "bug"}  # FIX on the framework, BUGF on the API
+    fix_types = {t for t, labels in profile["title_types"].items() if "bug" in labels}  # FIX on the framework, BUGF on the API
     fixes = sorted((p for p in merged if pr_type(p["title"]) in fix_types and p["author"]["login"] != USER),
                    key=lambda p: p["mergedAt"])
     pairs = []
@@ -1970,7 +1973,8 @@ def cleanup(run: Path) -> list[str]:
 PLACEHOLDER = re.compile(r"<(?!https?://|!--)(?:[A-Z]|model|url|link|number|date|sha|n|m|[^<>\n]*\s[^<>\n]*)>")
 REF = re.compile(r"\{\{(\w+)\.(url|number)\}\}")
 # Kye asked on 2026-11-20 for an issue behind every PR, so people can see what's being worked on.
-ISSUE_REF = re.compile(r"(?i)\b(?:closes|fixes|resolves|part of)\s+#(\d+)")
+# A docs-impact target's code PR says what its change means for the docs, in a Docs section or line.
+DOCS_LINE = re.compile(r"(?im)^\s*(?:#{1,6}\s*|\*\*)?Docs\b")
 # A disclosure line that names the model ends with "(<model name>, <model id>)".
 MODEL_ID = re.compile(r"\([^(),]+,\s*[a-z0-9][a-z0-9._-]*\)\s*$")
 # Repo permissions that may set labels on an issue or a PR.
@@ -1994,9 +1998,10 @@ def labels_at_create_problem(title: str, labels: list[str]) -> str:
     want = CATEGORY.get(pr_type(title))
     if not want:
         return f"the title's type {pr_type(title) or '(none)'} isn't one of {', '.join(CATEGORY)}"
-    categories = [label for label in labels if label in set(CATEGORY.values())]
-    if categories != [want]:
-        return f"needs the category label {want} for {pr_type(title)} and no other category, not {categories or 'none'}"
+    categories = [label for label in labels if any(label in v for v in CATEGORY.values())]
+    if len(categories) != 1 or categories[0] not in want:
+        return (f"needs the category label {' or '.join(want)} for {pr_type(title)} and no other category, "
+                f"not {categories or 'none'}")
     if not any(label in AREAS for label in labels):
         return f"needs at least one area label: {', '.join(AREAS)}"
     return ""
@@ -2070,8 +2075,18 @@ def render(text: str, posted: dict[str, dict], pending: str = "(linked in a mome
     return REF.sub(sub, text)
 
 
+def issue_ref(text: str) -> re.Match | None:
+    """The body's link to its issue, in one of the profile's `issue_link` words and, when the profile sets
+    `issue_link_lines`, within that many first non-blank lines."""
+    words = "|".join(re.escape(w).replace("\\ ", r"\s+") for w in TARGET["issue_link"])
+    lines = TARGET.get("issue_link_lines")
+    if lines:
+        text = "\n".join([line for line in text.splitlines() if line.strip()][:lines])
+    return re.search(rf"(?i)\b(?:{words})\s+#(\d+)", text)
+
+
 def issue_checks(task: Path, m: dict) -> list[str]:
-    """Each framework PR closes an open issue, and each docs PR names it. A security fix gets no public issue."""
+    """Each code PR closes an open issue, and each docs PR names it. A security fix gets no public issue."""
     if m.get("security"):
         return []
     lines, numbers = [], set()
@@ -2081,13 +2096,18 @@ def issue_checks(task: Path, m: dict) -> list[str]:
 
     for pr in (p for p in m["prs"] if p["repo"] == SWARMS):
         for name in texts(pr)[1:]:
-            found = ISSUE_REF.search(strip_code(read(name)))
+            found = issue_ref(strip_code(read(name)))
+            where = f" in its first {TARGET['issue_link_lines']} lines" if TARGET.get("issue_link_lines") else ""
             if found:
                 numbers.add(int(found.group(1)))
             else:
-                lines.append(f"FAIL [{pr['id']}] {name} closes no issue: write Closes #N, or Part of #N for one PR of a split")
+                lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
+                             "or Part of #N for one PR of a split")
+            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not DOCS_LINE.search(read(name)):
+                lines.append(f"FAIL [{pr['id']}] {name} has no Docs line: list the docs pages to change, "
+                             "or write 'Docs: checked, no update needed'")
     if len(numbers) > 1:
-        return lines + [f"FAIL the framework bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
+        return lines + [f"FAIL the {TARGET['code']['label']} bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
     for number in numbers:
         try:
             issue = gh("api", f"repos/{SWARMS}/issues/{number}")
