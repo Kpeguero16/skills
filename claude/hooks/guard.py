@@ -8,10 +8,12 @@ The targets and their repos come from swarms/profiles/ in this clone.
   Git in the tasks repo is allowed, even where its clone sits inside a main clone, since its own remote is
   `Kpeguero16/swarms-tasks`.
 - `gh pr merge` on a target's repos. Kye merges.
-- `gh pr create` and `gh issue create` on those repos. They go out through `swarms.py publish` and `open-issue`.
+- `gh pr create` and `gh issue create` on those repos, and the `gh api` POSTs that do the same (and the PUT
+  that merges). They go out through `swarms.py publish` and `open-issue`.
 - `git push` to a target's code or docs repo whose destination is that repo's default branch (the profile's
   `base`), or that sends every branch.
-- pytest, uv, uvicorn, or python that imports the target's package or runs a script, inside a target's code tree,
+- pytest, uv, an ASGI server, or python that imports the target's package or runs a script, inside a target's
+  code tree or pointed at one by a path argument, also behind `env`, `timeout`, `nice` or `bash -c`,
   except running `swarms.py` (or `$T`, or a variable the command sets to it), whose `run` keeps telemetry
   off and the model keys blank. Python code given with -c or on stdin that doesn't import the package passes.
 - `git push` from a code worktree whose commits fail `swarms.py test-budget` or `style`. A guarded push
@@ -59,7 +61,13 @@ READ_ONLY_ARGS = {"branch": {"--list", "-l", "-a", "-r", "-v", "-vv", "--show-cu
 GH_BOOL_FLAGS = {"--fill", "--draft", "-d", "--web", "-w", "--squash", "-s", "--merge", "-m", "--rebase", "-r",
                  "--auto", "--delete-branch", "--admin"}
 PUSH_VALUE_FLAGS = {"-o", "--push-option", "--receive-pack", "--exec"}  # git push flags that take a value
-PYTHONS = {"python", "python3", "py", "pytest", "uv", "uvx", "uvicorn"}
+PYTHONS = {"python", "py", "pytest", "uv", "uvx", "uvicorn", "fastapi", "gunicorn", "hypercorn"}
+# Words that run the command after them: their own flags, and for `env` assignments, come first.
+WRAPPERS = {"env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, "timeout": {"-s", "--signal", "-k",
+            "--kill-after"}, "nice": {"-n", "--adjustment"}, "nohup": set(), "time": set(), "command": set(),
+            "exec": set()}
+SHELLS = {"bash", "sh", "zsh", "dash"}
+TREE_FLAGS = {"--directory", "--rootdir", "--project", "--chdir", "--cwd"}  # flags whose value is the tree to run
 PUNCT = "();&|\n"  # command separators
 # A heredoc's body goes; the rest of its opening line stays, since it can hold more commands.
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.S)
@@ -67,7 +75,7 @@ OVERRIDE = re.compile(r"(?m)\bgit\s+push\b[^\n#]*\s#\s*budget-override:\s*[^\s\"
 HERESTRING = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.S)
 # A redirection and its target, such as 2>&1, >/dev/null or < in.txt; they aren't arguments.
 REDIRECT = re.compile(r"(?:(?<=\s)|^)(?:\d*|&)(?:>>?|<)(?:&\d+|\s*[^\s;&|()<>'\"]+)")
-TEST_MODULES = {"pytest", "unittest", "uvicorn"}  # modules that run the tree's code, with its package
+TEST_MODULES = {"pytest", "unittest", "uvicorn", "fastapi", "gunicorn", "hypercorn"}  # modules that run the tree's code, with its package
 
 
 def imports(package: str) -> re.Pattern:
@@ -140,6 +148,26 @@ def strip_env(words: list[str]) -> tuple[dict[str, str], list[str]]:
             env[k] = v
         words = words[1:]
     return env, words
+
+
+def unwrap(words: list[str]) -> tuple[dict[str, str], list[str]]:
+    """strip_env, and also the wrappers that run the rest of the command, such as `env`, `timeout 600` and `nice`."""
+    env, words = strip_env(words)
+    while words and (exe := exe_name(words[0])) in WRAPPERS:
+        words = words[1:]
+        while words and words[0].startswith("-"):
+            words = words[2:] if words[0] in WRAPPERS[exe] else words[1:]
+        if exe == "timeout" and words:
+            words = words[1:]  # the duration
+        more, words = strip_env(words)
+        env.update(more)
+    return env, words
+
+
+def exe_name(word: str) -> str:
+    """A command's name without its folder or .exe, and with python3 and python3.12 spelled python."""
+    name = Path(word).name.lower().removesuffix(".exe")
+    return "python" if re.fullmatch(r"python[\d.]*", name) else name
 
 
 def git_parts(words: list[str], cwd: Path) -> tuple[Path, str, list[str]]:
@@ -220,6 +248,30 @@ def targets_swarms(words: list[str], env: dict[str, str], cwd: Path) -> bool:
     return any_repo(remotes(cwd))
 
 
+GH_API_PATH = re.compile(r"/?repos/([^/\s]+/[^/\s]+)/(pulls|issues)(/\d+/merge)?/?")
+
+
+def gh_api_call(words: list[str]) -> tuple[str, str]:
+    """What a `gh api` call does on a target repo, spelled as the gh command it stands for: ("pr", "create"),
+    ("issue", "create"), ("pr", "merge"), or ("", "") for anything else."""
+    method = ""
+    for i, w in enumerate(words):
+        if w in ("-X", "--method") and i + 1 < len(words):
+            method = words[i + 1]
+        elif w.startswith(("-X", "--method=")):
+            method = w.removeprefix("--method=").removeprefix("-X")
+    method = method.upper() or ("POST" if any(w.split("=")[0] in ("-f", "-F", "--field", "--raw-field", "--input")
+                                              for w in words) else "GET")
+    for w in words[2:]:
+        m = GH_API_PATH.fullmatch(w)
+        if m and any_repo(m.group(1)):
+            if m.group(3) and method == "PUT":
+                return "pr", "merge"
+            if not m.group(3) and method == "POST":
+                return ("pr" if m.group(2) == "pulls" else "issue"), "create"
+    return "", ""
+
+
 def pushes_only_head(rest: list[str]) -> bool:
     """Whether `git push <rest>` names its refspecs, and each sends HEAD."""
     if any(a in ("--all", "--mirror", "--tags", "--follow-tags", "--branches") for a in rest):
@@ -247,7 +299,8 @@ def default_branch_push(where: Path, rest: list[str]) -> str:
                 continue
             for spec in specs:
                 dest = spec.lstrip("+").rsplit(":", 1)[-1]
-                dest = current if dest == "HEAD" else dest.removeprefix("refs/heads/")
+                # git reads `main`, `heads/main` and `refs/heads/main` as the same branch
+                dest = current if dest == "HEAD" else re.sub(r"^(refs/)?heads/", "", dest)
                 if every or dest == block["base"]:
                     return (f"This push would change {block['base']}, the default branch of {block['repo']}. "
                             f"Only {t['maintainer']} changes it; push a branch and open a PR.")
@@ -283,10 +336,33 @@ def python_target(words: list[str]) -> tuple[str, str]:
     return "", words[i] if i < len(words) else ""
 
 
+def python_tree(words: list[str], cwd: Path) -> dict | None:
+    """The code tree a python, pytest or uv call runs in: cwd's, or one a path argument or --directory names."""
+    paths = []
+    for prev, w in zip(words, words[1:]):
+        flag, eq, value = w.partition("=")
+        if prev in TREE_FLAGS or not w.startswith("-"):
+            paths.append(w)
+        elif eq and flag in TREE_FLAGS:
+            paths.append(value)
+    tree = code_tree(cwd)
+    for raw in paths:
+        if tree:
+            break
+        try:
+            path = local_path(cwd, raw)
+            if path.exists():
+                tree = code_tree(path if path.is_dir() else path.parent)
+        except (OSError, ValueError):  # inline code isn't a path
+            pass
+    return tree
+
+
 def python_problem(words: list[str], exe: str, command: str, assigned: dict[str, str], cwd: Path,
-                   package: str) -> bool:
+                   tree: dict) -> bool:
     """Whether this python, pytest or uv call in a target's code tree should go through swarms.py run."""
-    if exe not in ("python", "python3", "py"):
+    package = tree["code"]["package"]
+    if exe not in ("python", "py"):
         return True  # pytest, uv and uvx run the tree's code
     kind, target = python_target(words)
     if kind == "-m":
@@ -296,8 +372,12 @@ def python_problem(words: list[str], exe: str, command: str, assigned: dict[str,
     script = re.sub(r"\$\{?(\w+)\}?", lambda m: assigned.get(m.group(1), m.group(0)), target)
     if Path(script).name == "swarms.py" or target in ("$T", "${T}"):
         return False
-    try:  # a script that can be read and doesn't import swarms is fine
-        return bool(imports(package).search(local_path(cwd, script).read_text(encoding="utf-8", errors="replace")))
+    path = local_path(cwd, script)
+    top = run_git(path.parent, "rev-parse", "--show-toplevel")
+    if top and code_tree(path.parent) is tree:
+        return True  # a script of the tree's own, such as api/api.py, runs its code even without importing it
+    try:  # a script elsewhere that can be read and doesn't import the package is fine
+        return bool(imports(package).search(path.read_text(encoding="utf-8", errors="replace")))
     except OSError:
         return True
 
@@ -305,7 +385,7 @@ def python_problem(words: list[str], exe: str, command: str, assigned: dict[str,
 def check(command: str, cwd: Path) -> str:
     """The reason to block this command, or '' to allow it."""
     parsed = segments(command)
-    pushes = sum(1 for w, _ in parsed if is_push(strip_env(w)[1], cwd))
+    pushes = sum(1 for w, _ in parsed if is_push(unwrap(w)[1], cwd))
     # The override counts only as an unquoted comment on the call's one push.
     override = pushes == 1 and OVERRIDE.search(command)
     ps_env: dict[str, str] = {}
@@ -315,12 +395,17 @@ def check(command: str, cwd: Path) -> str:
             name, _, value = " ".join(words)[5:].partition("=")
             ps_env[name.strip().upper()] = value.strip()
             continue
-        env, words = strip_env(words)
+        env, words = unwrap(words)
         if not words:
             assigned.update(env)  # NAME=value on its own sets a shell variable for later commands
             continue
         env = {**ps_env, **env}
-        exe = Path(words[0]).name.lower().removesuffix(".exe")
+        exe = exe_name(words[0])
+        if exe in SHELLS and "-c" in words[1:-1]:  # bash -c '<script>': check the script
+            reason = check(words[words.index("-c") + 1], cwd)
+            if reason:
+                return reason
+            continue
         if exe in ("cd", "set-location", "pushd", "sl") and len(words) > 1:
             cwd = local_path(cwd, words[1])
             continue
@@ -329,7 +414,7 @@ def check(command: str, cwd: Path) -> str:
             if sub == "stash" and rest[:1] not in (["list"], ["show"]):
                 return "git stash is shared with other sessions (AGENTS.md). Commit to a temporary branch instead."
             if not read_only(sub, rest) and is_main_clone(where):
-                return (f"git {sub} in the swarms main clone {where}. Other sessions and scheduled jobs share it; "
+                return (f"git {sub} in the main clone {where}. Other sessions and scheduled jobs share it; "
                         "run only fetch and worktree there, and work in a worktree (AGENTS.md).")
             reason = sub == "push" and default_branch_push(where, rest)
             if reason:
@@ -342,20 +427,21 @@ def check(command: str, cwd: Path) -> str:
                 if not (override and "budget-override:" in comment):
                     failures = push_gate(where, pushed["name"])
                     if failures:
-                        return ("The commits fail the swarms checks, so this push is blocked. Fix the lines named "
+                        return ("The commits fail the test-budget or style check, so this push is blocked. Fix the lines named "
                                 "below, commit and push again. In a full stop run that will explain a test-budget "
                                 "failure in the approval question, end the push with "
                                 "`# budget-override: <reason>`.\n\n" + failures)
-        elif exe in PYTHONS and (tree := code_tree(cwd)):
-            if python_problem(words, exe, command, assigned, cwd, tree["code"]["package"]):
+        elif exe in PYTHONS and (tree := python_tree(words, cwd)):
+            if python_problem(words, exe, command, assigned, cwd, tree):
                 return (f"Run {tree['code']['label']} code through `swarms.py run --tree <tree> -- <command>` "
                         "(verify-swarms). It turns telemetry off, blanks the API keys and checks that "
                         f"{tree['code']['package']} imports from the tree under test.")
         elif exe == "gh" and len(words) >= 3:
-            area, verb = words[1], words[2]
-            if (area, verb) == ("pr", "merge") and targets_swarms(words, env, cwd):
-                return "Kye is the only one who merges swarms and swarms docs PRs (AGENTS.md)."
-            if (area, verb) in (("pr", "create"), ("issue", "create")) and targets_swarms(words, env, cwd):
+            area, verb = gh_api_call(words) if words[1] == "api" else (words[1], words[2])
+            if (area, verb) == ("pr", "merge") and (words[1] == "api" or targets_swarms(words, env, cwd)):
+                return "Kye is the only one who merges PRs on the target repos (AGENTS.md)."
+            if (area, verb) in (("pr", "create"), ("issue", "create")) and (
+                    words[1] == "api" or targets_swarms(words, env, cwd)):
                 return (f"gh {area} create on a target repo skips the approval checks. Use "
                         "`swarms.py publish` for PRs and `swarms.py open-issue` for issues.")
     return ""

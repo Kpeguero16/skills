@@ -110,6 +110,21 @@ class ApiPublish(unittest.TestCase):
         (self.task / "pr_body.md").write_text(PR_1185["body"].replace("Closes #1172", "") + "\n", encoding="utf-8")
         self.assertTrue(any("closes no issue" in f for f in self.fails()))
 
+    def test_check_wants_a_docs_line_and_the_issue_link_in_the_first_lines(self):
+        body = PR_1185["body"]
+        for text, want in ((body.replace("Docs: checked", "Checked"), "no Docs line"),
+                           (body.replace("Closes #1172\n", "") + "\nCloses #1172", "in its first 3 lines"),
+                           (body.replace("Closes #1172", "Fixes #1172"), "closes no issue")):
+            (self.task / "pr_body.md").write_text(text + "\n", encoding="utf-8")
+            self.assertTrue(any(want in f for f in self.fails()), (want, self.fails()))
+
+    def test_an_improvement_may_take_the_performance_label(self):
+        self.manifest["prs"][0]["labels"] = ["performance", "errors"]
+        (self.task / "pr_title.txt").write_text(PR_1185["title"].replace("CLEANUP", "IMPROVEMENT"), encoding="utf-8")
+        self.assertEqual(self.fails(), [])
+        self.manifest["prs"][0]["labels"] = ["performance", "enhancement", "errors"]
+        self.assertTrue(any("and no other category" in f for f in self.fails()))
+
     def test_check_fails_a_disclosure_line_without_the_model_id(self):
         body = PR_1185["body"].replace("(Claude Opus 5.5, claude-opus-5-5)", "(Claude Opus 5.5)")
         (self.task / "pr_body.md").write_text(body + "\n", encoding="utf-8")

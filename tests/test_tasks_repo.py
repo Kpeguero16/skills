@@ -49,6 +49,8 @@ class TasksRepo(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SWARMS_TASKS": "", "HOME": str(self.base), "USERPROFILE": str(self.base)}):
             self.assertEqual(swarms.tasks_dir(), self.base / "Documents/Programming/swarms-tasks")
             self.assertEqual(swarms.main(["ledger", "add", "--item", "x"]), 1)  # no clone there, and none made
+            with mock.patch("sys.stdout"), mock.patch("sys.stderr"):  # reads fail too, not an empty ledger
+                self.assertEqual(swarms.main(["ledger", "stats", "--repo", "all"]), 1)
             self.assertFalse(swarms.tasks_dir().exists())
 
     def test_two_clones_writing_at_once_both_keep_their_rows(self):
@@ -87,10 +89,23 @@ class TasksRepo(unittest.TestCase):
             self.assertEqual([(r["item"], r["state"], r["reason"]) for r in rows],
                              [("a", "merged", "split it"), ("pc pick", "", "")])
             swarms.ledger_upsert(rows, pr="The-Swarm-Corporation/swarms-api#7", item="b")
+            rows[1]["target"] = "framework"  # stamped before its API PR existed
+            rows[1]["pr"] = "The-Swarm-Corporation/swarms-api#8"
         mine = swarms.read_ledger(root / "ledger/mac.tsv")
-        self.assertEqual([(r["item"], r["target"]) for r in mine], [("a", "framework"), ("pc pick", "framework"), ("b", "api")])
+        self.assertEqual([(r["item"], r["target"]) for r in mine], [("a", "framework"), ("pc pick", "api"), ("b", "api")])
         self.assertEqual(mine[0]["updated"], "2026-12-02T00:00Z")  # unchanged rows keep their stamp
         self.assertEqual(git(self.clone("check"), "log", "-1", "--format=%s").strip(), "test")
+
+    def test_a_tracked_file_that_grows_past_the_cap_keeps_its_committed_copy(self):
+        root = self.clone("mac")
+        (root / "run.log").write_text("small", encoding="utf-8")
+        swarms.commit_all(root, "log")
+        (root / "run.log").write_text("x" * 50, encoding="utf-8")
+        with mock.patch.object(swarms, "TASKS_MAX_BYTES", 10), mock.patch("sys.stderr"):
+            self.assertFalse(swarms.commit_all(root, "grew"))
+            self.assertFalse(swarms.commit_all(root, "again"))
+        self.assertEqual(git(root, "show", "HEAD:run.log"), "small")
+        self.assertEqual(git(root, "status", "--porcelain"), "")  # so a rebase isn't blocked
 
     def test_status_pushes_its_json_to_the_tasks_repo(self):
         self.clone("mac")

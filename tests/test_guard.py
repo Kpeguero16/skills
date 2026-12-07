@@ -161,6 +161,12 @@ class ApiGuard(unittest.TestCase):
         self.assertIn("publish", guard.check("gh pr create -R The-Swarm-Corporation/Swarms-API --fill", self.bare))
         self.assertIn("open-issue", guard.check("gh issue create -t x", self.docs))
         self.assertIn("publish", guard.check("gh pr create --fill", self.wt))
+        api = "repos/The-Swarm-Corporation/Swarms-API"
+        self.assertIn("publish", guard.check(f"gh api -X POST {api}/pulls -f title=x", self.bare))
+        self.assertIn("open-issue", guard.check(f"gh api /{api}/issues -f title=x", self.bare))  # -f means POST
+        self.assertIn("merges", guard.check(f"gh api --method=PUT {api}/pulls/3/merge", self.bare))
+        self.assertEqual(guard.check(f"gh api -X PATCH {api}/pulls/3 -F body=@b.md", self.bare), "")
+        self.assertEqual(guard.check(f"gh api {api}/issues", self.bare), "")
 
     def test_push_to_the_default_branch(self):
         override, blocked = "  # budget-override: why", "default branch"
@@ -168,6 +174,8 @@ class ApiGuard(unittest.TestCase):
         self.assertIn(blocked, guard.check("git push -o ci.skip upstream +HEAD:refs/heads/main" + override, self.wt))
         self.assertIn(blocked, guard.check("git -C wt push git@github.com:The-Swarm-Corporation/Swarms-API main",
                                            self.wt.parent))
+        for spec in ("HEAD:heads/main", ":main", "+HEAD:heads/main"):  # git resolves each to main
+            self.assertIn(blocked, guard.check(f"git push upstream {spec}" + override, self.wt), spec)
         self.assertIn(blocked, guard.check("git push origin --delete main", self.docs_wt))
         self.assertIn(blocked, guard.check("git push --all origin", self.docs_wt))
         self.assertEqual(guard.check("git push origin dev", self.docs_wt), "")
@@ -181,6 +189,13 @@ class ApiGuard(unittest.TestCase):
             self.assertIn("swarms.py run", guard.check("python -m uvicorn api.api:app", tree))
             self.assertEqual(guard.check('python -c "import apispec, json"', tree), "")
             self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {tree} -- pytest tests/unit", tree), "")
+            for command in ("python3.12 -m pytest tests/unit", "env -u X python -m pytest", "timeout 600 pytest -q",
+                            "bash -c 'pytest -q'", "nice -n 5 pytest", "fastapi run api/api.py",
+                            "gunicorn api.api:app", "python api/deductions_utils.py"):
+                self.assertIn("swarms.py run", guard.check(command, tree), command)
+        for command in (f"pytest {self.bare}/api", f"uv run --directory {self.bare} pytest", f"pytest --rootdir={self.bare}"):
+            self.assertIn("swarms.py run", guard.check(command, self.docs), command)
+        self.assertEqual(guard.check(f"python3 -m json.tool {self.bare}/api/deductions_utils.py", self.docs), "")
 
 
 if __name__ == "__main__":
