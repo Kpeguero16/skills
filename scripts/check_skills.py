@@ -5,13 +5,19 @@
 - Invocation: `disable-model-invocation: true` and agents/openai.yaml's `allow_implicit_invocation: false` agree.
 - Links: every `../<skill>/<path>` a skill names exists in this repo, down to the file.
 - CLI: every swarms.py call in backticks or a code block names a real command, subcommand and flags.
-- Writing, for skills written here: no em dashes, en dashes, curly quotes or unslop rule 7 words.
+- Writing, for skills written here, the README, the instruction files, DECISIONS.md and GLOSSARY.md: no em
+  dashes, en dashes, curly quotes or unslop rule 7 words.
   A skill folder with its own LICENSE is someone else's (unslop, Theo's tstack copies) and keeps its upstream text.
+- Upstream guidance, for skills written here, the README and the instruction files: no copy of the title type
+  to label table, a labels line with values or placeholders, a formatter setting with its value, the
+  disclosure line or commit trailer with its text, or the API's docs wording. The profiles and checks own
+  those. Naming one in backticks, such as the `Labels:` line or `--line-length`, is fine.
 - The README's skill table lists every skill.
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.util
 import re
 import sys
@@ -122,6 +128,31 @@ def cli_errors(rel: str, body: str, parser: argparse.ArgumentParser) -> list[str
     return errors
 
 
+@functools.cache
+def upstream_patterns() -> list[tuple[re.Pattern, str]]:
+    """Built on first use, so a broken profile fails the skills check and not every import of this module."""
+    pairs = sorted({(t, label) for p in swarms.load_profiles().values() for t, labels in p["title_types"].items()
+                    for label in ([labels] if isinstance(labels, str) else labels)})
+    pair = "|".join(rf"\b{t}\b[`\s|,]{{1,6}}(?:is\s+)?`?{label}\b`?" for t, label in pairs)
+    # One pair in a table row, a pair with the label in backticks, or two pairs in a row, is the table.
+    # A lone pair in prose ("a FIX bug report") is not.
+    marked = "|".join(rf"\b{t}\b`?\s*\|\s*`?{label}\b|\b{t}\b[`\s|,]{{1,6}}(?:(?:is|are)\s+)?`{label}`"
+                      for t, label in pairs)
+    return [
+        (re.compile(rf"{marked}|(?:{pair})[\s|,;]+(?:and\s+)?(?:{pair})"), "restates the title type to label table"),
+        (re.compile(r"Labels\s*:\s*[<\w]"), "restates the labels line"),
+        (re.compile(r"--line-length[\s=]+\d|line-length\s*=\s*\d|\s-l\s*\d"), "restates a formatter setting"),
+        (re.compile(r"Generated with\s*\[?[A-Z]|(?i:Co-Authored-By):\s*[^\s`]"), "restates the disclosure line"),
+        (re.compile(r"Docs: checked"), "restates the docs rule"),
+    ]
+
+
+def upstream_errors(rel: str, body: str) -> list[str]:
+    """Lines that copy Kye's upstream guidance, which the profiles and checks own instead."""
+    return [f"{rel}:{n}: {msg}; point to `swarms.py rules`, the profile or the check"
+            for n, line in enumerate(body.splitlines(), 1) for pattern, msg in upstream_patterns() if pattern.search(line)]
+
+
 def main() -> int:
     errors: list[str] = []
     sizes = []
@@ -156,15 +187,19 @@ def main() -> int:
             errors.extend(cli_errors(rel, body, parser))
             if (skill / "LICENSE").exists():
                 continue
+            errors.extend(upstream_errors(rel, body))
             for line, msg in swarms.lint_text(body, vocabulary=vocabulary):
                 errors.append(f"{rel}:{line}: {msg}")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for name in names:
         if f"`{name}`" not in readme:
             errors.append(f"README.md: the skill table doesn't list `{name}`")
-    for doc in ("README.md", "AGENTS.md", "global/AGENTS.md", "swarms/RULES.md"):
-        errors.extend(cli_errors(doc, (ROOT / doc).read_text(encoding="utf-8"), parser))
-        for line, msg in swarms.lint_text((ROOT / doc).read_text(encoding="utf-8"), vocabulary=vocabulary):
+    for doc in ("README.md", "AGENTS.md", "global/AGENTS.md", "swarms/RULES.md", "swarms/DECISIONS.md", "GLOSSARY.md"):
+        body = (ROOT / doc).read_text(encoding="utf-8")
+        errors.extend(cli_errors(doc, body, parser))
+        if not doc.endswith(("DECISIONS.md", "GLOSSARY.md")):  # these record what Kye said, and name its terms
+            errors.extend(upstream_errors(doc, body))
+        for line, msg in swarms.lint_text(body, vocabulary=vocabulary):
             errors.append(f"{doc}:{line}: {msg}")
 
     for size, name in sorted(sizes, reverse=True):

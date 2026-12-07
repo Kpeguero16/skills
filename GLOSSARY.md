@@ -82,7 +82,7 @@ The one thread that carries an item through both gates.
 ### Where the records live
 
 **Tasks root**:
-The one folder outside every clone that holds reports, briefs, PR text and the ledger for all targets.
+The clone of the private repo `Kpeguero16/swarms-tasks`, one per machine, that holds the reports, leads, item specs, PR text, evidence and ledger for all targets.
 _Avoid_: tasks folder (the old one inside the swarms clone)
 
 **Ledger**:

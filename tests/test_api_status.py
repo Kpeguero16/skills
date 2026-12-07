@@ -103,3 +103,19 @@ class Doctor(unittest.TestCase):
         self.assertIn(f"FAIL {API}: no clone at {t / 'no'} (set SWARMS_API_REPO)", lines)
         self.assertIn(f"PASS The-Swarm-Corporation/swarms-api-docs: clone {t / 'docs'}, remotes "
                       "origin=https://github.com/The-Swarm-Corporation/swarms-api-docs.git", lines)
+
+    def test_doctor_passes_a_missing_docs_clone_that_the_target_never_uses(self):
+        fake = lambda *args, **kwargs: {"resources": {"core": {"remaining": 999}, "graphql": {"remaining": 999}}} \
+            if args[:2] == ("api", "rate_limit") else swarms.USER
+        with tempfile.TemporaryDirectory() as tmp:
+            no = str(Path(tmp) / "no")
+            env = {"SWARMS_TASKS": tmp, "SWARMS_REPO": no, "SWARMS_DOCS_REPO": no, "SWARMS_API_REPO": no,
+                   "SWARMS_API_DOCS_REPO": no}
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env), mock.patch.object(swarms, "gh", fake), \
+                    mock.patch.object(swarms, "SKILLS_DIR", Path(tmp) / "skills"), redirect_stdout(out):
+                swarms.main(["doctor", "--target", "framework"])
+        lines = out.getvalue().splitlines()
+        self.assertIn(f"FAIL The-Swarm-Corporation/swarms-framework-docs: no clone at {no} (set SWARMS_DOCS_REPO)", lines)
+        self.assertIn("PASS The-Swarm-Corporation/swarms-api-docs: no clone, and the api target needs none "
+                      "(its docs changes go through gh)", lines)

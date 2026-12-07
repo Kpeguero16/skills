@@ -96,6 +96,17 @@ class TasksRepo(unittest.TestCase):
         self.assertEqual(mine[0]["updated"], "2026-12-02T00:00Z")  # unchanged rows keep their stamp
         self.assertEqual(git(self.clone("check"), "log", "-1", "--format=%s").strip(), "test")
 
+    def test_the_union_prefers_the_later_state_between_unstamped_copies(self):
+        for first, second in ((0, 1), (1, 0)):  # in either read order
+            copies = [[{"pr": "kyegomez/swarms#5", "state": "open"}],
+                      [{"pr": "kyegomez/swarms#5", "state": "closed", "closed": "2026-12-03"}]]
+            row, = swarms.ledger_union([copies[first], copies[second]])
+            self.assertEqual((row["state"], row["closed"]), ("closed", "2026-12-03"))
+        old = [{"pr": "kyegomez/swarms#6", "state": "closed", "closed": "2026-12-01", "reason": "old"}]
+        new = [{"pr": "kyegomez/swarms#6", "state": "closed", "closed": "2026-12-04", "reason": "new"}]
+        self.assertEqual(swarms.ledger_union([new, old])[0]["reason"], "new")
+        self.assertEqual(swarms.ledger_union([old, new])[0]["reason"], "new")
+
     def test_the_union_keeps_picks_of_the_same_issue_number_on_two_targets_apart(self):
         root = self.clone("mac")
         swarms.write_ledger(root / "ledger/pc.tsv", [{"item": "api pick", "source": "issue #12", "target": "api"}])

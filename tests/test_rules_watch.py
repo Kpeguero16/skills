@@ -92,7 +92,7 @@ class RulesWatch(unittest.TestCase):
         task = Path(self.tmp.name, "task")
         task.mkdir()
         (task / "t.txt").write_text("[FIX][a][b]\n", encoding="utf-8")
-        (task / "b.md").write_text("Labels: bug, ai-generated\n\nCloses #1.\n\n🤖 Generated with Claude Code\n", encoding="utf-8")
+        (task / "b.md").write_text("Labels: bug, ai-generated\n\nCloses #1.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         (task / "publish.json").write_text(json.dumps({"target": "framework", "prs": [
             {"id": "framework", "repo": CODE, "head": "Kpeguero16:fix", "sha": "a" * 40, "title": "t.txt", "body": "b.md"}]}))
         fake = upstream("# Rules\n\nLabels: list every label.\n")
