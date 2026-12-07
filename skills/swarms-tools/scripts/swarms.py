@@ -369,10 +369,6 @@ def discord_messages(groups: dict[str, list[dict]], limit: float = DISCORD_LIMIT
     return messages + (["\n".join(lines)] if lines else [])
 
 
-def discord_message(groups: dict[str, list[dict]]) -> str:
-    return "".join(discord_messages(groups, float("inf")))
-
-
 # ---------------------------------------------------------------- lint
 
 
@@ -544,9 +540,11 @@ def search_prs(*filters: str, fields: str = "url,number,title,createdAt,state,re
 
 
 def report_repos() -> list[str]:
-    """Every target's code and docs repo, the default target first: the order of the Discord list and the standup."""
+    """Every target's code repo, and its docs repo when it takes docs PRs, the default target first:
+    the order of the Discord list and the standup. A docs-impact target's docs change comes as an issue."""
     names = [DEFAULT_TARGET] + [n for n in PROFILES if n != DEFAULT_TARGET]
-    return [PROFILES[n][side]["repo"] for n in names for side in ("code", "docs")]
+    return [PROFILES[n][side]["repo"] for n in names for side in ("code", "docs")
+            if side == "code" or PROFILES[n]["docs_rule"] != "docs-impact"]
 
 
 def prs_on_day(day: dt.date) -> dict[str, list[dict]]:
@@ -901,7 +899,7 @@ def lead_slots(found: dict[str, int], total: int = 10) -> tuple[dict[str, int], 
     reserved = {t: total * MIX_GOAL.get(t, 0) // goal for t in found}
     reserved[max(reserved, key=lambda t: MIX_GOAL.get(t, 0))] += total - sum(reserved.values())
     slots = {t: min(n, reserved[t]) for t, n in found.items()}
-    notes = [f"{t} had {found[t]} real lead{'s' * (found[t] != 1)} for its {reserved[t]} slots."
+    notes = [f"{t} had {found[t]} real lead{'s' * (found[t] != 1)} for its {reserved[t]} slot{'s' * (reserved[t] != 1)}."
              for t in found if found[t] < reserved[t]]
     spare = total - sum(slots.values())
     for t in sorted(found, key=lambda t: -MIX_GOAL.get(t, 0)):
@@ -2056,8 +2054,6 @@ def cleanup(run: Path) -> list[str]:
 PLACEHOLDER = re.compile(r"<(?!https?://|!--)(?:[A-Z]|model|url|link|number|date|sha|n|m|[^<>\n]*\s[^<>\n]*)>")
 REF = re.compile(r"\{\{(\w+)\.(url|number)\}\}")
 # Kye asked on 2026-11-20 for an issue behind every PR, so people can see what's being worked on.
-# A docs-impact target's code PR says what its change means for the docs, in a Docs section or line.
-DOCS_LINE = re.compile(r"(?im)^\s*(?:#{1,6}\s*|\*\*)?Docs\b")
 # A disclosure line that names the model ends with "(<model name>, <model id>)".
 MODEL_ID = re.compile(r"\([^(),]+,\s*[a-z0-9][a-z0-9._-]*\)\s*$")
 # Repo permissions that may set labels on an issue or a PR.
@@ -2133,11 +2129,18 @@ def approved_files(m: dict) -> list[str]:
     return list(dict.fromkeys(files))
 
 
-def missing_from_question(task: Path, m: dict, question: str) -> list[str]:
-    """The titles and bodies the text gate question didn't show in full."""
+def khalils_answer(question_file: str | None, texts: dict[str, str], answer: str | None) -> tuple[str, str]:
+    """The question Khalil saw and his reply, word for word. Refuses a question that doesn't show every
+    text in full, ignoring whitespace, or an empty reply: only Khalil approves what goes public."""
+    question = Path(question_file).read_text(encoding="utf-8") if question_file and Path(question_file).is_file() else ""
     flat = lambda text: " ".join(text.split())
-    return [name for pr in m["prs"] for name in (pr["title"], pr["body"])
-            if flat((task / name).read_text(encoding="utf-8")) not in flat(question)]
+    unseen = [name for name, text in texts.items() if flat(text) not in flat(question)]
+    if unseen:
+        raise SystemExit(f"FAIL the --question file doesn't show {', '.join(unseen)} in full; "
+                         "the question Khalil answers must show every text it approves")
+    if not clean_cell(answer):
+        raise SystemExit("FAIL --answer must hold Khalil's reply to that question, word for word")
+    return question, clean_cell(answer)
 
 
 def texts(pr: dict) -> list[str]:
@@ -2186,7 +2189,7 @@ def issue_checks(task: Path, m: dict) -> list[str]:
             else:
                 lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
                              "or Part of #N for one PR of a split")
-            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not DOCS_LINE.search(read(name)):
+            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not docs_sections(read(name)):
                 lines.append(f"FAIL [{pr['id']}] {name} has no Docs line: list the docs pages to change, "
                              "or write 'Docs: checked, no update needed'")
     if len(numbers) > 1:
@@ -2618,7 +2621,8 @@ def cmd_discord(a):
         print(message if i == 1 else f"\n----- message {i} of {len(messages)} -----\n{message}")
     sizes = " and ".join(str(len(m)) for m in messages)
     split = f"{len(messages)} messages, " if len(messages) > 1 else ""
-    print(f"\n# {split}{sizes} characters. {counts}. Day's mix: {mix}", file=sys.stderr)
+    over = " OVER THE LIMIT, shorten the longest title." if max(map(len, messages)) >= DISCORD_LIMIT else ""
+    print(f"\n# {split}{sizes} characters.{over} {counts}. Day's mix: {mix}", file=sys.stderr)
     return 0
 
 
@@ -3284,17 +3288,12 @@ def cmd_publish(a):
         missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
         if missing:
             raise SystemExit(f"FAIL missing {', '.join(missing)}")
-        question = Path(a.question).read_text(encoding="utf-8") if a.question and Path(a.question).is_file() else ""
-        unseen = missing_from_question(task, m, question)
-        if unseen:
-            raise SystemExit(f"FAIL the --question file doesn't show {', '.join(unseen)} in full; "
-                             "the text gate question must show every title and body")
-        if not clean_cell(a.answer):
-            raise SystemExit("FAIL --answer must hold Khalil's reply to the text gate question, word for word")
+        texts = {name: (task / name).read_text(encoding="utf-8") for pr in m["prs"] for name in (pr["title"], pr["body"])}
+        question, answer = khalils_answer(a.question, texts, a.answer)
         (task / GATE_QUESTION).write_text(question, encoding="utf-8")
         raw = json.loads((task / "publish.json").read_text(encoding="utf-8"))
         raw.pop("approved_by", None)
-        raw["approval"] = {"question": GATE_QUESTION, "answer": clean_cell(a.answer)}  # hashed with the manifest
+        raw["approval"] = {"question": GATE_QUESTION, "answer": answer}  # hashed with the manifest
         (task / "publish.json").write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
         lines = [f"{sha256(task / f)}  {f}" for f in approved_files(load_manifest(task))]
         (task / "approved.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -3317,13 +3316,8 @@ def open_draft(draft: Path, repo: str, labels: list[str]) -> tuple[list[str], st
     # A draft holds the title on its first line, after an optional "# ", then the body.
     title, _, body = draft.read_text(encoding="utf-8").partition("\n")
     title, body = title.removeprefix("# ").strip(), body.strip() + "\n"
-    fails = [] if title.startswith("[") else ["the first line must be the [TYPE][Symbol][Description] title"]
-    holes = sorted(set(PLACEHOLDER.findall(strip_code(f"{title}\n{body}"))))
-    if holes:
-        fails.append(f"still has placeholders: {' '.join(holes)}")
-    problem = disclosure_problem(body, line_start=True)
-    if problem:
-        fails.append(problem)
+    fails = ([] if title.startswith("[") else ["the first line must be the [TYPE][Symbol][Description] title"]) \
+        + draft_problems(draft)
     if labels and fails == []:
         # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
         if not can_label(repo):
@@ -3356,32 +3350,42 @@ def cmd_open_issue(a):
 # A docs-impact target takes no docs PR with the code PR. Its PR body names the docs pages to change,
 # and after the merge one docs issue per PR asks for them, opened only on Khalil's approval.
 
-# "no docs-repo update is needed", "no hand-written page changes", or a section that starts "None."
+# A docs-impact target's code PR says what its change means for the docs, in a Docs section or line.
+# A section that starts "no docs-repo update is needed", "no hand-written page changes", "None" or "N/A".
 NO_DOCS_UPDATE = re.compile(r"\bno (?:[\w-]+ ){0,2}(?:update|change)s? (?:is |are )?needed\b"
-                            r"|\bno (?:[\w-]+ ){0,2}pages? (?:changes|needs)\b|^\W*none\b", re.I)
+                            r"|\bno (?:[\w-]+ ){0,2}pages? (?:changes|needs)\b|^\W*(?:none|n/?a)\b", re.I)
 # A Docs heading or line: "## Docs", "Docs impact:", "**Docs**:", but not "Docs only: no code changed".
 DOCS_SECTION = re.compile(r"^\s*(?:#{1,6}\s*|\*\*)?Docs(?: impact)?\b(?:\*\*)?\s*(?:[:(]|$)", re.I)
+DOCS_LABEL = re.compile(r"^\s*(?:\*\*)?Docs(?: impact)?\s*:?\s*(?:\*\*)?\s*:?\s*", re.I)
+HEADING = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*]+\*\*:?\s*$)")  # a "#" heading, or a line that is only bold text
 DOCS_PAGE = re.compile(r"[\w./-]+\.mdx?\b")
 DOCS_ISSUE_DAYS = 7  # merges this recent get a draft; older ones were drafted by an earlier status
 DOCS_ISSUES = "docs-issues"  # the folder under the tasks root
 
 
-def docs_impact(body: str) -> str:
-    """What an API PR body's Docs sections or lines ask of the docs, or "" when they say no update is needed."""
+def docs_sections(body: str) -> list[str]:
+    """The text of each Docs section or line in a PR body: a "## Docs" or "**Docs**" heading up to the next
+    heading, or a "Docs:" line and the list or indented lines under it. publish check wants one."""
     lines, found = body.splitlines(), []
     for start in (i for i, line in enumerate(lines) if DOCS_SECTION.match(line)):
-        heading = lines[start].lstrip().startswith("#")
-        first = "" if heading else re.sub(r"^\W*Docs(?: impact)?\W*", "", lines[start], flags=re.I).strip()
-        section = [first] if first else []
+        heading = bool(HEADING.match(lines[start]))
+        section = [] if heading else [DOCS_LABEL.sub("", lines[start]).strip()]
         for line in lines[start + 1:]:
-            if line.strip().startswith(ROBOT_LINE) or (line.lstrip().startswith("#") if heading else
+            if line.strip().startswith(ROBOT_LINE) or (HEADING.match(line) if heading else
                                                        not re.match(r"\s+\S|\s*(?:[-*]|\d+\.)\s", line)):
                 break
             section.append(line)
         text = "\n".join(section).strip()
-        if text and not NO_DOCS_UPDATE.search(text):
+        if text:
             found.append(text)
-    return "\n".join(found)
+    return found
+
+
+def docs_impact(body: str) -> str:
+    """What a PR body's Docs sections ask of the docs, or "" when each says no update is needed.
+    Only a section's first sentence can say so: "Update pricing.mdx. No other page changes needed." asks."""
+    return "\n".join(text for text in docs_sections(body)
+                     if not NO_DOCS_UPDATE.search(re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0]))
 
 
 def docs_issue_names_pr(issue: dict, repo: str, number: int) -> bool:
@@ -3398,14 +3402,16 @@ def related_issues(issues: list[dict], pages: str) -> list[str]:
 
 
 def docs_issue_draft(p: dict, pages: str, model: str) -> str:
+    """A WARP title whose description, left for the drafting agent, says what the pages should say,
+    not what the code PR changed. The body names the PR, which is how a rerun finds the issue."""
     parts = re.match(r"\[[^\]]+\]\[([^\]]+)\]\[(.+)\]\s*$", p["title"])
-    symbol, what = parts.groups() if parts else ("", p["title"])
+    symbol = parts.group(1) if parts else ""
     area = next((label["name"] for label in p.get("labels") or [] if label["name"] in AREAS), symbol or "API")
     merged = parse_ts(p["mergedAt"]).astimezone().date()
-    return (f"# [Docs][{area}][{what}] (tracks API #{p['number']})\n\n"
+    return (f"# [DOCS][{area}][<what the pages should say, in the imperative>]\n\n"
             f"## API change\n\n{SWARMS}#{p['number']} merged on {merged}: {p['title']}\n\n"
             f"## Pages to update\n\n{pages}\n\n"
-            "## New behaviour\n\n<what a reader of these pages sees now, from the PR body>\n\n"
+            "## New behavior\n\n<what a reader of these pages sees now, from the PR body>\n\n"
             f"{ROBOT_LINE} [Claude Code](https://claude.com/claude-code) ({model})\n")
 
 
@@ -3416,7 +3422,7 @@ def docs_issue_states(root: Path) -> list[tuple[Path, dict]]:
 def draft_docs_issues(model: str, days: int) -> list[str]:
     """Draft one docs issue per merged PR of a docs-impact target whose body names docs pages."""
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
-    lines = []
+    lines, before = [], next(n for n, prof in PROFILES.items() if prof is TARGET)
     with tasks_write("docs issue drafts") as root:
         for name in [n for n, prof in PROFILES.items() if prof["docs_rule"] == "docs-impact"]:
             use_target(name)
@@ -3439,6 +3445,7 @@ def draft_docs_issues(model: str, days: int) -> list[str]:
                                              "reuse": reuse and reuse["url"], "related": related_issues(issues, pages),
                                              "approved": None, "issue": None, "linked": False}, indent=1),
                                  encoding="utf-8")
+        use_target(before)
         for f, st in docs_issue_states(root):
             if not st["linked"] and not st.get("dropped"):
                 todo = f"comment on {st['reuse']}" if st["reuse"] else "new issue"
@@ -3458,28 +3465,41 @@ def load_docs_issue(root: Path, ident: str) -> tuple[Path, dict, Path]:
     return f, st, f.with_suffix(".md")
 
 
-def approve_docs_issue(root: Path, ident: str, reuse: str | None) -> str:
-    f, st, draft = load_docs_issue(root, ident)
+def draft_problems(draft: Path) -> list[str]:
+    """What keeps an issue draft from opening: a placeholder, or a disclosure line the target refuses."""
     text = draft.read_text(encoding="utf-8")
-    problems = [p for p in (disclosure_problem(text, line_start=True),) if p]
     holes = sorted(set(PLACEHOLDER.findall(strip_code(text))))
-    if holes:
-        problems.append(f"still has placeholders: {' '.join(holes)}")
+    return [p for p in (disclosure_problem(text, line_start=True),
+                        holes and f"still has placeholders: {' '.join(holes)}") if p]
+
+
+def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question: str | None,
+                        answer: str | None) -> list[str]:
+    """Record Khalil's approval of drafts: the question that showed them in full and his reply."""
+    drafts = {ident: load_docs_issue(root, ident)[2] for ident in ids}
+    problems = [f"FAIL {draft} {p}" for draft in drafts.values() for p in draft_problems(draft)]
     if problems:
-        raise SystemExit("\n".join(f"FAIL {draft} {p}" for p in problems))
-    if reuse is not None:  # Khalil picked an issue to reuse, or "" for a new one
-        st["reuse"] = reuse or None
-    st["approved"] = sha256(draft)
-    f.write_text(json.dumps(st, indent=1), encoding="utf-8")
-    return f"APPROVED {ident} -> {'comment on ' + st['reuse'] if st['reuse'] else 'new issue'}"
+        raise SystemExit("\n".join(problems))
+    shown, answer = khalils_answer(question, {str(d): d.read_text(encoding="utf-8") for d in drafts.values()}, answer)
+    out = []
+    for ident in ids:
+        f, st, draft = load_docs_issue(root, ident)
+        f.with_suffix(".question.md").write_text(shown, encoding="utf-8")
+        if reuse is not None:  # Khalil picked an issue to reuse, or "" for a new one
+            st["reuse"] = reuse or None
+        st["approved"] = sha256(draft)
+        st["approval"] = {"question": f.with_suffix(".question.md").name, "answer": answer}
+        f.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        out.append(f"APPROVED {ident} -> {'comment on ' + st['reuse'] if st['reuse'] else 'new issue'}")
+    return out
 
 
 def open_docs_issue(root: Path, ident: str) -> list[str]:
     """Open an approved draft, or comment it on the issue it reuses, then link the issue from the PR body."""
     f, st, draft = load_docs_issue(root, ident)
-    if not st["approved"] or st["approved"] != sha256(draft):
+    if not st["approved"] or st["approved"] != sha256(draft) or not (st.get("approval") or {}).get("answer"):
         return [f"FAIL {ident} {'changed after' if st['approved'] else 'has no'} approval; "
-                f"show Khalil {draft} and run docs-issues approve {ident}"]
+                f"show Khalil {draft} and run docs-issues approve {ident} --question <file> --answer <his reply>"]
     if st.get("dropped"):
         return [f"FAIL {ident} was dropped; Khalil said it needs no docs issue"]
     if st["linked"]:
@@ -3506,8 +3526,10 @@ def open_docs_issue(root: Path, ident: str) -> list[str]:
         lines[at:at] = [f"Docs issue: {st['issue']}", ""]
         edited = f.with_suffix(".body.md")
         edited.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        gh(*body_edit_args(SWARMS, st["pr"], edited), json_out=False, tries=1)
-        edited.unlink()
+        try:
+            gh(*body_edit_args(SWARMS, st["pr"], edited), json_out=False, tries=1)
+        finally:
+            edited.unlink()
     st["linked"] = True
     f.write_text(json.dumps(st, indent=1), encoding="utf-8")
     return out + [f"LINKED {st['pr']} -> {st['issue']}"]
@@ -3523,7 +3545,7 @@ def cmd_docs_issues(a):
         raise SystemExit(f"FAIL name the drafts to {a.action}, such as api-1185")
     with tasks_write(f"docs issues {a.action} {' '.join(a.ids)}") as root:
         if a.action == "approve":
-            print("\n".join(approve_docs_issue(root, i, "" if a.new else a.reuse) for i in a.ids))
+            print("\n".join(approve_docs_issues(root, a.ids, "" if a.new else a.reuse, a.question, a.answer)))
             return 0
         if a.action == "drop":  # Khalil said the docs need nothing; the draft stays as a record
             for i in a.ids:
@@ -3817,8 +3839,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", help="draft: the model name and ID for the disclosure line, as in "
                                    "'Claude Opus 5.5, claude-opus-5-5'")
     p.add_argument("--days", type=int, default=DOCS_ISSUE_DAYS, help="draft: merges in this many days")
-    p.add_argument("--reuse", metavar="URL", help="approve: comment on this open docs issue instead of opening one")
-    p.add_argument("--new", action="store_true", help="approve: open a new issue, not the one the draft reuses")
+    p.add_argument("--question", help="approve: the question as Khalil saw it, with every draft in full")
+    p.add_argument("--answer", help="approve: Khalil's reply to that question, word for word")
+    reuse = p.add_mutually_exclusive_group()
+    reuse.add_argument("--reuse", metavar="URL", help="approve: comment on this open docs issue instead of opening one")
+    reuse.add_argument("--new", action="store_true", help="approve: open a new issue, not the one the draft reuses")
     p.set_defaults(func=cmd_docs_issues)
 
     p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under the source folder")

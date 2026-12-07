@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -74,8 +75,11 @@ class DocsFollowup(unittest.TestCase):
         self.assertEqual(code, 0, out)
         drafts = sorted(p.name for p in (self.tasks / "docs-issues").glob("*.md"))
         self.assertEqual(drafts, ["api-5.md"])
+        self.assertEqual(swarms.SWARMS, "kyegomez/swarms")  # the target in use before the draft
         text = (self.tasks / "docs-issues/api-5.md").read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("# [Docs][billing][Send the 402 body #5] (tracks API #5)\n"), text)
+        self.assertTrue(text.startswith("# [DOCS][billing][<"), text)  # WARP, with the docs change to write
+        self.assertIn(f"{API}#5 merged on 2026-12-06", text)
+        self.assertIn("## New behavior\n", text)
         self.assertIn("decision-models.mdx:200", text)
         self.assertIn("docs/errors.mdx", text)
         self.assertTrue(text.rstrip().endswith(ROBOT))
@@ -92,13 +96,25 @@ class DocsFollowup(unittest.TestCase):
             ("Docs: the guide should say max_loops is at most 50.\n\nDocs: the max_loops row now states it.\n",
              "the guide should say max_loops is at most 50.\nthe max_loops row now states it."),  # 1046
             (PAGES + "\n## How verified\n- a test\n", PAGES.partition("\n\n")[2].strip()),
+            ("Docs: update pricing.mdx. No other page changes needed.\n",  # only the first sentence can say "none"
+             "update pricing.mdx. No other page changes needed."),
+            ("**Docs**\n\nUpdate pricing.mdx for the 402.\n\n" + ROBOT, "Update pricing.mdx for the 402."),
+            ("Docs impact: N/A\n", ""),
+            ("Docs: `docs/a.mdx:1` says x.\n", "`docs/a.mdx:1` says x."),
         ]:
             self.assertEqual(swarms.docs_impact(body), pages, body)
 
     def fill(self, ident):
         draft = self.tasks / f"docs-issues/{ident}.md"
-        draft.write_text(draft.read_text(encoding="utf-8").replace(
-            "<what a reader of these pages sees now, from the PR body>", "A 402 has a body."), encoding="utf-8")
+        text = re.sub(r"\]\[<[^>]+>\]", "][Say a 402 has a body]", draft.read_text(encoding="utf-8"), count=1)
+        draft.write_text(text.replace("<what a reader of these pages sees now, from the PR body>", "A 402 has a body."),
+                         encoding="utf-8")
+
+    def approve(self, fake, *ids, answer="Approve all"):
+        question = self.tasks / "question.md"
+        question.write_text("Open these?\n\n" + "\n\n".join(
+            (self.tasks / f"docs-issues/{i}.md").read_text(encoding="utf-8") for i in ids), encoding="utf-8")
+        return self.run_cli(fake, "approve", *ids, "--question", str(question), "--answer", answer)
 
     def posts(self, fake):
         return [c for c in fake.calls if c[:2] in (("issue", "create"), ("issue", "comment")) or "-X" in c]
@@ -108,10 +124,18 @@ class DocsFollowup(unittest.TestCase):
         self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
         code, out = self.run_cli(fake, "open", "api-5")
         self.assertEqual((code, self.posts(fake)), (1, []), out)
-        with self.assertRaises(SystemExit):  # the New behaviour placeholder is still in it
-            self.run_cli(fake, "approve", "api-5")
+        with self.assertRaises(SystemExit):  # the New behavior placeholder is still in it
+            self.approve(fake, "api-5")
         self.fill("api-5")
-        self.assertEqual(self.run_cli(fake, "approve", "api-5")[0], 0)
+        with self.assertRaises(SystemExit):  # no record of the question Khalil saw or his answer
+            self.run_cli(fake, "approve", "api-5")
+        (self.tasks / "question.md").write_text("Open api-5?", encoding="utf-8")
+        with self.assertRaises(SystemExit):  # the question didn't show the draft
+            self.run_cli(fake, "approve", "api-5", "--question", str(self.tasks / "question.md"), "--answer", "yes")
+        self.assertEqual(self.approve(fake, "api-5")[0], 0)
+        st = json.loads((self.tasks / "docs-issues/api-5.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["approval"]["answer"], "Approve all")
+        self.assertIn("A 402 has a body.", (self.tasks / "docs-issues" / st["approval"]["question"]).read_text())
         code, out = self.run_cli(fake, "open", "api-5")
         create, patch = self.posts(fake)
         self.assertEqual((code, create[:4], "--label" in create), (0, ("issue", "create", "--repo", API_DOCS), False), out)
@@ -119,6 +143,19 @@ class DocsFollowup(unittest.TestCase):
         self.assertIn("without the documentation label", out)
         self.assertEqual(self.run_cli(fake, "open", "api-5")[0], 0)  # a rerun posts nothing more
         self.assertEqual(len(self.posts(fake)), 2)
+
+    def test_a_failed_body_edit_leaves_no_file_behind(self):
+        fake = FakeGh([pr(5)])
+        self.run_cli(fake, "draft", "--model", "Claude Opus 5.5, claude-opus-5-5")
+        self.fill("api-5")
+        self.approve(fake, "api-5")
+        def failing(*args, **kwargs):
+            if "-X" in args:
+                raise SystemExit("FAIL gh: the body edit failed")
+            return fake(*args, **kwargs)
+        with self.assertRaises(SystemExit):
+            self.run_cli(failing, "open", "api-5")
+        self.assertEqual(list((self.tasks / "docs-issues").glob("*.body.md")), [])
 
     def test_a_dropped_draft_is_not_asked_again(self):
         fake = FakeGh([pr(5)])
@@ -137,7 +174,7 @@ class DocsFollowup(unittest.TestCase):
         self.assertIn(f"comment on {named['url']}", out)
         self.assertIn(f"related open docs issues: {page['url']} (docs/errors.mdx)", out)
         self.fill("api-5")
-        self.run_cli(fake, "approve", "api-5")
+        self.approve(fake, "api-5")
         code, out = self.run_cli(fake, "open", "api-5")
         comment, _ = self.posts(fake)
         self.assertEqual((code, comment[:3]), (0, ("issue", "comment", named["url"])), out)

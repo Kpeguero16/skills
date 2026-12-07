@@ -25,6 +25,7 @@ class Slots(unittest.TestCase):
                          ({"api": 2, "framework": 3}, ["api had 2 real leads for its 4 slots.",
                                                       "framework had 3 real leads for its 6 slots.",
                                                       "The shortlist has 5 items, not 10."]))
+        self.assertEqual(swarms.lead_slots({"api": 0, "framework": 9}, 3)[1][0], "api had 0 real leads for its 1 slot.")
 
 
 API = "The-Swarm-Corporation/Swarms-API"
