@@ -665,6 +665,7 @@ class PublishFlow(unittest.TestCase):
         """Ask the text gate question with every title and body in it, and approve with Khalil's answer."""
         names = ["pr_title.txt", "pr_body.md", "docs_title.txt", "docs_body.md"]
         question = "\n\n".join((self.task / n).read_text(encoding="utf-8") for n in names if n != skip)
+        question += "".join(f"\nrules framework {r}: lock dddd -> master {'d' * 40}, no change" for r in (swarms.SWARMS, swarms.DOCS))
         (Path(self.tmp.name) / "question.md").write_text(question, encoding="utf-8")
         swarms.main(["publish", "approve", str(self.task), "--question", str(Path(self.tmp.name) / "question.md"),
                      "--answer", "Approve and post now"])
@@ -751,6 +752,8 @@ class PublishFlow(unittest.TestCase):
 
         def answer(*args, json_out=True, **kwargs):
             args = tuple(map(str, args))
+            if args[0] == "api" and "/commits/" in args[-1]:  # upstream heads, as the approval recorded them
+                return "d" * 40 + "\n"
             if args[0] == "api" and "/git/ref/heads/" in args[1]:
                 return shas[args[1].split("/git/ref/heads/")[1]] + "\n"
             if args[0] == "api" and "/compare/" in args[1] and not json_out:

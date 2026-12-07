@@ -9,6 +9,8 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
 
 `$T` is `../swarms-tools/scripts/swarms.py`, next to this skill's folder.
 
+Start with `python3 $T rules`. For each target's code and docs repo it prints the diff of Kye's guidance files (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the PR template and `labeler.yml`) since `swarms/rules.lock`. Its output goes first in the report, as printed. For each repo it reports changed, add `Upstream guidance changed in <repo>: review it, change a profile or check if it needs one, and move the lock in a PR to the skills repo` under Needs you. Text approved before the change has to be approved again, since `publish check` fails it.
+
 ## Steps
 
 1. **Skipped scheduled runs.** T3 moves a run missed by more than 10 minutes to the next occurrence without a word. In the week to 2026-12-06 it skipped 8 of the 20 issue watch runs and the whole of 12-02 while the PC was on, and nobody saw it for five days. Load `list_scheduled_tasks` and `t3_thread_read` with ToolSearch. For each enabled task in the swarms project, list the runs its schedule had due in the last 25 hours. Read its bound thread with `runLimit: 20` and match each due run to a run in `recentRuns` requested within 10 minutes of that time. List each due run with no match under Needs you, as `Skipped: <task name> at <time>`. When the tools can't be loaded, say that in one line under Needs you.
@@ -29,6 +31,14 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
 
 ```
 # PR status, <date>
+
+## Upstream guidance
+```
+rules framework kyegomez/swarms: lock 96edd9d04e1a -> master <sha>, 1 guidance file changed
+--- kyegomez/swarms/CLAUDE.md @ 96edd9d04e1a
+...
+```
+
 <n> open PRs in <n> repos, <n> need you. Merged in the last 24 hours: <links, or none>.
 Mix, code PRs opened in the last 7 days: api 12 (16%), framework 64 (84%). The goal is 4 API in 10.
 
