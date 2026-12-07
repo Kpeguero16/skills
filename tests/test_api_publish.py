@@ -117,6 +117,7 @@ class ApiPublish(unittest.TestCase):
     def test_check_wants_a_docs_line_and_the_issue_link_in_the_first_lines(self):
         body = PR_1185["body"]
         for text, want in ((body.replace("Docs: checked", "Checked"), "no Docs line"),
+                           (body.replace("Docs: checked", "Docs only: checked"), "no Docs line"),
                            (body.replace("Closes #1172\n", "") + "\nCloses #1172", "in its first 3 lines"),
                            (body.replace("Closes #1172", "Fixes #1172"), "closes no issue")):
             (self.task / "pr_body.md").write_text(text + "\n", encoding="utf-8")

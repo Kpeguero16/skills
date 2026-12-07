@@ -129,6 +129,14 @@ def clone_for(repo: str) -> Path:
     return swarms_clone() if repo == SWARMS else docs_clone()
 
 
+def repo_clone(repo: str) -> Path:
+    """The local clone of any target's code or docs repo, whichever target is active."""
+    block = repo_target(repo)[1]
+    if block is None:
+        raise SystemExit(f"FAIL {repo} isn't a code or docs repo of any target")
+    return _home_path(block["clone"]["env"], block["clone"]["default"])
+
+
 TASKS_REPO = f"{USER}/swarms-tasks"  # private; one clone per machine
 
 
@@ -342,16 +350,24 @@ def discord_escape(title: str) -> str:
     return DISCORD_SPECIAL.sub(lambda m: "\\" + m.group(1), title)
 
 
-def discord_message(groups: dict[str, list[dict]]) -> str:
-    parts = []
+DISCORD_LIMIT = 2000  # Discord rejects a message of this many characters or more
+
+
+def discord_messages(groups: dict[str, list[dict]], limit: float = DISCORD_LIMIT) -> list[str]:
+    """The list as messages under the limit, split at line breaks. A section that goes on in the next
+    message repeats its heading there. A repo with no PRs gets no heading."""
+    messages: list[str] = []
+    lines: list[str] = []
     for repo, prs in groups.items():
-        if not prs:
-            continue
-        lines = [f"**{REPO_LABEL.get(repo, repo)}**"]
-        for pr in sorted(prs, key=lambda p: p["createdAt"]):
-            lines.append(f"- {discord_escape(pr['title'])} - <{pr['url']}>")
-        parts.append("\n".join(lines))
-    return "\n\n".join(parts)
+        heading = f"**{(repo_target(repo)[1] or {}).get('label', repo)}**"
+        for i, pr in enumerate(sorted(prs, key=lambda p: p["createdAt"])):
+            item = f"- {discord_escape(pr['title'])} - <{pr['url']}>"
+            add = [item] if i else ([""] if lines else []) + [heading, item]
+            if lines and len("\n".join(lines + add)) >= limit:
+                messages.append("\n".join(lines))
+                lines, add = [], [heading, item]
+            lines += add
+    return messages + (["\n".join(lines)] if lines else [])
 
 
 # ---------------------------------------------------------------- lint
@@ -524,10 +540,19 @@ def search_prs(*filters: str, fields: str = "url,number,title,createdAt,state,re
     return gh("search", "prs", *filters, "--limit", "1000", "--json", fields) or []
 
 
+def report_repos() -> list[str]:
+    """Every target's code repo, and its docs repo when it takes docs PRs, the default target first:
+    the order of the Discord list and the standup. A docs-impact target's docs change comes as an issue."""
+    names = [DEFAULT_TARGET] + [n for n in PROFILES if n != DEFAULT_TARGET]
+    return [PROFILES[n][side]["repo"] for n in names for side in ("code", "docs")
+            if side == "code" or PROFILES[n]["docs_rule"] != "docs-impact"]
+
+
 def prs_on_day(day: dt.date) -> dict[str, list[dict]]:
+    """My PRs created on day, per repo of every target."""
     start, end = day_range(day)
     out = {}
-    for repo in REPO_LABEL:
+    for repo in report_repos():
         out[repo] = search_prs("--author=@me", "--repo", repo, f"--created={start}..{end}",
                                fields="number,title,url,createdAt,state")
     return out
@@ -860,6 +885,33 @@ def mix_text(counts: dict[str, int]) -> str:
     """'api 1 (25%), framework 3 (75%)': each target's count and share."""
     total = sum(counts.values())
     return ", ".join(f"{name} {n} ({n / total:.0%})" if total else f"{name} 0" for name, n in counts.items())
+
+
+MIX_GOAL = {"framework": 6, "api": 4}  # the mix's goal, code PRs per target in every 10 (spec #43, section 5)
+
+
+def lead_slots(found: dict[str, int], total: int = 10) -> tuple[dict[str, int], list[str]]:
+    """Shortlist slots per target, reserved by MIX_GOAL, given how many real leads each target has.
+
+    A target with too few leads gives its spare slots to the others, in MIX_GOAL order. The notes say
+    which target fell short and who filled its slots, for the report.
+    """
+    goal = sum(MIX_GOAL.values())
+    reserved = {t: total * MIX_GOAL.get(t, 0) // goal for t in found}
+    reserved[max(reserved, key=lambda t: MIX_GOAL.get(t, 0))] += total - sum(reserved.values())
+    slots = {t: min(n, reserved[t]) for t, n in found.items()}
+    notes = [f"{t} had {found[t]} real lead{'s' * (found[t] != 1)} for its {reserved[t]} slot{'s' * (reserved[t] != 1)}."
+             for t in found if found[t] < reserved[t]]
+    spare = total - sum(slots.values())
+    for t in sorted(found, key=lambda t: -MIX_GOAL.get(t, 0)):
+        extra = min(spare, found[t] - slots[t])
+        if extra > 0:
+            slots[t] += extra
+            spare -= extra
+            notes.append(f"{t} leads fill the {extra} left over.")
+    if spare:
+        notes.append(f"The shortlist has {total - spare} items, not {total}.")
+    return slots, notes
 
 
 def collect_status(workers: int = 4) -> dict:
@@ -1498,23 +1550,29 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
         rows = [r for r in rows if (r.get("listed") or "") >= start]
     with_pr = [r for r in rows if r.get("pr") and (not repo or r["pr"].startswith(repo + "#"))]
 
-    def table(title: str, key, order: list[str] | None = None) -> list[str]:
+    def table(title: str, key, order: list[str] | None = None, among: list[dict] | None = None, rate: bool = False) -> list[str]:
         groups: dict[str, list[dict]] = collections.defaultdict(list)
-        for r in with_pr:
+        for r in with_pr if among is None else among:
             groups[key(r)].append(r)
-        out = [f"| {title} | PRs | merged | open | closed | median hours to merge |", "| --- | --- | --- | --- | --- | --- |"]
+        out = [f"| {title} | PRs | merged | open | closed |{' merge rate |' if rate else ''} median hours to merge |",
+               "| --- " * (7 if rate else 6) + "|"]
         rank = {name: i for i, name in enumerate(order or [])}
         for name, group in sorted(groups.items(), key=lambda kv: (rank.get(kv[0], len(rank)), kv[0])):
             merged = [r for r in group if r["state"] == "merged"]
             hours = [float(r["hours"]) for r in merged if r.get("hours")]
             med = f"{statistics.median(hours):.1f}" if hours else ""
             out.append(f"| {name or '?'} | {len(group)} | {len(merged)} | "
-                       f"{sum(r['state'] == 'open' for r in group)} | {sum(r['state'] == 'closed' for r in group)} | {med} |")
+                       f"{sum(r['state'] == 'open' for r in group)} | {sum(r['state'] == 'closed' for r in group)} | "
+                       + (f"{len(merged) / len(group):.0%} | " if rate else "") + f"{med} |")
         return out
 
     lines = [f"{len(with_pr)} PRs, {sum(r['state'] == 'merged' for r in with_pr)} merged."]
     # The mix covers every target, whatever --repo picks; docs PRs don't count.
     lines += [f"Code PRs opened: {mix_text(code_mix(r['pr'].rsplit('#', 1)[0] for r in rows if r.get('pr')))}."]
+    # So do merge rate and hours per repo, named as the Discord list names them.
+    label = lambda r: (repo_target(r["pr"].rsplit("#", 1)[0])[1] or {}).get("label", r["pr"].rsplit("#", 1)[0])
+    lines += [""] + table("Repo", label, [repo_target(r)[1]["label"] for r in report_repos()],
+                          [r for r in rows if r.get("pr")], rate=True)
     lines += [""] + table("Type", lambda r: r.get("type", ""))
     lines += [""] + table("Size (lines changed)", lambda r: size_bucket(int(r.get("lines") or 0)), [b for _, b in SIZE_BUCKETS])
     lines += [""] + table("Source", lambda r: ((r.get("source") or "unknown").split() or ["unknown"])[0])
@@ -1522,7 +1580,9 @@ def ledger_stats(rows: list[dict], days: int | None, repo: str | None) -> str:
     lines += ["", f"Listed but never opened: {len(never)}."]
     dropped = [r for r in rows if r.get("state") == "dropped"]
     if dropped:
-        lines += ["", f"Dropped at the spec step: {len(dropped)}."]
+        per = collections.Counter(r.get("target") or DEFAULT_TARGET for r in dropped)
+        split = f" ({', '.join(f'{t} {n}' for t, n in per.items())})" if set(per) != {DEFAULT_TARGET} else ""
+        lines += ["", f"Dropped at the spec step: {len(dropped)}{split}."]
         lines += [f"- {r['pr'] + ' ' if r.get('pr') else ''}{r['item']}: {r.get('reason', '')}" for r in dropped]
     taken = [r for r in rows if not r.get("pr") and r.get("state") == "taken"]
     if taken:
@@ -1912,15 +1972,15 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
         by_repo[repo].append(ref)
     made = []
     for repo, refs in by_repo.items():
-        clone = clone_for(repo)
+        clone, short = repo_clone(repo), repo_target(repo)[1]["short"]  # a standup run holds every target's PRs
         remote = upstream_remote(clone, repo)
-        base = DEFAULT_BRANCH[repo]
+        base = repo_target(repo)[1]["base"]
         specs = [f"+refs/heads/{base}:refs/remotes/{remote}/{base}"]
         facts = {}
         for ref in refs:
             if ref.startswith("pr:"):
                 n = ref[3:]
-                path = run / f"{SHORT[repo]}-{n}.json"
+                path = run / f"{short}-{n}.json"
                 if path.exists():
                     facts[ref] = json.loads(path.read_text(encoding="utf-8"))
                 else:
@@ -1937,7 +1997,7 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
             if ref.startswith("pr:"):
                 n = ref[3:]
                 head = facts[ref]["headRefOid"]
-                wt = run / f"wt-{SHORT[repo]}-{n}"
+                wt = run / f"wt-{short}-{n}"
                 git(clone, "worktree", "add", "--detach", "--quiet", wt, head)
                 entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": head}
                 if base_too:
@@ -1947,11 +2007,11 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
                     if mb == head:  # merged: the base is the branch as it was before the merge commit
                         merges = git(wt, "rev-list", "--ancestry-path", "--merges", "--reverse", f"HEAD..{on}").split()
                         mb = git(wt, "merge-base", "HEAD", f"{merges[0]}^1") if merges else mb
-                    bwt = run / f"base-{SHORT[repo]}-{n}"
+                    bwt = run / f"base-{short}-{n}"
                     git(clone, "worktree", "add", "--detach", "--quiet", bwt, mb)
                     entry.update(base=str(bwt), base_sha=mb)
             else:
-                wt = run / f"wt-{SHORT[repo]}-{re.sub(r'[^A-Za-z0-9._-]', '-', ref)}"
+                wt = run / f"wt-{short}-{re.sub(r'[^A-Za-z0-9._-]', '-', ref)}"
                 start = ref if re.fullmatch(r"[0-9a-f]{7,40}", ref) else f"{remote}/{ref}"
                 git(clone, "worktree", "add", "--detach", "--quiet", wt, start)
                 entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": git(wt, "rev-parse", "HEAD")}
@@ -2090,8 +2150,6 @@ def lock_waits(root: Path, since: dt.date) -> list[str]:
 PLACEHOLDER = re.compile(r"<(?!https?://|!--)(?:[A-Z]|model|url|link|number|date|sha|n|m|[^<>\n]*\s[^<>\n]*)>")
 REF = re.compile(r"\{\{(\w+)\.(url|number)\}\}")
 # Kye asked on 2026-11-20 for an issue behind every PR, so people can see what's being worked on.
-# A docs-impact target's code PR says what its change means for the docs, in a Docs section or line.
-DOCS_LINE = re.compile(r"(?im)^\s*(?:#{1,6}\s*|\*\*)?Docs\b")
 # A disclosure line that names the model ends with "(<model name>, <model id>)".
 MODEL_ID = re.compile(r"\([^(),]+,\s*[a-z0-9][a-z0-9._-]*\)\s*$")
 # Repo permissions that may set labels on an issue or a PR.
@@ -2167,11 +2225,18 @@ def approved_files(m: dict) -> list[str]:
     return list(dict.fromkeys(files))
 
 
-def missing_from_question(task: Path, m: dict, question: str) -> list[str]:
-    """The titles and bodies the text gate question didn't show in full."""
+def khalils_answer(question_file: str | None, texts: dict[str, str], answer: str | None) -> tuple[str, str]:
+    """The question Khalil saw and his reply, word for word. Refuses a question that doesn't show every
+    text in full, ignoring whitespace, or an empty reply: only Khalil approves what goes public."""
+    question = Path(question_file).read_text(encoding="utf-8") if question_file and Path(question_file).is_file() else ""
     flat = lambda text: " ".join(text.split())
-    return [name for pr in m["prs"] for name in (pr["title"], pr["body"])
-            if flat((task / name).read_text(encoding="utf-8")) not in flat(question)]
+    unseen = [name for name, text in texts.items() if flat(text) not in flat(question)]
+    if unseen:
+        raise SystemExit(f"FAIL the --question file doesn't show {', '.join(unseen)} in full; "
+                         "the question Khalil answers must show every text it approves")
+    if not clean_cell(answer):
+        raise SystemExit("FAIL --answer must hold Khalil's reply to that question, word for word")
+    return question, clean_cell(answer)
 
 
 def texts(pr: dict) -> list[str]:
@@ -2220,7 +2285,7 @@ def issue_checks(task: Path, m: dict) -> list[str]:
             else:
                 lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
                              "or Part of #N for one PR of a split")
-            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not DOCS_LINE.search(read(name)):
+            if name == pr["body"] and TARGET["docs_rule"] == "docs-impact" and not docs_sections(read(name)):
                 lines.append(f"FAIL [{pr['id']}] {name} has no Docs line: list the docs pages to change, "
                              "or write 'Docs: checked, no update needed'")
     if len(numbers) > 1:
@@ -2667,16 +2732,21 @@ def cmd_today(a):
 
 def cmd_discord(a):
     groups = prs_on_day(parse_day(a.date))
-    message = discord_message(groups)
-    counts = ", ".join(f"{REPO_LABEL[r]}: {len(p)}" for r, p in groups.items())
-    if not message:
-        print(f"No PRs opened on {parse_day(a.date)}. ({counts})")
+    messages = discord_messages(groups)
+    counts = ", ".join(f"{repo_target(r)[1]['label']}: {len(p)}" for r, p in groups.items() if p)
+    if not messages:
+        print(f"No PRs opened on {parse_day(a.date)}.")
         return 0
-    if a.out:
-        Path(a.out).write_text(message + "\n", encoding="utf-8")
-    print(message)
-    over = " OVER THE LIMIT, shorten titles or split" if len(message) >= 2000 else ""
-    print(f"\n# {len(message)} characters.{over} {counts}", file=sys.stderr)
+    mix = mix_text(code_mix(r for r, prs in groups.items() for _ in prs))
+    for i, message in enumerate(messages, 1):
+        if a.out:  # the first message at --out, the next ones beside it as <name>-2, <name>-3
+            out = Path(a.out)
+            (out if i == 1 else out.with_name(f"{out.stem}-{i}{out.suffix}")).write_text(message + "\n", encoding="utf-8")
+        print(message if i == 1 else f"\n----- message {i} of {len(messages)} -----\n{message}")
+    sizes = " and ".join(str(len(m)) for m in messages)
+    split = f"{len(messages)} messages, " if len(messages) > 1 else ""
+    over = " OVER THE LIMIT, shorten the longest title." if max(map(len, messages)) >= DISCORD_LIMIT else ""
+    print(f"\n# {split}{sizes} characters.{over} {counts}. Day's mix: {mix}", file=sys.stderr)
     return 0
 
 
@@ -2687,7 +2757,7 @@ def cmd_prs_today(a):
     for repo, prs in groups.items():
         for p in prs:
             facts = gh("pr", "view", str(p["number"]), "--repo", repo, "--json", VIEW_FIELDS)
-            path = out / f"{SHORT[repo]}-{p['number']}.json"
+            path = out / f"{repo_target(repo)[1]['short']}-{p['number']}.json"
             path.write_text(json.dumps(facts, indent=1), encoding="utf-8")
             print(path)
     if not any(groups.values()):
@@ -2700,13 +2770,12 @@ def cmd_checkout(a):
         repo = DOCS if target.startswith("docs#") else SWARMS
         ref = target.split("#", 1)[1] if "#" in target else target
         items.append((repo, f"pr:{ref}" if ref.isdigit() else ref))
-    if not items:
+    if not items:  # every target's facts JSON in the run, as prs-today names them
+        repos = {repo_target(r)[1]["short"]: r for r in report_repos()}
         for path in sorted(Path(a.run).glob("*.json")):
             short, _, n = path.stem.rpartition("-")
-            if not n.isdigit() or short not in SHORT.values():
-                continue
-            repo = DOCS if short == SHORT[DOCS] else SWARMS
-            items.append((repo, f"pr:{n}"))
+            if n.isdigit() and short in repos:
+                items.append((repos[short], f"pr:{n}"))
     print(json.dumps(checkout(Path(a.run), items, base_too=not a.no_base), indent=1))
 
 
@@ -2956,13 +3025,15 @@ def cmd_merged(a):
             print(f"  {', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''}")
 
 
-def unclaimed_issues(hours: float, now: dt.datetime) -> list[dict]:
-    """Kye's issues opened in the hours before now that no PR, open or closed, named by then."""
+def unclaimed_issues(hours: float, now: dt.datetime, profile: dict | None = None) -> list[dict]:
+    """Kye's issues in a target's code repo (the active one by default), opened in the hours before now,
+    that no PR, open or closed, named by then."""
+    repo, maintainer = (profile["code"]["repo"], profile["maintainer"]) if profile else (SWARMS, MAINTAINER)
     since = now - dt.timedelta(hours=hours)
     stamp = since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    issues = gh("issue", "list", "--repo", SWARMS, "--author", MAINTAINER, "--state", "all", "--limit", "200",
+    issues = gh("issue", "list", "--repo", repo, "--author", maintainer, "--state", "all", "--limit", "200",
                 "--search", f"created:>={stamp}", "--json", "number,title,url,createdAt,closedAt") or []
-    prs = gh("pr", "list", "--repo", SWARMS, "--state", "all", "--limit", "500", "--search", f"created:>={stamp}",
+    prs = gh("pr", "list", "--repo", repo, "--state", "all", "--limit", "500", "--search", f"created:>={stamp}",
              "--json", "number,title,body,createdAt") or []
     named = set().union(*(issue_refs(p) for p in prs if parse_ts(p["createdAt"]) <= now))
     out = []
@@ -3019,15 +3090,58 @@ def outside_claims(now: dt.datetime, min_age: float, team: set[str]) -> list[dic
     return sorted(out, key=lambda i: (i["author"]["login"] != MAINTAINER, -i["number"]))
 
 
+def open_kye_issues(profile: dict) -> list[dict]:
+    """The maintainer's open, unassigned issues in a target's code repo, newest first, each with the open PRs naming it.
+
+    Picks takes API leads from these first (spec #43, section 5). A PR naming an issue doesn't drop it,
+    since the smaller PR tends to win; the lead weighs it.
+    """
+    repo = profile["code"]["repo"]
+    issues = gh("issue", "list", "--repo", repo, "--author", profile["maintainer"], "--state", "open", "--limit", "200",
+                "--json", "number,title,url,createdAt,labels,assignees") or []
+    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "500",
+             "--json", "number,title,body,author,createdAt,additions,deletions") or []
+    out = [{**i, "prs": [p for p in prs if i["number"] in issue_refs(p)]} for i in issues if not i["assignees"]]
+    return sorted(out, key=lambda i: -i["number"])
+
+
+def cmd_kye_open(a):
+    now = now_utc()
+    found = open_kye_issues(a.profile)
+    print(f"# {len(found)} open, unassigned issues by {a.profile['maintainer']} in {a.profile['code']['repo']}, newest first")
+    for i in found:
+        labels = ", ".join(lab["name"] for lab in i["labels"])
+        print(f"#{i['number']} {(now - parse_ts(i['createdAt'])).days} days old  {i['title']}"
+              f"{f'  [{labels}]' if labels else ''}  <{i['url']}>")
+        for p in i["prs"]:
+            print(f"  named by #{p['number']} by {p['author']['login']}, opened {p['createdAt'][:10]} "
+                  f"(+{p['additions']}/-{p['deletions']})")
+
+
+def cmd_slots(a):
+    found = {}
+    for pair in a.found:
+        name, _, n = pair.partition("=")
+        if name not in PROFILES or not n.isdigit():
+            raise SystemExit(f"FAIL {pair!r} isn't TARGET=N with a known target ({', '.join(PROFILES)})")
+        found[name] = int(n)
+    slots, notes = lead_slots({**{t: 0 for t in PROFILES}, **found}, a.total)
+    for name, n in slots.items():
+        print(f"{name}: {n} slots")
+    for note in notes:
+        print(f"INFO {note}")
+
+
 def cmd_kye_issues(a):
     now = parse_ts(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
         now = now.astimezone()
-    found = unclaimed_issues(a.hours, now)
-    print(f"# {len(found)} of Kye's issues from the last {a.hours:g} hours that no PR names yet")
-    for i in found:
+    found = [(p["code"]["repo"], i) for p in PROFILES.values() for i in unclaimed_issues(a.hours, now, p)]
+    print(f"# {len(found)} of Kye's issues from the last {a.hours:g} hours that no PR names yet, "
+          f"in {', '.join(p['code']['repo'] for p in PROFILES.values())}")
+    for repo, i in found:
         age = (now - parse_ts(i["createdAt"])).total_seconds() / 3600
-        print(f"#{i['number']} {age:.1f} h old  {i['title']}  <{i['url']}>")
+        print(f"{repo}#{i['number']} {age:.1f} h old  {i['title']}  <{i['url']}>")
 
 
 def cmd_outside_claims(a):
@@ -3302,13 +3416,8 @@ def cmd_publish(a):
         missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
         if missing:
             raise SystemExit(f"FAIL missing {', '.join(missing)}")
-        question = Path(a.question).read_text(encoding="utf-8") if a.question and Path(a.question).is_file() else ""
-        unseen = missing_from_question(task, m, question)
-        if unseen:
-            raise SystemExit(f"FAIL the --question file doesn't show {', '.join(unseen)} in full; "
-                             "the text gate question must show every title and body")
-        if not clean_cell(a.answer):
-            raise SystemExit("FAIL --answer must hold Khalil's reply to the text gate question, word for word")
+        texts = {name: (task / name).read_text(encoding="utf-8") for pr in m["prs"] for name in (pr["title"], pr["body"])}
+        question, answer = khalils_answer(a.question, texts, a.answer)
         seen = dict(RULES_LINE.findall(question))  # the upstream heads whose guidance the question showed
         unshown = [repo for repo in (SWARMS, DOCS) if repo not in seen]
         if unshown:
@@ -3317,7 +3426,7 @@ def cmd_publish(a):
         (task / GATE_QUESTION).write_text(question, encoding="utf-8")
         raw = json.loads((task / "publish.json").read_text(encoding="utf-8"))
         raw.pop("approved_by", None)
-        raw["approval"] = {"question": GATE_QUESTION, "answer": clean_cell(a.answer),  # hashed with the manifest
+        raw["approval"] = {"question": GATE_QUESTION, "answer": answer,  # hashed with the manifest
                            "upstream": {repo: seen[repo] for repo in (SWARMS, DOCS)}}
         (task / "publish.json").write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
         lines = [f"{sha256(task / f)}  {f}" for f in approved_files(load_manifest(task))]
@@ -3357,38 +3466,273 @@ def cmd_rules(a):
     return 0
 
 
-def cmd_open_issue(a):
+def open_draft(draft: Path, repo: str, labels: list[str]) -> tuple[list[str], str]:
+    """Check an issue draft and open it on `repo`, unless I have an open issue with its title there.
+    Returns (problems, "OPENED <url>" or "EXISTS <url>"); with problems, nothing is opened."""
     # A draft holds the title on its first line, after an optional "# ", then the body.
-    title, _, body = Path(a.draft).read_text(encoding="utf-8").partition("\n")
+    title, _, body = draft.read_text(encoding="utf-8").partition("\n")
     title, body = title.removeprefix("# ").strip(), body.strip() + "\n"
-    fails = [] if title.startswith("[") else ["the first line must be the [TYPE][Symbol][Description] title"]
-    holes = sorted(set(PLACEHOLDER.findall(strip_code(f"{title}\n{body}"))))
-    if holes:
-        fails.append(f"still has placeholders: {' '.join(holes)}")
-    problem = disclosure_problem(body, line_start=True)
-    if problem:
-        fails.append(problem)
-    repo = DOCS if a.repo == "docs" else SWARMS
-    if a.label and fails == []:
+    fails = ([] if title.startswith("[") else ["the first line must be the [TYPE][Symbol][Description] title"]) \
+        + draft_problems(draft)
+    if labels and fails == []:
         # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
-        rights = gh("api", f"repos/{repo}").get("permissions") or {}
-        if not any(rights.get(p) for p in LABELERS):
-            fails.append(f"asks for {', '.join(a.label)}, but you can't set labels on {repo} (no triage rights); "
+        if not can_label(repo):
+            fails.append(f"asks for {', '.join(labels)}, but you can't set labels on {repo} (no triage rights); "
                          "ask a maintainer to add them, or open it without --label and say so")
     if fails:
-        print("\n".join(f"FAIL {a.draft} {f}" for f in fails))
-        return 1
+        return fails, ""
     mine = gh("issue", "list", "--repo", repo, "--author", USER, "--state", "open", "--limit", "300",
               "--json", "title,url") or []
     same = next((i["url"] for i in mine if i["title"].strip() == title), None)
     if same:  # a retry after a dropped connection, say
-        print(f"EXISTS {same}")
+        return [], f"EXISTS {same}"
+    out = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-",
+             *(arg for label in labels for arg in ("--label", label)), input=body, json_out=False, tries=1)
+    return [], f"OPENED {out.strip().splitlines()[-1]}"
+
+
+def can_label(repo: str) -> bool:
+    rights = gh("api", f"repos/{repo}").get("permissions") or {}
+    return any(rights.get(p) for p in LABELERS)
+
+
+def cmd_open_issue(a):
+    fails, done = open_draft(Path(a.draft), DOCS if a.repo == "docs" else SWARMS, a.label or [])
+    print("\n".join(f"FAIL {a.draft} {f}" for f in fails) or done)
+    return 1 if fails else 0
+
+
+# ---------------------------------------------------------------- docs issues after an API merge
+# A docs-impact target takes no docs PR with the code PR. Its PR body names the docs pages to change,
+# and after the merge one docs issue per PR asks for them, opened only on Khalil's approval.
+
+# A docs-impact target's code PR says what its change means for the docs, in a Docs section or line.
+# A section that starts "no docs-repo update is needed", "no hand-written page changes", "None" or "N/A".
+NO_DOCS_UPDATE = re.compile(r"\bno (?:[\w-]+ ){0,2}(?:update|change)s? (?:is |are )?needed\b"
+                            r"|\bno (?:[\w-]+ ){0,2}pages? (?:changes|needs)\b|^\W*(?:none|n/?a)\b", re.I)
+# A Docs heading or line: "## Docs", "Docs impact:", "**Docs**:", but not "Docs only: no code changed".
+DOCS_SECTION = re.compile(r"^\s*(?:#{1,6}\s*|\*\*)?Docs(?: impact)?\b(?:\*\*)?\s*(?:[:(]|$)", re.I)
+DOCS_LABEL = re.compile(r"^\s*(?:\*\*)?Docs(?: impact)?\s*:?\s*(?:\*\*)?\s*:?\s*", re.I)
+HEADING = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*]+\*\*:?\s*$)")  # a "#" heading, or a line that is only bold text
+DOCS_PAGE = re.compile(r"[\w./-]+\.mdx?\b")
+DOCS_ISSUE_DAYS = 7  # merges this recent get a draft; older ones were drafted by an earlier status
+DOCS_ISSUES = "docs-issues"  # the folder under the tasks root
+
+
+def docs_sections(body: str) -> list[str]:
+    """The text of each Docs section or line in a PR body: a "## Docs" or "**Docs**" heading up to the next
+    heading, or a "Docs:" line and the list or indented lines under it. publish check wants one."""
+    lines, found = body.splitlines(), []
+    for start in (i for i, line in enumerate(lines) if DOCS_SECTION.match(line)):
+        heading = bool(HEADING.match(lines[start]))
+        section = [] if heading else [DOCS_LABEL.sub("", lines[start]).strip()]
+        for line in lines[start + 1:]:
+            if line.strip().startswith(ROBOT_LINE) or (HEADING.match(line) if heading else
+                                                       not re.match(r"\s+\S|\s*(?:[-*]|\d+\.)\s", line)):
+                break
+            section.append(line)
+        text = "\n".join(section).strip()
+        if text:
+            found.append(text)
+    return found
+
+
+def docs_impact(body: str) -> str:
+    """What a PR body's Docs sections ask of the docs, or "" when each says no update is needed.
+    Only a section's first sentence can say so, and only when the rest names no page:
+    "Update pricing.mdx. No other page changes needed." asks, and so does "No pricing change. Update errors.mdx"."""
+    def asks(text: str) -> bool:
+        first, rest = (re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1) + [""])[:2]
+        return not NO_DOCS_UPDATE.search(first) or bool(DOCS_PAGE.search(rest))
+    return "\n".join(text for text in docs_sections(body) if asks(text))
+
+
+def docs_issue_names_pr(issue: dict, repo: str, number: int) -> bool:
+    text = f"{issue.get('title', '')}\n{issue.get('body') or ''}"
+    return bool(re.search(rf"(?:\bAPI #|{re.escape(repo)}#|{re.escape(repo)}/pull/){number}\b", text, re.I))
+
+
+def related_issues(issues: list[dict], pages: str) -> list[str]:
+    """Open docs issues that name a page the PR names. Pages such as pricing.mdx carry many topics,
+    so these are shown to Khalil, who may pick one to reuse, and never reused on their own."""
+    mine = {m.split(":")[0] for m in DOCS_PAGE.findall(pages)}
+    return [f"{i['url']} ({', '.join(sorted(mine & set(DOCS_PAGE.findall(i.get('body') or ''))))})"
+            for i in issues if mine & set(DOCS_PAGE.findall(i.get("body") or ""))][:3]
+
+
+def docs_issue_draft(p: dict, pages: str, model: str) -> str:
+    """A WARP title whose description, left for the drafting agent, says what the pages should say,
+    not what the code PR changed. The body names the PR, which is how a rerun finds the issue."""
+    parts = re.match(r"\[[^\]]+\]\[([^\]]+)\]\[(.+)\]\s*$", p["title"])
+    symbol = parts.group(1) if parts else ""
+    area = next((label["name"] for label in p.get("labels") or [] if label["name"] in AREAS), symbol or "API")
+    merged = parse_ts(p["mergedAt"]).astimezone().date()
+    return (f"# [DOCS][{area}][<what the pages should say, in the imperative>]\n\n"
+            f"## API change\n\n{SWARMS}#{p['number']} merged on {merged}: {p['title']}\n\n"
+            f"## Pages to update\n\n{pages}\n\n"
+            "## New behavior\n\n<what a reader of these pages sees now, from the PR body>\n\n"
+            f"{ROBOT_LINE} [Claude Code](https://claude.com/claude-code) ({model})\n")
+
+
+def docs_issue_states(root: Path) -> list[tuple[Path, dict]]:
+    return [(f, json.loads(f.read_text(encoding="utf-8"))) for f in sorted((root / DOCS_ISSUES).glob("*.json"))]
+
+
+def draft_docs_issues(model: str, days: int) -> list[str]:
+    """Draft one docs issue per merged PR of a docs-impact target whose body names docs pages."""
+    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    lines, before = [], next(n for n, prof in PROFILES.items() if prof is TARGET)
+    with tasks_write("docs issue drafts") as root:
+        for name in [n for n, prof in PROFILES.items() if prof["docs_rule"] == "docs-impact"]:
+            use_target(name)
+            prs = gh("pr", "list", "--repo", SWARMS, "--author", USER, "--state", "merged", "--limit", "100",
+                     "--search", f"merged:>={since}", "--json", "number,title,body,url,labels,mergedAt,state") or []
+            issues = None
+            for p in prs:
+                state = root / DOCS_ISSUES / f"{name}-{p['number']}.json"
+                pages = docs_impact(p.get("body") or "")
+                linked = re.search(rf"^Docs issue: \S*{re.escape(DOCS)}/issues/\d+", strip_code(p.get("body") or ""), re.M)
+                if p.get("state") != "MERGED" or not p.get("mergedAt") or not pages or linked or state.exists():
+                    continue
+                if issues is None:
+                    issues = gh("issue", "list", "--repo", DOCS, "--state", "open", "--limit", "300",
+                                "--json", "number,title,body,url") or []
+                reuse = next((i for i in issues if docs_issue_names_pr(i, SWARMS, p["number"])), None)
+                state.parent.mkdir(parents=True, exist_ok=True)
+                state.with_suffix(".md").write_text(docs_issue_draft(p, pages, model), encoding="utf-8")
+                state.write_text(json.dumps({"target": name, "pr": p["url"], "number": p["number"],
+                                             "reuse": reuse and reuse["url"], "related": related_issues(issues, pages),
+                                             "approved": None, "issue": None, "linked": False}, indent=1),
+                                 encoding="utf-8")
+        use_target(before)
+        for f, st in docs_issue_states(root):
+            if not st["linked"] and not st.get("dropped"):
+                todo = f"comment on {st['reuse']}" if st["reuse"] else "new issue"
+                related = "; related open docs issues: " + ", ".join(st["related"]) if st.get("related") else ""
+                lines.append(f"{'APPROVED' if st['approved'] else 'DRAFT'} {f.stem} {st['pr']} -> {todo}: "
+                             f"{f.with_suffix('.md')}{related}")
+    return lines
+
+
+def load_docs_issue(root: Path, ident: str) -> tuple[Path, dict, Path]:
+    """A draft's state file, its state, and the draft; the draft's target becomes the active one."""
+    f = root / DOCS_ISSUES / f"{ident}.json"
+    if not f.exists():
+        raise SystemExit(f"FAIL no docs issue draft {ident}; run docs-issues draft")
+    st = json.loads(f.read_text(encoding="utf-8"))
+    use_target(st["target"])
+    return f, st, f.with_suffix(".md")
+
+
+def draft_problems(draft: Path) -> list[str]:
+    """What keeps an issue draft from opening: a placeholder, or a disclosure line the target refuses."""
+    text = draft.read_text(encoding="utf-8")
+    holes = sorted(set(PLACEHOLDER.findall(strip_code(text))))
+    return [p for p in (disclosure_problem(text, line_start=True),
+                        holes and f"still has placeholders: {' '.join(holes)}") if p]
+
+
+def approve_docs_issues(root: Path, ids: list[str], reuse: str | None, question: str | None,
+                        answer: str | None) -> list[str]:
+    """Record Khalil's approval of drafts: the question that showed them in full and his reply."""
+    drafts = {ident: load_docs_issue(root, ident)[2] for ident in ids}
+    problems = [f"FAIL {draft} {p}" for draft in drafts.values() for p in draft_problems(draft)]
+    if problems:
+        raise SystemExit("\n".join(problems))
+    shown, answer = khalils_answer(question, {str(d): d.read_text(encoding="utf-8") for d in drafts.values()}, answer)
+    one = r"[a-z][\w]*-\d+"
+    form = re.fullmatch(rf"\s*approve\s+(all|{one}(?:(?:\s*,\s*|\s+)(?:and\s+)?{one})*)\s*\.?\s*", answer, re.I)
+    named = re.findall(one, form.group(1), re.I) or ["all"] if form else []
+    if not (named == ["all"] or set(named) >= set(ids) and all(w in drafts for w in named)):
+        raise SystemExit(f"FAIL Khalil's answer {answer!r} doesn't approve {' '.join(ids)}: "
+                         "it must be 'Approve all' or 'Approve <ids>'")
+    header = shown  # the question less the drafts: where the "<id> ->" lines must be
+    for d in drafts.values():
+        header = header.replace(d.read_text(encoding="utf-8"), "")
+    header = re.sub(r"^\s*(```|~~~).*?^\s*\1.*?$", "", header, flags=re.M | re.S)  # fenced examples
+    states = []
+    for ident in ids:  # each draft's line in the question, "<id> -> <issue URL or new issue>", shows where it goes
+        f, st, draft = load_docs_issue(root, ident)
+        if reuse is not None:  # Khalil picked an issue to reuse, or "" for a new one
+            st["reuse"] = reuse or None
+        if re.findall(rf"^\W*{re.escape(ident)}`? -> `?(.+?)`?\s*$", header, re.M) != [st["reuse"] or "new issue"]:
+            raise SystemExit(f"FAIL the --question file must show one line '{ident} -> {st['reuse'] or 'new issue'}'")
+        states.append((f, st, draft))
+    out = []
+    for f, st, draft in states:
+        ident = f.stem
+        f.with_suffix(".question.md").write_text(shown, encoding="utf-8")
+        st["approved"] = sha256(draft)
+        st["approval"] = {"question": f.with_suffix(".question.md").name, "answer": answer, "reuse": st["reuse"]}
+        f.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        out.append(f"APPROVED {ident} -> {'comment on ' + st['reuse'] if st['reuse'] else 'new issue'}")
+    return out
+
+
+def open_docs_issue(root: Path, ident: str) -> list[str]:
+    """Open an approved draft, or comment it on the issue it reuses, then link the issue from the PR body."""
+    f, st, draft = load_docs_issue(root, ident)
+    approval = st.get("approval") or {}
+    if (not st["approved"] or st["approved"] != sha256(draft) or not approval.get("answer")
+            or approval.get("reuse") != st["reuse"]):
+        return [f"FAIL {ident} {'changed after' if st['approved'] else 'has no'} approval; "
+                f"show Khalil {draft} and run docs-issues approve {ident} --question <file> --answer <his reply>"]
+    if st.get("dropped"):
+        return [f"FAIL {ident} was dropped; Khalil said it needs no docs issue"]
+    if st["linked"]:
+        return [f"DONE {st['pr']} -> {st['issue']}"]
+    out = []
+    if not st["issue"] and st["reuse"]:
+        body = draft.read_text(encoding="utf-8").partition("\n")[2].strip() + "\n"
+        gh("issue", "comment", st["reuse"], "--body-file", "-", input=body, json_out=False, tries=1)
+        st["issue"] = st["reuse"]
+        out.append(f"COMMENTED {st['reuse']}")
+    elif not st["issue"]:
+        labels = ["documentation"] if can_label(DOCS) else []
+        fails, done = open_draft(draft, DOCS, labels)
+        if fails:
+            return [f"FAIL {draft} {x}" for x in fails]
+        st["issue"] = done.split()[-1]
+        out.append(done + ("" if labels else f" without the documentation label: you can't set labels on {DOCS}; "
+                                            "ask Kye to add it"))
+    f.write_text(json.dumps(st, indent=1), encoding="utf-8")
+    body = gh("pr", "view", str(st["number"]), "--repo", SWARMS, "--json", "body")["body"]
+    if not re.search(rf"^Docs issue: {re.escape(st['issue'])}\s*$", strip_code(body), re.M):
+        lines = body.rstrip().splitlines()
+        at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(ROBOT_LINE)), len(lines))
+        lines[at:at] = [f"Docs issue: {st['issue']}", ""]
+        edited = f.with_suffix(".body.md")
+        edited.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        try:
+            gh(*body_edit_args(SWARMS, st["pr"], edited), json_out=False, tries=1)
+        finally:
+            edited.unlink()
+    st["linked"] = True
+    f.write_text(json.dumps(st, indent=1), encoding="utf-8")
+    return out + [f"LINKED {st['pr']} -> {st['issue']}"]
+
+
+def cmd_docs_issues(a):
+    if a.action == "draft":
+        if not a.model:
+            raise SystemExit("FAIL give --model with the name and ID of the model drafting, for the disclosure line")
+        print("\n".join(draft_docs_issues(a.model, a.days)) or "No docs issue to draft or open.")
         return 0
-    labels = [arg for label in a.label or [] for arg in ("--label", label)]
-    out = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-", *labels,
-             input=body, json_out=False, tries=1)
-    print(f"OPENED {out.strip().splitlines()[-1]}")
-    return 0
+    if not a.ids:
+        raise SystemExit(f"FAIL name the drafts to {a.action}, such as api-1185")
+    with tasks_write(f"docs issues {a.action} {' '.join(a.ids)}") as root:
+        if a.action == "approve":
+            print("\n".join(approve_docs_issues(root, a.ids, "" if a.new else a.reuse, a.question, a.answer)))
+            return 0
+        if a.action == "drop":  # Khalil said the docs need nothing; the draft stays as a record
+            for i in a.ids:
+                f, st, _ = load_docs_issue(root, i)
+                f.write_text(json.dumps({**st, "dropped": True}, indent=1), encoding="utf-8")
+                print(f"DROPPED {i}")
+            return 0
+        lines = [line for i in a.ids for line in open_docs_issue(root, i)]
+    print("\n".join(lines))
+    return 1 if any(line.startswith("FAIL") for line in lines) else 0
 
 
 def change_under_review(a):
@@ -3604,6 +3948,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--now", help="answer as of this ISO time instead, to replay a past day")
     p.set_defaults(func=cmd_kye_issues)
 
+    p = sub.add_parser("kye-open", help="Kye's open, unassigned issues in the target's code repo, with the PRs naming them")
+    p.set_defaults(func=cmd_kye_open)
+
+    p = sub.add_parser("slots", help="shortlist slots per target by the mix, given each target's real leads")
+    p.add_argument("found", nargs="+", metavar="TARGET=N", help="real leads found per target, such as api=2 framework=12")
+    p.add_argument("--total", type=int, default=10, help="shortlist size")
+    p.set_defaults(func=cmd_slots)
+
     p = sub.add_parser("outside-claims", help="open issues whose only open PRs are old ones from outside contributors")
     p.add_argument("--days", type=float, default=7, help="days an outside PR stays open before it stops counting")
     p.set_defaults(func=cmd_outside_claims)
@@ -3665,6 +4017,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", choices=["code", "docs"], default="code", help="the target's code or docs repo")
     p.add_argument("--label", action="append", help="a label to set; fails when you can't set labels there")
     p.set_defaults(func=cmd_open_issue)
+
+    p = sub.add_parser("docs-issues", help="after an API merge: draft, approve and open one docs issue per PR")
+    p.add_argument("action", choices=["draft", "approve", "open", "drop"])
+    p.add_argument("ids", nargs="*", help="approve, open and drop: the drafts, such as api-1185")
+    p.add_argument("--model", help="draft: the model name and ID for the disclosure line, as in "
+                                   "'Claude Opus 5.5, claude-opus-5-5'")
+    p.add_argument("--days", type=int, default=DOCS_ISSUE_DAYS, help="draft: merges in this many days")
+    p.add_argument("--question", help="approve: the question as Khalil saw it, with every draft in full")
+    p.add_argument("--answer", help="approve: Khalil's reply to that question, word for word")
+    reuse = p.add_mutually_exclusive_group()
+    reuse.add_argument("--reuse", metavar="URL", help="approve: comment on this open docs issue instead of opening one")
+    reuse.add_argument("--new", action="store_true", help="approve: open a new issue, not the one the draft reuses")
+    p.set_defaults(func=cmd_docs_issues)
 
     p = sub.add_parser("test-budget", help="non-blank test lines added, against the larger of 20 and those added under the source folder")
     p.add_argument("number", type=int, nargs="?", help="a PR on the code repo; or use --tree for a local branch")

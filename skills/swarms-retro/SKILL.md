@@ -1,18 +1,19 @@
 ---
 name: swarms-retro
-description: Weekly retro on the swarms workflow. Reads the outcomes ledger, the week's reports and the week's Claude and Codex transcripts, then proposes up to three changes to skills, scripts or AGENTS.md for Khalil to approve. Use when the user says "swarms retro", or from the weekly scheduled task.
+description: Weekly retro on the swarms workflow. Reads the ledger, the week's reports and the week's Claude and Codex transcripts, then proposes up to three changes to skills, scripts or AGENTS.md for Khalil to approve. Use when the user says "swarms retro", or from the weekly scheduled task.
 ---
 
 # Swarms retro
 
 Once a week, find what cost the most and propose up to three changes to the setup. Propose, don't edit: a change to a skill changes every later run, so I approve each one.
 
-`$T` is `../swarms-tools/scripts/swarms.py`, next to this skill's folder. `<tasks>` is the swarms clone's `tasks/` folder.
+`$T` is `../swarms-tools/scripts/swarms.py`, next to this skill's folder. `<tasks>` is the tasks root, `SWARMS_TASKS` or else `~/Documents/Programming/swarms-tasks`. Run `python3 $T tasks pull` before reading it.
 
 ## 1. Read
 
-- `python3 $T ledger sync`, then `python3 $T ledger stats --days 7 --add <file>` and `--days 30 --add <file>`, where `<file>` is the other machine's `outcomes.tsv`, fetched the way the transcripts below are. Which types, sizes and sources merged this week, which stalled, and what Kye said when he declined or asked for changes. The stats also list merged PRs that were reverted, or that someone's fix changed within 14 days. Read each pair: a real one is the costliest outcome there is, and the rule also catches unrelated edits.
-- Ledger rows listed this week with no PR. Find out why from the brief and the thread. For the ones others took first, note how long after the issue they opened their PR.
+- `python3 $T ledger sync`, then `python3 $T ledger stats --days 7 --repo all` and `--days 30 --repo all`. The ledger is the union of every machine's file in the tasks root, so both machines' rows are in it. The stats start with the mix, code PRs per target, and a table of each repo's merge rate and median hours to merge: Swarms, Swarms docs and Swarms API. Then come which types, sizes and sources merged this week, which stalled, and what Kye said when he declined or asked for changes. The stats also list merged PRs that were reverted, or that someone's fix changed within 14 days. Read each pair: a real one is the costliest outcome there is, and the rule also catches unrelated edits.
+- Ledger rows listed this week with no PR. Find out why from the lead in `<tasks>/leads/<date>/` and the owner thread. For the ones others took first, note how long after the issue they opened their PR.
+- Items dropped at the spec step, which the stats list with their reasons and, when the API has any, the count per target. Read each item's `<tasks>/<slug>/DROPPED.md`. A drop costs a spec step but no PR, so many drops from one lead source point at a ranking miss.
 - `python3 $T transcripts --days 7 --add <file>`, where `<file>` holds the other machine's week. Get it by running `swarms.py transcripts --days 7 --json -` from that machine's copy of `swarms-tools`: in T3, `t3_environment_links` lists linked machines, and `delegate_task` with that machine's `environmentId` can run it and reply with the JSON, which you save here. If you can't reach the other machine, say in the report that its sessions are missing. Read the worst five sessions where it matters: the errors, commands repeated by hand, and places where I corrected the agent. Note any mistake made in two sessions.
 - `python3 $T rules --days 7`: how long each upstream guidance change waited from its commit to the lock move that reviewed it. Put the lines in the report's first section.
 - This week's `<tasks>/pr-status/` and `<tasks>/daily-opportunities/` reports: run times, Gaps sections and failures.
@@ -37,11 +38,11 @@ In this order:
 
 ## 4. Write
 
-Write `<tasks>/retro/<date>.md` and give it as your final message:
+Write `<tasks>/retro/<date>.md`, run `python3 $T tasks sync`, and give the file as your final message:
 
 ```
 # Swarms retro, <date>
-<PRs merged this week, merge rate and median hours, against the last 30 days, and how many were reverted or changed by a later fix>
+<PRs merged this week, merge rate and median hours per repo (Swarms, Swarms docs, Swarms API), against the last 30 days, the week's mix, the items dropped at the spec step, and how many were reverted or changed by a later fix>
 
 ## Proposals
 ### 1. <the change in a few words>

@@ -63,8 +63,8 @@ class Discord(unittest.TestCase):
             ],
             swarms.DOCS: [],
         }
-        self.assertEqual(swarms.discord_message(groups),
-                         "**Swarms**\n- [FIX][a\\_b][First] - <https://x/1>\n- [FIX][b][Second] - <https://x/2>")
+        self.assertEqual(swarms.discord_messages(groups),
+                         ["**Swarms**\n- [FIX][a\\_b][First] - <https://x/1>\n- [FIX][b][Second] - <https://x/2>"])
 
 
 class Titles(unittest.TestCase):
