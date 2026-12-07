@@ -1,6 +1,6 @@
 ---
 name: swarms-status
-description: Morning status of every open PR Khalil has on GitHub, with a verdict for each swarms and swarms docs PR (wait, nudge, rebase, rework or close), written to tasks/pr-status/<date>.md. Use when the user says "morning status" or "PR status", or from the morning scheduled task.
+description: Morning status of every open PR Khalil has on GitHub, with a verdict for each PR in a target's code or docs repo, the framework and the API (wait, nudge, rebase, rework or close), written to tasks/pr-status/<date>.md. Use when the user says "morning status" or "PR status", or from the morning scheduled task.
 ---
 
 # Swarms status
@@ -12,13 +12,13 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
 ## Steps
 
 1. **Skipped scheduled runs.** T3 moves a run missed by more than 10 minutes to the next occurrence without a word. In the week to 2026-12-06 it skipped 8 of the 20 issue watch runs and the whole of 12-02 while the PC was on, and nobody saw it for five days. Load `list_scheduled_tasks` and `t3_thread_read` with ToolSearch. For each enabled task in the swarms project, list the runs its schedule had due in the last 25 hours. Read its bound thread with `runLimit: 20` and match each due run to a run in `recentRuns` requested within 10 minutes of that time. List each due run with no match under Needs you, as `Skipped: <task name> at <time>`. When the tools can't be loaded, say that in one line under Needs you.
-2. `python3 $T status`. It writes `tasks/pr-status/<date>.json` and prints a line per PR with a hint and the signals behind it. An `ERROR` line means part of the data is missing. Say so in the report, and never report "no open PRs" from a failed query.
-3. `python3 $T ledger sync` records merges, closes and Kye's reasons in the outcomes ledger.
+2. `python3 $T status`. It covers every target. It writes `tasks/pr-status/<date>.json` and prints a line per PR with a hint and the signals behind it, after the mix line: the code PRs opened per target in the last 7 days, docs PRs left out. The mix is reported, not enforced. An `ERROR` line means part of the data is missing. Say so in the report, and never report "no open PRs" from a failed query.
+3. `python3 $T ledger sync` records merges, closes and Kye's reasons in the outcomes ledger, for every target. A `WARN not synced` line names a repo that failed. Say so in the report.
    Then `python3 $T ledger unexplained` lists the PRs closed since the last status with no reason. When it lists any, ask Khalil once, in a single `AskUserQuestion` (Codex: `request_user_input`) question that names every listed PR with its link and title, why Kye closed each one. Offer "Unknown" as an answer. Store each answer with `python3 $T ledger reason --pr <repo>#<n> --reason "<answer>"`, and "Unknown" as `unknown`. Item specs cite these reasons in their Merge case. When the question tool isn't available, as in a scheduled run, list the PRs under Needs you as `Closed with no reason: <links>` instead.
-4. Decide each swarms and docs PR's verdict. Start from the hint and read what it rests on in the JSON:
-   - **close**: master no longer has the lines it removes, or another merged PR did the same thing. Find that PR and name it. I close PRs, not you.
-   - **rework**: changes requested, an unanswered comment, or CI failing here but not on master. Read the comment or the failing log and say in one line what to change or answer.
-   - **rebase**: it conflicts with master. Say whether `modernize` can rebase it as is, or whether master changed the idea underneath it.
+4. Decide the verdict of each PR in a target's code or docs repo. Start from the hint and read what it rests on in the JSON. The base is the target's base branch, `master` for the framework and `main` for the API. API CI fails at startup on every PR, so the hint ignores API checks, and so should you:
+   - **close**: the base no longer has the lines it removes, or another merged PR did the same thing. Find that PR and name it. I close PRs, not you.
+   - **rework**: changes requested, an unanswered comment, or CI failing here but not on the base. Read the comment or the failing log and say in one line what to change or answer.
+   - **rebase**: it conflicts with the base. Say whether `modernize` can rebase it as is, or whether the base changed the idea underneath it.
    - **nudge**: ready and idle for 3 days or more. Suggest raising it at standup.
    - **wait**: nothing for me to do, or it waits on another PR.
 
@@ -30,6 +30,7 @@ Read-only on GitHub: no comments, edits, labels, reviews, merges, pushes or chec
 ```
 # PR status, <date>
 <n> open PRs in <n> repos, <n> need you. Merged in the last 24 hours: <links, or none>.
+Mix, code PRs opened in the last 7 days: api 12 (16%), framework 64 (84%). The goal is 4 API in 10.
 
 ## Needs you
 - [swarms #3037](<url>) rework: Kye's Oct 31 comment asks <what>. Reply, or push <the change>.
@@ -43,11 +44,14 @@ build (3.10), build (3.11), build (3.12), test and test-main-features fail on ma
 ## The-Swarm-Corporation/swarms-framework-docs
 ...
 
+## The-Swarm-Corporation/Swarms-API
+- [#1189](<url>) Return 503 when the plan lookup fails · wait · nothing to act on
+
 ## Other repos
 ...
 ```
 
 - **Needs you** lists PRs where I have something to do today: rework, rebase, close, and others' PRs waiting on me. It also lists skipped scheduled runs. Write "Nothing" when it's empty.
 - One line per PR: the number linked, the title without its `[TYPE][Symbol]` prefix, the verdict, and the reason in plain words. PRs with activity in the last 24 hours go first.
-- A check that fails on every PR and on master gets one line under its repo, not one per PR.
+- A check that fails on every PR and on the base gets one line under its repo, not one per PR.
 - State only what the data shows. Don't guess why a reviewer hasn't answered.
