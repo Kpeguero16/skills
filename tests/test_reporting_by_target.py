@@ -47,7 +47,7 @@ class DiscordList(unittest.TestCase):
         self.assertIn("Framework channel: 2 messages, ", err.getvalue())
         self.assertIn("Swarms: 8, Swarms docs: 8, Swarms API: 4. Day's mix: api 4 (33%), framework 8 (67%)",
                       err.getvalue())
-        self.assertEqual(swarms.report_repos(), [SWARMS, DOCS, API])  # the standup takes no API docs PRs
+        self.assertEqual(swarms.report_repos(), [SWARMS, DOCS, API, API_DOCS])  # the API's docs PRs come with its PRs
 
     def test_api_docs_prs_go_in_the_api_channel(self):
         out = io.StringIO()

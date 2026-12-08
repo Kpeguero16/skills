@@ -18,6 +18,9 @@ PROFILES_DIR = Path(__file__).resolve().parents[3] / "swarms" / "profiles"
 # also the Framework's: those rows were written before the API was a Target.
 DEFAULT = "framework"
 NAME = re.compile(r"[\w.-]+")
+# What a Profile's docs_rule says about the docs repo. Both take a docs PR beside the code PR. The linked rule also
+# has the code body name that PR on a `Docs:` line, and the docs PR open with "Docs for <code repo>#<n>. Merge after it."
+DOCS_RULES = ("docs-pr", "docs-pr-linked")
 
 
 class ProfileError(Exception):
@@ -73,6 +76,12 @@ class Target:
     test_floor: int
     disclosure: str
     disclosure_model_id: bool
+    body_sections: tuple[str, ...] = ()  # the code PR template's "## " headings, in order; none when the repo has none
+
+    @property
+    def docs_linked(self) -> bool:
+        """Whether a code PR's body must carry a `Docs:` line that links its docs PR or says none is needed."""
+        return self.docs_rule == "docs-pr-linked"
 
     @property
     def repos(self) -> tuple[Repo, Repo]:
@@ -140,6 +149,8 @@ def _repo(block: dict) -> Repo:
 
 
 def _target(name: str, p: dict) -> Target:
+    if p["docs_rule"] not in DOCS_RULES:
+        raise ValueError(f"docs_rule {p['docs_rule']!r} is none of {', '.join(DOCS_RULES)}")
     return Target(
         name=name, label=p["label"], maintainer=p["maintainer"], code=_repo(p["code"]), docs=_repo(p["docs"]),
         title_types={t: v if isinstance(v, list) else [v] for t, v in p["title_types"].items()},
@@ -147,7 +158,7 @@ def _target(name: str, p: dict) -> Target:
         issue_link=tuple(p["issue_link"]), issue_link_lines=p.get("issue_link_lines") or 0,
         docs_rule=p["docs_rule"], proof=p["proof"], ci=p["ci"], body_edit=p["body_edit"],
         test_floor=p["test_budget"]["floor"], disclosure=p["disclosure"]["prefix"],
-        disclosure_model_id=p["disclosure"]["model_id"])
+        disclosure_model_id=p["disclosure"]["model_id"], body_sections=tuple(p.get("body_sections") or ()))
 
 
 def load(folder: Path = PROFILES_DIR) -> Targets:

@@ -14,13 +14,20 @@ from _load import ROOT, swarms
 
 PR_1185 = json.loads((ROOT / "tests/fixtures/api_pr_1185.json").read_text(encoding="utf-8"))
 API = "The-Swarm-Corporation/Swarms-API"
+API_DOCS = "The-Swarm-Corporation/swarms-api-docs"
+ROBOT = PR_1185["body"].splitlines()[-1]
+# PR 1185's text laid out as the repo's PR template asks: the issue, What changed and why, Checks, then Docs.
+BODY = ("Closes #1172\n\n## What changed and why\n\n" + PR_1185["body"].split("\n\n", 1)[1].split("\n\nDocs: checked")[0]
+        + "\n\n## Checks\n\nNot run: the local server smoke test, since this machine has no .env.\n\n"
+        "## Docs\n\nDocs: checked, no update needed\n\n" + ROBOT + "\n")
 
 
 class FakeGh:
     """Answers the gh calls publish and open-issue make, and records them."""
 
-    def __init__(self, files=(), permission="triage", issues=()):
+    def __init__(self, files=(), permission="triage", issues=(), docs_state="OPEN"):
         self.calls, self.files, self.permission, self.issues = [], list(files), permission, list(issues)
+        self.docs_state = docs_state  # what `gh pr view` says about a docs PR the body links
 
     def __call__(self, *args, json_out=True, **kwargs):
         args = tuple(map(str, args))
@@ -38,6 +45,8 @@ class FakeGh:
             return {"permissions": {p: p in ("pull", self.permission) for p in ("pull", "triage", "push")}}
         if args[0] == "api" and "/issues/" in args[1] and "-X" not in args:
             return {"state": "open", "labels": [{"name": n} for n in PR_1185["labels"]]}
+        if args[:2] == ("pr", "view"):
+            return {"state": self.docs_state}
         if args[:2] in (("pr", "list"), ("issue", "list")):
             return self.issues
         if args[:2] == ("pr", "create"):
@@ -55,10 +64,11 @@ class ApiPublish(unittest.TestCase):
         self.task = Path(self.tmp.name) / "task"
         self.task.mkdir()
         (self.task / "pr_title.txt").write_text(PR_1185["title"] + "\n", encoding="utf-8")
-        (self.task / "pr_body.md").write_text(PR_1185["body"] + "\n", encoding="utf-8")
+        (self.task / "pr_body.md").write_text(BODY, encoding="utf-8")
         self.manifest = {"target": "api", "prs": [
             {"id": "api", "repo": API, "head": f"Kpeguero16:{PR_1185['head']}", "sha": "a" * 40,
-             "title": "pr_title.txt", "body": "pr_body.md", "labels": PR_1185["labels"]}]}
+             "title": "pr_title.txt", "body": "pr_body.md", "labels": PR_1185["labels"], "public_api": False}]}
+        self.docs_state = "OPEN"
         self.env = mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(self.tmp.name) / "tasks")})
         self.env.start()
 
@@ -69,10 +79,11 @@ class ApiPublish(unittest.TestCase):
     def save(self):
         (self.task / "publish.json").write_text(json.dumps(self.manifest), encoding="utf-8")
 
-    def approve(self, *flags):
+    def approve(self, *flags, claim="\npublic_api: false [api]"):
         """Approve with a text gate question that shows the title and body, and Khalil's answer."""
         question = Path(self.tmp.name) / "question.md"
-        question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8") for n in ("pr_title.txt", "pr_body.md"))
+        names = [n for pr in self.manifest["prs"] for n in (pr["title"], pr["body"])]
+        question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8") for n in names) + claim
                             + "".join(f"\nrules api {r}: lock {'d' * 12} -> main {'d' * 40}, no change"
                                       for r in (API, "The-Swarm-Corporation/swarms-api-docs")),
                             encoding="utf-8")
@@ -82,7 +93,7 @@ class ApiPublish(unittest.TestCase):
     def check(self):
         self.save()
         self.approve()
-        with mock.patch.object(swarms, "gh", FakeGh(PR_1185["files"])):
+        with mock.patch.object(swarms, "gh", FakeGh(PR_1185["files"], docs_state=self.docs_state)):
             m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])  # publish.json's api wins
             return swarms.publish_checks(t, self.task, m, None)
 
@@ -108,17 +119,111 @@ class ApiPublish(unittest.TestCase):
                 self.manifest["prs"][0]["labels"] = labels
                 self.assertTrue(any(want in f for f in self.fails()), self.fails())
         self.manifest["prs"][0]["labels"] = PR_1185["labels"]
-        (self.task / "pr_body.md").write_text(PR_1185["body"].replace("Closes #1172", "") + "\n", encoding="utf-8")
+        (self.task / "pr_body.md").write_text(BODY.replace("Closes #1172", ""), encoding="utf-8")
         self.assertTrue(any("closes no issue" in f for f in self.fails()))
 
     def test_check_wants_a_docs_line_and_the_issue_link_in_the_first_lines(self):
-        body = PR_1185["body"]
-        for text, want in ((body.replace("Docs: checked", "Checked"), "no Docs line"),
-                           (body.replace("Docs: checked", "Docs only: checked"), "no Docs line"),
-                           (body.replace("Closes #1172\n", "") + "\nCloses #1172", "in its first 3 lines"),
-                           (body.replace("Closes #1172", "Fixes #1172"), "closes no issue")):
-            (self.task / "pr_body.md").write_text(text + "\n", encoding="utf-8")
+        for text, want in ((BODY.replace("Docs: checked", "Checked"), "no Docs: line"),
+                           (BODY.replace("Docs: checked", "Docs only: checked"), "no Docs: line"),
+                           (BODY.replace("Docs: checked", "<!-- Docs: checked -->"), "no Docs: line"),
+                           (BODY.replace("Closes #1172\n", "") + "\nCloses #1172", "in its first 3 lines"),
+                           (BODY.replace("Closes #1172", "Fixes #1172"), "closes no issue")):
+            (self.task / "pr_body.md").write_text(text, encoding="utf-8")
             self.assertTrue(any(want in f for f in self.fails()), (want, self.fails()))
+
+    def test_check_wants_the_templates_headings_in_order(self):
+        for text, off in ((BODY.replace("## Checks", "## Tests"), "## Checks"),
+                          (BODY.replace("## What changed and why", "What changed and why"), "## What changed and why"),
+                          (BODY.replace("## Docs\n\nDocs: checked, no update needed\n\n", ""), "## Docs"),
+                          (BODY.replace("## Checks", "## X").replace("## Docs", "## Checks").replace("## X", "## Docs"),
+                           "## Docs")):  # Docs and Checks swapped
+            (self.task / "pr_body.md").write_text(text, encoding="utf-8")
+            fails = [f for f in self.fails() if "PR template" in f]
+            self.assertTrue(fails and fails[0].endswith(f"missing or out of order: {off}"), (off, fails))
+        (self.task / "pr_body.md").write_text(BODY.replace("## Checks", "## Checks ##"), encoding="utf-8")  # a closed ATX heading
+        self.assertEqual(self.fails(), [])
+
+    def test_no_update_needed_is_refused_for_a_change_to_the_public_api(self):
+        for public in (None, True):
+            with self.subTest(public_api=public):
+                self.manifest["prs"][0].pop("public_api", None)
+                if public:
+                    self.manifest["prs"][0]["public_api"] = public
+                fails = [f for f in self.fails() if "no docs update is needed" in f]
+                self.assertTrue(fails and "a route, a request or response field" in fails[0], self.fails())
+                self.assertIn('set "public_api": false on [api] in publish.json', fails[0])
+
+    def test_approve_needs_the_question_to_show_a_public_api_false_claim(self):
+        self.save()
+        with self.assertRaises(SystemExit) as stop:
+            self.approve(claim="")
+        self.assertIn("the claim public_api: false for [api]", str(stop.exception))
+        self.approve()  # the question says it, so Khalil saw what he approves
+        self.assertEqual(self.fails(), [])
+
+    def add_docs_pr(self, docs_line="Docs: {{docs.url}}", opening=f"Docs for {API}#{{{{api.number}}}}. Merge after it."):
+        """The docs PR beside the API PR, and the Docs: line in the API PR's body that names it."""
+        (self.task / "docs_title.txt").write_text("[DOCS][errors][Say the handler logs each 500]\n", encoding="utf-8")
+        (self.task / "docs_body.md").write_text(f"{opening}\n\n## API change\n\nThe handler logs each 500.\n\n{ROBOT}\n",
+                                                encoding="utf-8")
+        (self.task / "pr_body.md").write_text(BODY.replace("Docs: checked, no update needed", docs_line), encoding="utf-8")
+        self.manifest["prs"][1:] = [{"id": "docs", "repo": API_DOCS, "head": "Kpeguero16:docs/log-500", "sha": "a" * 40,
+                                     "title": "docs_title.txt", "body": "docs_body.md"}]
+
+    def test_a_docs_pr_goes_with_the_api_pr_and_the_body_links_it(self):
+        self.add_docs_pr()
+        lines = self.check()
+        self.assertEqual([line for line in lines if line.startswith("FAIL")], [])
+        self.assertIn("PASS [api] pr_body.md follows the PR template", lines)
+        self.assertIn("PASS [api] pr_body.md Docs: links the docs PR [docs]", lines)
+        self.assertIn("PASS [docs] docs_body.md opens by naming the PR it documents", lines)
+        # a docs PR that exists already is linked by URL, and must not be closed without merging
+        self.add_docs_pr(f"Docs: https://github.com/{API_DOCS}/pull/20")
+        self.manifest["prs"].pop()
+        self.assertEqual(self.fails(), [])
+        self.docs_state = "CLOSED"
+        self.assertTrue(any("closed without merging" in f for f in self.fails()), self.fails())
+        self.docs_state = "MERGED"  # a merged docs PR can't document an API PR that hasn't merged
+        self.assertTrue(any("is merged" in f for f in self.fails()), self.fails())
+
+    def test_check_refuses_a_docs_line_that_links_no_docs_pr(self):
+        cases = ((dict(docs_line="Docs: checked, no update needed"), "publish.json has the docs PR [docs]"),
+                 (dict(docs_line="Docs: checked, no update needed but a route changed"), "Docs: says"),
+                 (dict(docs_line="Docs: {{nope.url}}"), "Docs: says '{{nope.url}}'"),
+                 (dict(docs_line="Docs: https://github.com/kyegomez/swarms/pull/20"), "Docs: says"),
+                 (dict(opening=f"Tracks {API}#1."), "must open with `Docs for"),
+                 (dict(opening=f"Docs for {API}#{{{{other.number}}}}. Merge after it."), "must open with `Docs for"),
+                 (dict(opening=f"Docs for {API}#1203."), "must open with `Docs for"))
+        for kwargs, want in cases:
+            with self.subTest(**kwargs):
+                self.add_docs_pr(**kwargs)
+                self.assertTrue(any(want in f for f in self.fails()), (want, self.fails()))
+        self.add_docs_pr(opening=f"Docs for {API}#1203. Merge after it.")  # a PR number that exists is fine
+        self.assertEqual(self.fails(), [])
+
+    def test_post_opens_the_docs_pr_second_and_each_body_names_the_other(self):
+        self.add_docs_pr()
+        self.save()
+        bodies = {}
+
+        class Spy(FakeGh):
+            def __call__(self, *args, **kwargs):
+                args = tuple(map(str, args))
+                if args[:2] == ("pr", "create"):
+                    bodies[args[args.index("--repo") + 1]] = Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
+                if "PATCH" in args:
+                    bodies[args[3]] = Path(args[-1][len("body=@"):]).read_text(encoding="utf-8")
+                return super().__call__(*args, **kwargs)
+
+        fake, out = Spy(), io.StringIO()
+        with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
+            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
+            self.assertEqual(swarms.publish_post(t, self.task, m, label_wait=0), 0, out.getvalue())
+        opened = dict(line.split()[1:] for line in out.getvalue().splitlines() if line.startswith("OPENED"))
+        number = opened["api"].rsplit("/", 1)[1]
+        self.assertEqual([c[c.index("--repo") + 1] for c in fake.calls if c[:2] == ("pr", "create")], [API, API_DOCS])
+        self.assertTrue(bodies[API_DOCS].startswith(f"Docs for {API}#{number}. Merge after it.\n"))
+        self.assertIn(f"Docs: {opened['docs']}\n", bodies[f"repos/{API}/pulls/{number}"])  # the API body, edited once
 
     def test_an_improvement_may_take_the_performance_label(self):
         self.manifest["prs"][0]["labels"] = ["performance", "errors"]
@@ -128,8 +233,8 @@ class ApiPublish(unittest.TestCase):
         self.assertTrue(any("and no other category" in f for f in self.fails()))
 
     def test_check_fails_a_disclosure_line_without_the_model_id(self):
-        body = PR_1185["body"].replace("(Claude Opus 5.5, claude-opus-5-5)", "(Claude Opus 5.5)")
-        (self.task / "pr_body.md").write_text(body + "\n", encoding="utf-8")
+        body = BODY.replace("(Claude Opus 5.5, claude-opus-5-5)", "(Claude Opus 5.5)")
+        (self.task / "pr_body.md").write_text(body, encoding="utf-8")
         self.assertTrue(any("names no model ID" in f for f in self.fails()), self.fails())
 
     def test_post_sets_labels_at_create_and_edits_a_body_through_the_api(self):
@@ -149,15 +254,15 @@ class ApiPublish(unittest.TestCase):
         self.assertEqual(patch[3], f"repos/{API}/pulls/1201")
         self.assertIn("LABEL [api] cleanup, errors set", out.getvalue())
 
-    def test_init_records_the_target_and_takes_no_docs_pr(self):
+    def test_init_records_the_target_and_takes_the_docs_branch_too(self):
         task = Path(self.tmp.name) / "new"
         with mock.patch.object(swarms, "gh", FakeGh()), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(SystemExit):
-                swarms.main(["publish", "init", str(task), "--branch", "x", "--docs-branch", "y", "--target", "api"])
-            swarms.main(["publish", "init", str(task), "--branch", "x", "--target", "api"])
+            swarms.main(["publish", "init", str(task), "--branch", "x", "--docs-branch", "y", "--target", "api"])
         m = json.loads((task / "publish.json").read_text(encoding="utf-8"))
         self.assertEqual((m["target"], m["prs"][0]["id"], m["prs"][0]["labels"], m["prs"][0]["relabel_body"]),
                          ("api", "api", [], None))
+        self.assertEqual([(p["id"], p["repo"], p["head"], p["body"]) for p in m["prs"][1:]],
+                         [("docs", API_DOCS, "Kpeguero16:y", "docs_body.md")])
 
     def test_open_issue_on_the_code_and_docs_repos(self):
         draft = self.task / "issue.md"

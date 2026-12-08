@@ -24,7 +24,7 @@ class ApiStatus(unittest.TestCase):
 
         def fake(*args, **kwargs):
             if args[:2] == ("pr", "view"):
-                return {"number": 7, "body": "", "baseRefName": "main", "headRefOid": "a" * 40, "createdAt": NOW,
+                return {"number": 7, "body": "## Docs\nDocs: checked, no update needed\n", "baseRefName": "main", "headRefOid": "a" * 40, "createdAt": NOW,
                         "updatedAt": NOW, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
                         "isDraft": False, "labels": [{"name": "bug"}], "comments": [], "reviews": [], "commits": [],
                         "statusCheckRollup": rollup, "deletions": 0}
@@ -36,7 +36,46 @@ class ApiStatus(unittest.TestCase):
 
         with mock.patch.object(swarms, "gh", fake):
             facts = swarms.pr_facts(f"https://github.com/{API}/pull/7")
-        self.assertEqual((facts["target"], facts["hint"], facts["signals"], facts["ready"]), ("api", "wait", [], True))
+        self.assertEqual((facts["target"], facts["hint"], facts["signals"], facts["ready"]),
+                         ("api", "wait", ["Docs: checked, no update needed"], True))
+
+    def test_a_docs_line_is_a_signal_and_a_docs_pr_follows_its_api_pr(self):
+        docs = "The-Swarm-Corporation/swarms-api-docs"
+        state = body = None
+
+        def fake(*args, **kwargs):
+            if args[:3] == ("pr", "view", "7"):
+                return {"state": state}
+            if args[:3] == ("pr", "view", "6"):  # an older attempt, closed
+                return {"state": "CLOSED"}
+            if args[:2] == ("pr", "view"):
+                return {"number": 9, "body": body, "baseRefName": "main", "headRefOid": "a" * 40, "createdAt": NOW,
+                        "updatedAt": NOW, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+                        "isDraft": False, "labels": [], "comments": [], "reviews": [], "commits": [],
+                        "statusCheckRollup": [], "deletions": 0}
+            if args[:2] == ("api", "--paginate"):
+                return []
+            if args[0] == "api" and "/compare/" in args[1]:
+                return {"behind_by": 0, "files": []}
+            raise AssertionError(f"unexpected gh call {args}")
+
+        def facts(repo):
+            with mock.patch.object(swarms, "gh", fake):
+                return swarms.pr_facts(f"https://github.com/{repo}/pull/9")
+
+        body = f"Closes #1\n\nDocs: https://github.com/{docs}/pull/20\n"
+        self.assertEqual(facts(API)["signals"], [f"Docs: https://github.com/{docs}/pull/20"])
+        body = "No docs line here.\n"
+        self.assertEqual(facts(API)["signals"], ["no Docs: line, which the target's rule asks of every PR"])
+        body = f"Docs for {API}#7. Merge after it.\n"
+        for state, hint, ready in (("OPEN", "wait", False), ("MERGED", "wait", True), ("CLOSED", "close", False)):
+            got = facts(docs)
+            self.assertEqual((got["hint"], got["ready"]), (hint, ready), state)
+        self.assertEqual(got["signals"], [f"closed without merging: {API}#7"])
+        # a body that also names an older closed PR still waits on the open one it documents
+        body = f"Docs for {API}#7. Merge after it. Replaces {API}#6.\n"
+        state = "OPEN"
+        self.assertEqual(facts(docs)["hint"], "wait")
 
 
 class ApiLedger(unittest.TestCase):
@@ -100,7 +139,7 @@ class Doctor(unittest.TestCase):
         self.assertIn(f"PASS The-Swarm-Corporation/swarms-api-docs: clone {t / 'docs'}, remotes "
                       "origin=https://github.com/The-Swarm-Corporation/swarms-api-docs.git", lines)
 
-    def test_doctor_passes_a_missing_docs_clone_that_the_target_never_uses(self):
+    def test_doctor_fails_a_missing_docs_clone_of_every_target(self):
         fake = lambda *args, **kwargs: {"resources": {"core": {"remaining": 999}, "graphql": {"remaining": 999}}} \
             if args[:2] == ("api", "rate_limit") else swarms.USER
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,5 +152,4 @@ class Doctor(unittest.TestCase):
                 swarms.main(["doctor", "--target", "framework"])
         lines = out.getvalue().splitlines()
         self.assertIn(f"FAIL The-Swarm-Corporation/swarms-framework-docs: no clone at {no} (set SWARMS_DOCS_REPO)", lines)
-        self.assertIn("PASS The-Swarm-Corporation/swarms-api-docs: no clone, and the api target needs none "
-                      "(its docs changes go through gh)", lines)
+        self.assertIn(f"FAIL The-Swarm-Corporation/swarms-api-docs: no clone at {no} (set SWARMS_API_DOCS_REPO)", lines)

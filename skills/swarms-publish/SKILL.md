@@ -30,7 +30,7 @@ python3 $T publish init <task dir> --branch <branch> [--docs-branch <branch>] \
   --item "<shortlist title>" --lead <lead path> --source "<source>" --est <lines> [--target api]
 ```
 
-`init` records the target and each fork branch's current SHA, and the other commands read the target from `publish.json`. It refuses `--docs-branch` for a target whose docs rule isn't a docs PR. Then fill in `competition` for each PR:
+`init` records the target and each fork branch's current SHA, and the other commands read the target from `publish.json`. Then fill in `competition` for each PR:
 
 - `terms`: the issue number and the symbol names.
 - `removed`: for a deletion, a regex for lines the PR removes. Someone else's PR that removes the same lines blocks the post.
@@ -38,7 +38,12 @@ python3 $T publish init <task dir> --branch <branch> [--docs-branch <branch>] \
 
 Without `removed`, a PR mentioning the terms blocks the post only if it was opened after the approval, since nobody has judged it yet.
 
-Optional fields per PR: `"drift": "warn"` when the PR's files change often on master and it merges cleanly around them (the default, `fail`, asks for a rebase); `"commits": 1` to require an exact commit count; `"base_counts": [{"path": ..., "needle": ..., "count": ...}]` to check that master still has what the PR changes; `"copies_allow": ["name"]` for a function that should share its name with one in another file, which `check` otherwise fails as a copy (see `copies` in `swarms-tools`). At the top level, `"security": true` marks a security PR, which needs no issue. Any other code PR fails the checks when a body doesn't close an open issue, and its docs PR fails when the body doesn't name that issue as `<code repo>#N`. The link uses one of the profile's `issue_link` words. When the profile sets `issue_link_lines`, as the API's does, the link must sit in that many first non-blank lines. A target whose `docs_rule` is `docs-impact` (the API) fails a code body that doesn't say what the change means for the docs, and the FAIL line gives the wording the target's `AGENTS.md` asks for.
+Optional fields per PR: `"drift": "warn"` when the PR's files change often on master and it merges cleanly around them (the default, `fail`, asks for a rebase); `"commits": 1` to require an exact commit count; `"base_counts": [{"path": ..., "needle": ..., "count": ...}]` to check that master still has what the PR changes; `"copies_allow": ["name"]` for a function that should share its name with one in another file, which `check` otherwise fails as a copy (see `copies` in `swarms-tools`). At the top level, `"security": true` marks a security PR, which needs no issue. Any other code PR fails the checks when a body doesn't close an open issue, and its docs PR fails when the body doesn't name that issue as `<code repo>#N`, except under the linked rule below. The link uses one of the profile's `issue_link` words. When the profile sets `issue_link_lines`, as the API's does, the link must sit in that many first non-blank lines. A target whose `docs_rule` is `docs-pr-linked` (the API) asks more, and each FAIL line says what to write:
+
+- A code body has the headings in the profile's `body_sections`, in that order, and a `Docs:` line. The line links the docs PR, as `Docs: {{docs.url}}` when the docs PR is in `publish.json` or its URL when it exists already, or says no update is needed. A linked docs PR that was closed without merging fails.
+- A body that says no update is needed also needs `"public_api": false` on its PR in `publish.json`, set after you've checked that the change touches no route, field, default, limit, status code, error body, price, rate limit, model, agent type or auth. A PR that touches one has a docs PR: add it with `--docs-branch`, push that branch to my fork of the docs repo first, and link it. `publish approve` refuses a question that doesn't show the line `public_api: false`, so I see the claim I approve. `"public_api": true` marks a change the paths don't show, and refuses a body that says no update is needed.
+- The docs PR goes second in `publish.json`. Its body opens `Docs for <code repo>#{{<code id>.number}}. Merge after it.`, which `post` fills in, and the code body gets its `Docs:` link in an edit right after. A docs PR names its code PR and not the issue.
+- The merge order, and what happens to a docs PR whose code PR closes, are in the API's `AGENTS.md`. `swarms-status` reports each docs PR as wait, ready or close by the state of its code PR.
 
 Labels follow the target profile's `labels.mode`:
 

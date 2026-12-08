@@ -13,7 +13,7 @@
     "tests": "tests",
     "examples": "examples",
     "noise_checks": [],
-    "guidance": ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml", ".github/PULL_REQUEST_TEMPLATE.yml"]
+    "guidance": ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/pull_request_template.md", ".github/labeler.yml"]
   },
   "docs": {
     "repo": "The-Swarm-Corporation/swarms-api-docs",
@@ -48,7 +48,8 @@
   },
   "issue_link": ["Closes", "Part of"],
   "issue_link_lines": 3,
-  "docs_rule": "docs-impact",
+  "docs_rule": "docs-pr-linked",
+  "body_sections": ["What changed and why", "Checks", "Docs"],
   "proof": "api-tests",
   "ci": "none",
   "body_edit": "gh-api-patch",
