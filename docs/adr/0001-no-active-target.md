@@ -5,4 +5,4 @@ swarms.py used to keep one active Target in module globals that `use_target` rew
 ## Consequences
 
 - A Ledger row with no PR and no recorded Target belongs to the Framework. Those rows predate the API target.
-- publish.json and a docs-issue state file record their Target, and that Target is the one used. A `--target` typed on the command line that disagrees fails. A Target detected from the working tree is overridden.
+- publish.json records its Target (a docs-issue state file did too, until the `docs-issues` command went on 2026-12-08), and that Target is the one used. A `--target` typed on the command line that disagrees fails. A Target detected from the working tree is overridden.
