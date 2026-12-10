@@ -2810,7 +2810,8 @@ def cmd_discord(a):
 def cmd_prs_today(a):
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    groups = prs_on_day(parse_day(a.date))
+    code = [TARGETS[n].code.repo for n in target_names()]  # the standup skips docs PRs
+    groups = prs_on_day(parse_day(a.date), code)
     for repo, prs in groups.items():
         for p in prs:
             facts = gh("pr", "view", str(p["number"]), "--repo", repo, "--json", VIEW_FIELDS)
@@ -3708,7 +3709,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out")
     p.set_defaults(func=cmd_discord)
 
-    p = sub.add_parser("prs-today", help="save facts JSON for each PR opened on a day")
+    p = sub.add_parser("prs-today", help="save facts JSON for each code PR opened on a day")
     p.add_argument("--date")
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_prs_today)

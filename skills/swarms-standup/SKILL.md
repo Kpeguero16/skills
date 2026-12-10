@@ -1,25 +1,25 @@
 ---
 name: swarms-standup
-description: "Build my standup notes: every PR I opened today in swarms, swarms docs, the Swarms API and the API docs, each explained and defended by a fresh agent with proof. Use when the user says \"standup notes\" or \"swarms standup\"."
+description: "Build my standup notes: every code PR I opened today in swarms and the Swarms API, each explained and defended by a fresh agent with proof. Use when the user says \"standup notes\" or \"swarms standup\"."
 ---
 
 # Swarms standup
 
-For every PR I opened today in the code and docs repos of each target, the framework and the API, give its status, the problem, and the fix with a defense of the approach backed by running the code. The notes are for me to read in the chat during standup. One fresh agent per PR writes the prose, so the defense comes from a reader who didn't write the PR.
+For every PR I opened today in the code repo of each target, the framework and the API, give its status, the problem, and the fix with a defense of the approach backed by running the code. The notes are for me to read in the chat during standup. One fresh agent per PR writes the prose, so the defense comes from a reader who didn't write the PR. Docs PRs in swarms-framework-docs and swarms-api-docs stay out.
 
 `$T` is `../swarms-tools/scripts/swarms.py`, next to this skill's folder. `../verify-swarms/SKILL.md` and `../unslop/SKILL.md` sit next to it too. Give agents absolute paths.
 
 ## Process
 
-1. **Collect.** Make an empty run folder and take its real path, since git lists macOS temp folders under `/private`: `run=$(python3 -c "import os, tempfile; print(os.path.realpath(tempfile.mkdtemp()))")`. It works on Windows too, with `python` and your shell's syntax. Then `python3 $T prs-today --out "$run"`, adding `--date yesterday` or `--date YYYY-MM-DD` for another day. It saves one facts JSON per PR, merged and closed PRs included, for every target. With no PRs, say so, remove `$run` and stop.
-2. **Check out.** `python3 $T checkout --run "$run"` fetches once per clone, so parallel agents never fight over fetch locks. It makes a detached worktree at each PR head (`$run/wt-<repo>-<n>`) and at its merge base (`$run/base-<repo>-<n>`), from the PR's own clone and base branch. `<repo>` is `swarms`, `swarms-framework-docs`, `swarms-api` or `swarms-api-docs`.
+1. **Collect.** Make an empty run folder and take its real path, since git lists macOS temp folders under `/private`: `run=$(python3 -c "import os, tempfile; print(os.path.realpath(tempfile.mkdtemp()))")`. It works on Windows too, with `python` and your shell's syntax. Then `python3 $T prs-today --out "$run"`, adding `--date yesterday` or `--date YYYY-MM-DD` for another day. It saves one facts JSON per code PR, merged and closed PRs included, for every target, and skips the docs repos. With no PRs, say so, remove `$run` and stop.
+2. **Check out.** `python3 $T checkout --run "$run"` fetches once per clone, so parallel agents never fight over fetch locks. It makes a detached worktree at each PR head (`$run/wt-<repo>-<n>`) and at its merge base (`$run/base-<repo>-<n>`), from the PR's own clone and base branch. `<repo>` is `swarms` or `swarms-api`.
 3. **Dispatch.** Launch one fresh `general-purpose` agent per PR with the prompt below, all in one message so they run in parallel, and wait for every one. Merged and closed PRs get an agent too. A dozen PRs take about 10 minutes.
 4. **Assemble.** Sort each repo's PRs by `createdAt` and fill the format below. From the facts JSON, take the status of a merged or closed PR, dated in local time. Take the reason for a close from the agent. Everything else comes from the agent's reply. Agents run long, so cut every answer to its main point: Status and Problem at most 1 line, Fix at most 3. Print the result as normal chat text, not in a code block, so the chat renders it. Apply `unslop` to every line you cut or write.
 5. **Clean up**, also after a failure: `python3 $T cleanup --run "$run"`. Check that it printed no `still listed` line. Don't run `git status` in the main clones: it can take their index lock while another session works there.
 
 ## Format
 
-Group by repo under `## Swarms`, `## Swarms docs`, `## Swarms API` and `## Swarms API docs`, in that order, PRs in creation order, and drop a heading with no PRs. Each PR gets a `###` heading: the PR number linked to its URL, then the description from the WARP title without the `[TYPE][Symbol]` brackets. Put a blank line between the label lines, because chat markdown joins adjacent lines into one paragraph.
+Group by repo under `## Swarms` and `## Swarms API`, in that order, PRs in creation order, and drop a heading with no PRs. Each PR gets a `###` heading: the PR number linked to its URL, then the description from the WARP title without the `[TYPE][Symbol]` brackets. Put a blank line between the label lines, because chat markdown joins adjacent lines into one paragraph.
 
 ```markdown
 ## Swarms
@@ -54,7 +54,7 @@ Find out, from the PR body, its linked issue, `gh pr diff`, the review comments 
 - how the change solves it;
 - why this approach is the right one: what it was chosen over, and the evidence that it works.
 
-Run the code for proof wherever it can run; reading the diff alone isn't enough. Show the test or repro red on the base and green on the PR with `prove`, using `--copy` for the PR's test files. A docs PR tracks a code PR, and it isn't ready until that PR merges. An API PR (Swarms-API) gets the proof in verify-swarms' "The API" section: the unit tests on both trees, a `TestClient` repro, and the OpenAPI hash on both trees. `prove` blanks the keys there and refuses a tree with a `.env`; never start the server.
+Run the code for proof wherever it can run; reading the diff alone isn't enough. Show the test or repro red on the base and green on the PR with `prove`, using `--copy` for the PR's test files. An API PR (Swarms-API) gets the proof in verify-swarms' "The API" section: the unit tests on both trees, a `TestClient` repro, and the OpenAPI hash on both trees. `prove` blanks the keys there and refuses a tree with a `.env`; never start the server.
 
 Status, for an open PR: ready to merge means not a draft, `mergeable` is MERGEABLE, `mergeStateStatus` isn't BLOCKED or DIRTY, `reviewDecision` isn't CHANGES_REQUESTED or REVIEW_REQUIRED, no check is still pending, no maintainer comment left unanswered, no unmerged PR it must follow, and CI adds no failures (compare with the base branch as verify-swarms describes; API CI counts for nothing, since every workflow there fails at startup). Anything you can't confirm counts as not ready. A merged PR gets its merge date. A closed one gets who closed it and why.
 

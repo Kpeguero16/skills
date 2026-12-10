@@ -78,7 +78,7 @@ class DiscordList(unittest.TestCase):
 
 
 class Standup(unittest.TestCase):
-    def test_the_run_folder_gets_api_prs_and_checks_each_out_from_its_own_clone_and_base(self):
+    def test_the_run_folder_gets_api_prs_but_no_docs_prs_and_checks_each_out_from_its_own_clone_and_base(self):
         def fake_gh(*args, **kwargs):
             if args[:2] == ("pr", "view"):
                 return {"baseRefName": "master" if SWARMS in args else "main", "headRefOid": "a" * 40}
@@ -98,9 +98,8 @@ class Standup(unittest.TestCase):
             swarms.main(["prs-today", "--out", tmp, "--date", "2026-12-07", "--target", "framework"])
             swarms.main(["checkout", "--run", tmp, "--target", "framework"])
             made = sorted(p.name for p in Path(tmp).iterdir())
-        self.assertEqual(made, ["swarms-4100.json", "swarms-api-4100.json", "swarms-framework-docs-4100.json"])
-        self.assertEqual(fetched, {"fw": "refs/pull/4100/head", "api": "refs/pull/4100/head",
-                                   "swarms-framework-docs": "refs/pull/4100/head"})
+        self.assertEqual(made, ["swarms-4100.json", "swarms-api-4100.json"])
+        self.assertEqual(fetched, {"fw": "refs/pull/4100/head", "api": "refs/pull/4100/head"})
 
 
 class Retro(unittest.TestCase):
