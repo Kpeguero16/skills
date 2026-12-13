@@ -2433,10 +2433,13 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             live = f"missing ({str(e)[:80]})"
         say("PASS" if live == pr["sha"] else "FAIL", f"{tag} {fork}:{branch} is at {live[:8]}, expected {pr['sha'][:8]}")
         try:
-            existing = [p for p in gh("pr", "list", "--repo", repo, "--state", "all", "--head", branch, "--json",
-                                      "number,url,headRepositoryOwner") or []
-                        if p["headRepositoryOwner"]["login"].lower() == owner.lower()]
-            say("FAIL" if existing else "PASS", f"{tag} PR already exists: {existing[0]['url']}" if existing else f"{tag} no PR yet for {branch}")
+            existing = existing_pr(pr)
+            if not existing:
+                say("PASS", f"{tag} no PR yet for {branch}")
+            elif existing["title"] == title.strip():  # a post that stopped partway; post picks it up
+                say("INFO", f"{tag} {existing['url']} is open with the approved title; post goes on from it")
+            else:
+                say("FAIL", f"{tag} PR already exists: {existing['url']}")
         except GhError as e:
             say("FAIL", f"{tag} could not list PRs for {branch}: {e}")
         try:
@@ -2522,21 +2525,37 @@ def wait_for_label(t: Target, url: str, seconds: int) -> bool:
         time.sleep(20)
 
 
+def existing_pr(pr: dict) -> dict | None:
+    """The PR already opened from this PR's fork branch, in any state, or None."""
+    owner, branch = pr["head"].split(":", 1)
+    found = [p for p in gh("pr", "list", "--repo", pr["repo"], "--state", "all", "--head", branch, "--json",
+                           "number,url,title,headRepositoryOwner") or []
+             if p["headRepositoryOwner"]["login"].lower() == owner.lower()]
+    return found[0] if found else None
+
+
 def create_pr(pr: dict, title: str, body_file: Path) -> str:
-    labels = [arg for label in pr["labels"] for arg in ("--label", label)]
+    """Open the PR, then add its labels over REST.
+
+    gh pr create --label sets labels through updatePullRequest, which an author without write access
+    can't call, so the PR opens and the command still fails (Swarms-API #1332).
+    """
     try:
-        return gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
-                  "--title", title, "--body-file", body_file, *labels, json_out=False, tries=1).strip().splitlines()[-1]
+        url = gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
+                 "--title", title, "--body-file", body_file, json_out=False, tries=1).strip().splitlines()[-1]
     except GhError as e:
         if "rate limit" not in str(e).lower():
             raise
-        # GraphQL is used up; REST has its own budget, and takes the labels in a second call.
-        data = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
-                  "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)
-        if pr["labels"]:
-            gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{data['number']}/labels",
+        # GraphQL is used up; REST has its own budget.
+        url = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
+                 "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)["html_url"]
+    if pr["labels"]:
+        try:
+            gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{url.rstrip('/').split('/')[-1]}/labels",
                *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
-        return data["html_url"]
+        except GhError:
+            pass  # check_labels prints the WARN line and the command that adds them
+    return url
 
 
 def check_labels(pr: dict, number: int) -> str:
@@ -2566,7 +2585,8 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
         body_file = scratch / f"{pr['id']}.md"
         body_file.write_text(render((task / pr["body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
         try:
-            url = create_pr(pr, title, body_file)
+            found = existing_pr(pr)  # publish check let it through only with the approved title
+            url = found["url"] if found else create_pr(pr, title, body_file)
         except GhError as e:
             done = ", ".join(p["url"] for p in posted.values()) or "nothing"
             left = ", ".join(p["id"] for p in m["prs"] if p["id"] not in posted)

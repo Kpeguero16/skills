@@ -225,6 +225,33 @@ class ApiPublish(unittest.TestCase):
         self.assertTrue(bodies[API_DOCS].startswith(f"Docs for {API}#{number}. Merge after it.\n"))
         self.assertIn(f"Docs: {opened['docs']}\n", bodies[f"repos/{API}/pulls/{number}"])  # the API body, edited once
 
+    def test_post_goes_on_from_a_pr_that_opened_before_it_stopped(self):
+        self.add_docs_pr()
+        title = PR_1185["title"]
+        mine = {"number": 1332, "url": f"https://github.com/{API}/pull/1332", "title": title,
+                "headRepositoryOwner": {"login": "Kpeguero16"}}
+        self.check()  # saves and approves the text
+
+        class Posted(FakeGh):  # only the API branch has a PR
+            def __call__(self, *args, **kwargs):
+                if args[:2] == ("pr", "list") and "--head" in args:
+                    return [mine] if args[args.index("--head") + 1] == PR_1185["head"] else []
+                return super().__call__(*args, **kwargs)
+
+        fake, out = Posted(PR_1185["files"]), io.StringIO()
+        with mock.patch.object(swarms, "gh", fake):
+            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
+            lines = swarms.publish_checks(t, self.task, m, None)
+            with contextlib.redirect_stdout(out):
+                code = swarms.publish_post(t, self.task, m, label_wait=0)
+        self.assertIn(f"INFO [api] {mine['url']} is open with the approved title; post goes on from it", lines)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual([c[c.index("--repo") + 1] for c in fake.calls if c[:2] == ("pr", "create")], [API_DOCS])
+        self.assertIn(f"repos/{API}/pulls/1332", [c[3] for c in fake.calls if "PATCH" in c])  # its Docs: link filled
+        mine["title"] = "[BUGF][x][Someone else's]"  # a PR with another title is still refused
+        with mock.patch.object(swarms, "gh", Posted(PR_1185["files"])):
+            self.assertIn(f"FAIL [api] PR already exists: {mine['url']}", swarms.publish_checks(t, self.task, m, None))
+
     def test_an_improvement_may_take_the_performance_label(self):
         self.manifest["prs"][0]["labels"] = ["performance", "errors"]
         (self.task / "pr_title.txt").write_text(PR_1185["title"].replace("CLEANUP", "IMPROVEMENT"), encoding="utf-8")
@@ -248,10 +275,13 @@ class ApiPublish(unittest.TestCase):
             code = swarms.publish_post(t, self.task, m, label_wait=0)
         self.assertEqual(code, 0, out.getvalue())
         create = next(c for c in fake.calls if c[:2] == ("pr", "create"))
-        self.assertEqual([create[i + 1] for i, a in enumerate(create) if a == "--label"], ["cleanup", "errors"])
+        self.assertNotIn("--label", create)  # gh sets those through updatePullRequest, which an author can't call
+        number = next(line for line in out.getvalue().splitlines() if line.startswith("OPENED api ")).rsplit("/", 1)[1]
+        labels = next(c for c in fake.calls if c[-1].startswith("labels[]"))
+        self.assertEqual((labels[3], labels[5], labels[7]), (f"repos/{API}/issues/{number}/labels", "labels[]=cleanup", "labels[]=errors"))
         self.assertFalse([c for c in fake.calls if c[:2] in (("pr", "edit"), ("pr", "view"))])
         patch = next(c for c in fake.calls if "PATCH" in c)
-        self.assertEqual(patch[3], f"repos/{API}/pulls/1201")
+        self.assertEqual(patch[3], f"repos/{API}/pulls/{number}")
         self.assertIn("LABEL [api] cleanup, errors set", out.getvalue())
 
     def test_init_records_the_target_and_takes_the_docs_branch_too(self):
