@@ -51,6 +51,9 @@ class FakeGh:
             return self.issues
         if args[:2] == ("pr", "create"):
             return f"https://github.com/{args[args.index('--repo') + 1]}/pull/{1200 + len(self.calls)}\n"
+        if args[0] == "api" and args[1].endswith("/pulls") and "-f" in args:  # REST create, for a PR with labels
+            number = 1200 + len(self.calls)
+            return {"number": number, "html_url": f"https://github.com/{args[1][len('repos/'):-len('/pulls')]}/pull/{number}"}
         if args[:2] == ("issue", "create"):
             return f"https://github.com/{args[args.index('--repo') + 1]}/issues/7\n"
         if args[0] == "api" and "-X" in args:
@@ -209,6 +212,8 @@ class ApiPublish(unittest.TestCase):
         class Spy(FakeGh):
             def __call__(self, *args, **kwargs):
                 args = tuple(map(str, args))
+                if args[0] == "api" and args[1].endswith("/pulls"):
+                    bodies[args[1][len("repos/"):-len("/pulls")]] = Path(args[-1][len("body=@"):]).read_text(encoding="utf-8")
                 if args[:2] == ("pr", "create"):
                     bodies[args[args.index("--repo") + 1]] = Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
                 if "PATCH" in args:
@@ -221,9 +226,32 @@ class ApiPublish(unittest.TestCase):
             self.assertEqual(swarms.publish_post(t, self.task, m, label_wait=0), 0, out.getvalue())
         opened = dict(line.split()[1:] for line in out.getvalue().splitlines() if line.startswith("OPENED"))
         number = opened["api"].rsplit("/", 1)[1]
-        self.assertEqual([c[c.index("--repo") + 1] for c in fake.calls if c[:2] == ("pr", "create")], [API, API_DOCS])
+        self.assertEqual([c[1] for c in fake.calls if c[0] == "api" and c[1].endswith("/pulls")], [f"repos/{API}/pulls"])
+        self.assertEqual([c[c.index("--repo") + 1] for c in fake.calls if c[:2] == ("pr", "create")], [API_DOCS])
         self.assertTrue(bodies[API_DOCS].startswith(f"Docs for {API}#{number}. Merge after it.\n"))
         self.assertIn(f"Docs: {opened['docs']}\n", bodies[f"repos/{API}/pulls/{number}"])  # the API body, edited once
+
+    def test_a_rerun_skips_the_pr_a_partial_post_opened(self):
+        self.add_docs_pr()
+        self.save()
+        open_pr = {"number": 1331, "url": f"https://github.com/{API}/pull/1331", "state": "OPEN", "headRefOid": "a" * 40,
+                   "title": PR_1185["title"], "headRepositoryOwner": {"login": "Kpeguero16"}}
+
+        class Rerun(FakeGh):
+            def __call__(self, *args, **kwargs):
+                if args[:2] == ("pr", "list") and API in args:
+                    self.calls.append(tuple(map(str, args)))
+                    return [open_pr]
+                return super().__call__(*args, **kwargs)
+
+        fake, out = Rerun(), io.StringIO()
+        with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
+            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
+            self.assertEqual(swarms.publish_post(t, self.task, m, label_wait=0), 0, out.getvalue())
+        self.assertIn(f"ALREADY api {open_pr['url']}", out.getvalue())
+        self.assertEqual([c for c in fake.calls if c[0] == "api" and c[1].endswith("/pulls")], [])
+        self.assertEqual([c[c.index("--repo") + 1] for c in fake.calls if c[:2] == ("pr", "create")], [API_DOCS])
+        self.assertTrue(any("PATCH" in c and c[3] == f"repos/{API}/pulls/1331" for c in fake.calls))
 
     def test_an_improvement_may_take_the_performance_label(self):
         self.manifest["prs"][0]["labels"] = ["performance", "errors"]
@@ -247,11 +275,12 @@ class ApiPublish(unittest.TestCase):
             m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
             code = swarms.publish_post(t, self.task, m, label_wait=0)
         self.assertEqual(code, 0, out.getvalue())
-        create = next(c for c in fake.calls if c[:2] == ("pr", "create"))
-        self.assertEqual([create[i + 1] for i, a in enumerate(create) if a == "--label"], ["cleanup", "errors"])
-        self.assertFalse([c for c in fake.calls if c[:2] in (("pr", "edit"), ("pr", "view"))])
+        self.assertFalse([c for c in fake.calls if c[:2] in (("pr", "create"), ("pr", "edit"), ("pr", "view"))])
+        labels = next(c for c in fake.calls if c[:3] == ("api", "-X", "POST") and c[3].endswith("/labels"))
+        self.assertEqual([a for a in labels if a.startswith("labels[]")], ["labels[]=cleanup", "labels[]=errors"])
         patch = next(c for c in fake.calls if "PATCH" in c)
-        self.assertEqual(patch[3], f"repos/{API}/pulls/1201")
+        first = next(line.split()[2] for line in out.getvalue().splitlines() if line.startswith("OPENED api "))
+        self.assertEqual(patch[3], f"repos/{API}/pulls/{first.rsplit('/', 1)[1]}")
         self.assertIn("LABEL [api] cleanup, errors set", out.getvalue())
 
     def test_init_records_the_target_and_takes_the_docs_branch_too(self):

@@ -62,7 +62,7 @@ A title or body can name another PR in the folder: `{{framework.url}}`, `{{frame
 4. After `RESULT posted` or `RESULT PARTIAL`, call `link_pull_request` for each URL on an `OPENED` line, as your next call.
 5. Report the `FAIL`, `WARN` and `LABEL` lines, then end with the lines after `DISCORD`, exactly as printed.
 
-`RESULT checks failed` means nothing was posted: quote the `FAIL` lines and stop. Don't rebase, edit the approved text, retry the post or post another way. `RESULT PARTIAL` (exit 3) means some PRs exist and their ledger row is written. Say which, and don't run it again, since the checks refuse a PR that exists. When a body still says "(linked in a moment)", the line gives the edit command and the saved body with the links filled. Show me that command and run it only after I say so. When a create failed partway, a posted body that names the missing PR keeps "(linked in a moment)" with no command: fix its link once that PR exists.
+`RESULT checks failed` means nothing was posted: quote the `FAIL` lines and stop. Don't rebase, edit the approved text, retry the post or post another way. `RESULT PARTIAL` (exit 3) means some PRs exist and their ledger row is written. Say which. When a create failed, fix its cause, then run `check` and `post` again: both skip a PR that is open at the approved commit with the approved title, create the rest and fill the links. They still refuse any other PR from the same branch. When a body still says "(linked in a moment)" after every PR exists, the line gives the edit command and the saved body with the links filled. Show me that command and run it only after I say so.
 
 ## Scheduling
 
