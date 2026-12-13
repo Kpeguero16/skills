@@ -272,7 +272,7 @@ class ApiPublish(unittest.TestCase):
         self.add_docs_pr()
         self.save()
         opened = {"number": 1263, "url": f"https://github.com/{API}/pull/1263", "state": "OPEN",
-                  "headRepositoryOwner": {"login": "Kpeguero16"}, "headRefOid": "a" * 40}
+                  "headRepositoryOwner": {"login": "Kpeguero16"}, "headRefOid": "a" * 40, "baseRefName": "main"}
 
         class Stopped(FakeGh):
             def __call__(self, *args, **kwargs):
@@ -289,6 +289,10 @@ class ApiPublish(unittest.TestCase):
             self.assertEqual(swarms.publish_post(t, self.task, m, label_wait=0), 0, out.getvalue())
         self.assertEqual([c[c.index("--repo") + 1] for c in fake.calls if c[:2] == ("pr", "create")], [API_DOCS])
         self.assertTrue(any("PATCH" in c and c[3] == f"repos/{API}/pulls/1263" for c in fake.calls))
+        self.assertTrue(any("POST" in c and c[3] == f"repos/{API}/issues/1263/labels" for c in fake.calls))
+        opened["baseRefName"] = "dev"  # a PR into another branch is not this approval's
+        self.assertIn(f"FAIL [api] PR already exists: {opened['url']}", self.check(fake=Stopped(PR_1185["files"])))
+        opened["baseRefName"] = "main"
         opened["headRefOid"] = "b" * 40  # a PR from another commit is not this approval's
         self.assertIn(f"FAIL [api] PR already exists: {opened['url']}", self.check(fake=Stopped(PR_1185["files"])))
 
@@ -320,8 +324,9 @@ class ApiPublish(unittest.TestCase):
         self.assertEqual([a for a in add if a.startswith("labels[]=")], ["labels[]=cleanup", "labels[]=errors"])
         self.assertFalse([c for c in fake.calls if c[:2] in (("pr", "edit"), ("pr", "view"))])
         patch = next(c for c in fake.calls if "PATCH" in c)
-        first = next(line.split()[2] for line in out.getvalue().splitlines() if line.startswith("OPENED api "))
-        self.assertEqual(patch[3], f"repos/{API}/pulls/{first.rsplit('/', 1)[1]}")
+        first = next(line.split()[2] for line in out.getvalue().splitlines() if line.startswith("OPENED api ")).rsplit("/", 1)[1]
+        self.assertEqual(add[3], f"repos/{API}/issues/{first}/labels")
+        self.assertEqual(patch[3], f"repos/{API}/pulls/{first}")
         self.assertIn("LABEL [api] cleanup, errors set", out.getvalue())
 
     def test_init_records_the_target_and_takes_the_docs_branch_too(self):

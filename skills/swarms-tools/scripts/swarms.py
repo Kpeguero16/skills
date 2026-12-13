@@ -3204,11 +3204,11 @@ def posted_pr(pr: dict) -> dict | None:
         pr: One entry of publish.json.
 
     Returns:
-        Its number, url, state and head SHA, or None.
+        Its number, url, state, head SHA and base branch, or None.
     """
     owner, branch = pr["head"].split(":", 1)
     for found in gh("pr", "list", "--repo", pr["repo"], "--state", "all", "--head", branch, "--json",
-                    "number,url,headRepositoryOwner,headRefOid,state") or []:
+                    "number,url,headRepositoryOwner,headRefOid,baseRefName,state") or []:
         if found["headRepositoryOwner"]["login"].lower() == owner.lower():
             return found
     return None
@@ -3216,7 +3216,18 @@ def posted_pr(pr: dict) -> dict | None:
 
 def resumable(pr: dict, found: dict) -> bool:
     """Whether an existing PR is this entry, posted from its approved SHA by a post that stopped partway."""
-    return found.get("state") == "OPEN" and found.get("headRefOid") == pr["sha"]
+    return (found.get("state"), found.get("headRefOid"), found.get("baseRefName")) == ("OPEN", pr["sha"], pr["base"])
+
+
+def add_labels(pr: dict, number: int | str) -> None:
+    """Set the entry's labels over REST. gh pr create --label uses updatePullRequest, which Swarms-API refuses (#1263)."""
+    if not pr["labels"]:
+        return
+    try:
+        gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{number}/labels",
+           *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
+    except GhError:
+        pass  # check_labels prints the WARN line with the command to add them
 
 
 def create_pr(pr: dict, title: str, body_file: Path) -> str:
@@ -3229,13 +3240,7 @@ def create_pr(pr: dict, title: str, body_file: Path) -> str:
         # GraphQL is used up; REST has its own budget.
         url = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
                  "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)["html_url"]
-    # Labels go over REST: gh pr create --label sets them with updatePullRequest, which Swarms-API refuses (#1263).
-    if pr["labels"]:
-        try:
-            gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{url.rstrip('/').split('/')[-1]}/labels",
-               *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
-        except GhError:
-            pass  # check_labels prints the WARN line with the command to add them
+    add_labels(pr, url.rstrip("/").split("/")[-1])
     return url
 
 
@@ -3268,6 +3273,7 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
             posted[pr["id"]] = {"url": found["url"], "number": found["number"], "title": title}
             print(f"RESUMED {pr['id']} {found['url']}", flush=True)
             if pr["labels"]:
+                add_labels(pr, found["number"])
                 print(check_labels(pr, found["number"]), flush=True)
             continue
         body_file = scratch / f"{pr['id']}.md"
@@ -3280,7 +3286,7 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
             if posted:
                 record_post(m, posted)
             print(f"RESULT PARTIAL: [{pr['id']}] gh pr create failed ({e}); already posted: {done}; "
-                  f"not posted: {left}. Don't rerun: the checks refuse a PR that exists.")
+                  f"not posted: {left}. Fix the error, then rerun publish post: it resumes after the PRs already posted.")
             return 3
         posted[pr["id"]] = {"url": url, "number": int(url.rstrip("/").split("/")[-1]), "title": title}
         print(f"OPENED {pr['id']} {url}", flush=True)
