@@ -2009,6 +2009,18 @@ def every_clone() -> list[Path]:
     return list(dict.fromkeys(side.clone() for t in TARGETS.values() for side in t.repos))
 
 
+def foreign_worktrees(run: Path) -> list[Path]:
+    """Every linked worktree under run that's still there, found by its .git file. A folder with a .git of its
+    own isn't searched further."""
+    found = []
+    for folder, dirs, _ in os.walk(run):
+        if os.path.isfile(os.path.join(folder, ".git")):
+            found.append(Path(folder))
+        if os.path.exists(os.path.join(folder, ".git")):
+            dirs[:] = []
+    return found
+
+
 def cleanup(run: Path) -> list[str]:
     run = run.resolve()
     removed, problems = [], []
@@ -2023,6 +2035,18 @@ def cleanup(run: Path) -> list[str]:
                     out = subprocess.run(["git", "-C", str(clone), "worktree", "remove", "--force", str(path)],
                                          capture_output=True, text=True)
                     (removed if out.returncode == 0 else problems).append(str(path))
+    tried = {Path(p) for p in removed + problems}
+    for path in (p for p in foreign_worktrees(run) if p not in tried):  # from a repo that isn't a target's
+        common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+        out = subprocess.run(["git", "--git-dir", common, "worktree", "remove", "--force", str(path)],
+                             capture_output=True, text=True) if common else None
+        if out and out.returncode == 0:
+            removed.append(str(path))
+        else:
+            problems.append(f"can't remove the worktree {path}: "
+                            + ((out.stderr.strip() if out else "") or "git can't find the repo that owns it"))
+    if problems:  # deleting the folder would leave those worktrees registered in their repos
+        return problems + [f"left {run} in place; remove those worktrees by hand, then run cleanup again"]
     shutil.rmtree(run, ignore_errors=True)
     for clone in every_clone():
         if clone.exists():
