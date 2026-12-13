@@ -334,7 +334,9 @@ class FakeGh:
             raise swarms.GhError(f"gh api {repo}: HTTP 404")
 
 
-class Command(unittest.TestCase):
+class PruneCase(unittest.TestCase):
+    """HOME, the clone variables and the skills clone in a temp folder; run_prune runs main with a fake gh."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name).resolve()
@@ -351,8 +353,11 @@ class Command(unittest.TestCase):
         with mock.patch.dict(os.environ, self.env), mock.patch.object(swarms, "gh", fake), \
                 mock.patch.object(swarms, "installed_clone", lambda home: self.skills_clone), \
                 redirect_stdout(out), redirect_stderr(err):
-            code = swarms.main(["prune", *args])
+            code = swarms.main(["prune", *map(str, args)])
         return code, out.getvalue(), err.getvalue()
+
+
+class Command(PruneCase):
 
     def test_a_wrong_gh_login_fails_before_anything(self):
         fake = FakeGh(login="someone")
@@ -404,11 +409,256 @@ class Command(unittest.TestCase):
         # no upstream to compare with: the skills repo's branches are read once, as the fork's
         self.assertEqual(fake.calls.count(("api", "--paginate", "--slurp", f"repos/{SKILLS}/branches")), 1)
 
-    def test_apply_isnt_built_yet(self):
-        with self.assertRaises(SystemExit) as e:
-            self.run_prune(FakeGh(), "--apply")
-        self.assertIn("isn't built yet", str(e.exception.code))
 
+
+class ApplyGh(FakeGh):
+    """FakeGh that also reads, deletes and syncs fork refs. `live` holds each ref's SHA at apply time where it
+    differs from the plan's listing (None: gone); a ref in `refuse` fails its DELETE; a fork in `sync_fail` fails
+    its sync."""
+
+    def __init__(self, live=None, refuse=(), sync_fail=(), **kw):
+        super().__init__(**kw)
+        self.live, self.refuse, self.sync_fail = dict(live or {}), set(refuse), set(sync_fail)
+        self.deleted, self.synced = [], []
+
+    def ref(self, repo, b):
+        key = f"{repo}:{b}"
+        return self.live[key] if key in self.live else self.branches.get(repo, {}).get(b)
+
+    def __call__(self, *args, json_out=True, **kw):
+        if args[0] == "api" and "/git/ref" in args[-1]:
+            path = args[-1]
+            repo = "/".join(path.split("/")[1:3])
+            b = path.split("/heads/", 1)[1]
+            tip = self.ref(repo, b)
+            if tip is None:
+                raise swarms.GhError(f"gh api {path}: Not Found (HTTP 404)")
+            if args[1:3] == ("-X", "DELETE"):
+                self.calls.append(args)
+                if f"{repo}:{b}" in self.refuse:
+                    raise swarms.GhError(f"gh api -X DELETE {path}: Reference cannot be deleted (HTTP 422)")
+                self.deleted.append(f"{repo}:{b}")
+                self.live[f"{repo}:{b}"] = None
+                return ""
+            self.calls.append(args)
+            return {"ref": f"refs/heads/{b}", "object": {"sha": tip, "type": "commit"}}
+        if args[:2] == ("repo", "sync"):
+            self.calls.append(args)
+            if args[2] in self.sync_fail:
+                raise swarms.GhError(f"gh repo sync {args[2]}: can't sync because there are diverging changes")
+            self.synced.append(args[2:])
+            return ""
+        return super().__call__(*args, json_out=json_out, **kw)
+
+
+class ApplyCase(PruneCase):
+    """A plain tasks root and a machine name for the record."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(SWARMS_TASKS=str(self.root / "tasks"), SWARMS_MACHINE="testbox")
+
+    def record(self) -> list[str]:
+        files = list((self.root / "tasks" / "spring-cleaning").glob("*.txt"))
+        self.assertEqual([f.name for f in files], [f"{swarms.dt.date.today().isoformat()}-testbox.txt"])
+        return files[0].read_text(encoding="utf-8").splitlines()
+
+
+class Apply(ApplyCase):
+
+    def test_f1_deletes_the_fork_branch_and_records_it(self):
+        fake = ApplyGh(mine={SWARMS: [pr(5, "MERGED", "fix/a", sha("a"))]},
+                       branches={"Kpeguero16/swarms": {"fix/a": sha("a"), "master": sha("0")}})
+        code, out, _ = self.run_prune(fake, "--fork", "--apply")
+        got = out.splitlines()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.deleted, ["Kpeguero16/swarms:fix/a"])
+        self.assertIn("DELETE fork Kpeguero16/swarms fix/a aaaaaaaa F1 #5", got)
+        self.assertEqual(got[-1], "RESULT applied: 1 deleted (fork 1, branch 0, worktree 0, ref 0), 0 kept, "
+                                  "0 warnings")
+        today = swarms.dt.date.today().isoformat()
+        self.assertEqual(self.record()[-1],
+                         "\t".join([today, "testbox", "fork", "Kpeguero16/swarms", "fix/a", sha("a"), "F1", "5"]))
+
+
+    def test_a_moved_tip_keeps_a_gone_branch_counts_and_a_failed_delete_warns_while_the_rest_go_on(self):
+        mine = [pr(n, "MERGED", f"fix/{c}", sha(c)) for n, c in enumerate("abcd", start=1)]
+        fork = {f"fix/{c}": sha(c) for c in "abcd"} | {"feat/up": sha("e"), "feat/up2": sha("f")}
+        fake = ApplyGh(mine={SWARMS: mine}, branches={"Kpeguero16/swarms": fork,
+                                                      SWARMS: {"feat/up": sha("e"), "feat/up2": sha("f")}},
+                       live={"Kpeguero16/swarms:fix/a": sha("1"), "Kpeguero16/swarms:fix/b": None,
+                             f"{SWARMS}:feat/up2": sha("2")},
+                       refuse={"Kpeguero16/swarms:fix/c"})
+        code, out, _ = self.run_prune(fake, "--fork", "--apply")
+        got = out.splitlines()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(fake.deleted, ["Kpeguero16/swarms:feat/up", "Kpeguero16/swarms:fix/d"])
+        for line in ["DELETE fork Kpeguero16/swarms feat/up eeeeeeee F2",
+                     "KEEP fork Kpeguero16/swarms feat/up2 ffffffff F2: upstream feat/up2 moved to 22222222 "
+                     "after the plan",
+                     "KEEP fork Kpeguero16/swarms fix/a aaaaaaaa F1 #1: the tip moved to 11111111 after the plan",
+                     "INFO Kpeguero16/swarms: fix/b was already gone",
+                     "WARN Kpeguero16/swarms: couldn't delete fix/c: gh api -X DELETE "
+                     "repos/Kpeguero16/swarms/git/refs/heads/fix/c: Reference cannot be deleted (HTTP 422)",
+                     "DELETE fork Kpeguero16/swarms fix/d dddddddd F1 #4"]:
+            self.assertIn(line, got)
+        self.assertEqual(got[-1], "RESULT applied: 3 deleted (fork 3, branch 0, worktree 0, ref 0), 2 kept, "
+                                  "1 warning")
+        # the record holds what this run deleted, not what someone else had
+        self.assertEqual([line.split("\t")[4] for line in self.record() if not line.startswith("#")],
+                         ["feat/up", "fix/d"])
+
+    def test_each_target_fork_is_synced_after_its_pass_but_not_the_skills_repo_or_a_skipped_repo(self):
+        fake = ApplyGh(fail={"Kpeguero16/Swarms-API"}, sync_fail={"Kpeguero16/swarms-framework-docs"})
+        code, out, _ = self.run_prune(fake, "--fork", "--apply")
+        got = out.splitlines()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(sorted(fake.synced), [
+            ("Kpeguero16/swarms", "--source", SWARMS, "--branch", "master"),
+            ("Kpeguero16/swarms-api-docs", "--source", "The-Swarm-Corporation/swarms-api-docs", "--branch", "main"),
+        ])
+        self.assertIn(f"INFO Kpeguero16/swarms: synced master with {SWARMS}", got)
+        self.assertIn("WARN Kpeguero16/swarms-framework-docs: gh repo sync failed: gh repo sync "
+                      "Kpeguero16/swarms-framework-docs: can't sync because there are diverging changes", got)
+        self.assertFalse(any("--force" in c for c in fake.calls))
+        # nothing synced or deleted on a dry run
+        fake = ApplyGh()
+        self.run_prune(fake, "--fork")
+        self.assertEqual(fake.synced, [])
+
+    def test_without_a_tasks_root_the_record_is_printed_with_a_warning(self):
+        self.env["SWARMS_TASKS"] = ""  # the default root under the temp HOME doesn't exist
+        fake = ApplyGh(mine={SWARMS: [pr(5, "MERGED", "fix/a", sha("a"))]},
+                       branches={"Kpeguero16/swarms": {"fix/a": sha("a"), "master": sha("0")}})
+        code, out, _ = self.run_prune(fake, "--fork", "--apply")
+        got = out.splitlines()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(fake.deleted, ["Kpeguero16/swarms:fix/a"])
+        warn = [g for g in got if g.startswith("WARN")]
+        self.assertEqual(len(warn), 1, out)
+        self.assertTrue(warn[0].startswith("WARN the record of what was deleted wasn't written: no tasks root at "),
+                        warn[0])
+        today = swarms.dt.date.today().isoformat()
+        record = "\t".join([today, "testbox", "fork", "Kpeguero16/swarms", "fix/a", sha("a"), "F1", "5"])
+        self.assertEqual(got[got.index(warn[0]) + 1], record)
+        self.assertEqual(got[-1], "RESULT applied: 1 deleted (fork 1, branch 0, worktree 0, ref 0), 0 kept, "
+                                  "1 warning")
+        self.assertFalse((self.root / "home" / "Documents").exists())
+
+    def test_a_dry_run_or_an_apply_with_nothing_deleted_writes_no_record(self):
+        fake = ApplyGh(mine={SWARMS: [pr(5, "MERGED", "fix/a", sha("a"))]},
+                       branches={"Kpeguero16/swarms": {"fix/a": sha("a"), "master": sha("0")}})
+        self.run_prune(fake, "--fork")
+        self.run_prune(ApplyGh(), "--fork", "--apply")
+        self.assertFalse((self.root / "tasks").exists())
+
+    def test_a_branch_name_with_url_characters_is_encoded_in_the_api_path(self):
+        fake = ApplyGh(mine={SWARMS: [pr(5, "MERGED", "fix/a#1", sha("a"))]},
+                       branches={"Kpeguero16/swarms": {"fix/a#1": sha("a"), "fix/a": sha("b")}})
+        fake.ref = lambda repo, b: {"fix/a%231": sha("a"), "fix/a": sha("b")}.get(b)
+        code, out, _ = self.run_prune(fake, "--fork", "--apply")
+        self.assertEqual(code, 0, out)
+        self.assertIn(("api", "-X", "DELETE", "repos/Kpeguero16/swarms/git/refs/heads/fix/a%231"), fake.calls)
+
+class ApplyLocal(ApplyCase):
+    """--local --apply on a temp clone of kyegomez/swarms, with a complete protect file."""
+
+    def setUp(self):
+        super().setUp()
+        self.c = Clone(self.root)
+        self.env["SWARMS_REPO"] = str(self.c.path)
+        self.protect = self.root / "protect.json"
+        self.protect.write_text(json.dumps({"complete": True, "worktrees": [], "branches": []}))
+        self.head = git(self.c.path, "rev-parse", "master")
+        self.mine = []
+
+    def worktree(self, name: str) -> tuple[Path, str]:
+        tip = self.c.branch(name)
+        wt = self.root / "wt" / name.replace("/", "-")
+        git(self.c.path, "worktree", "add", "-q", wt, name)
+        self.mine.append(pr(len(self.mine) + 1, "MERGED", name, tip))
+        return wt, tip
+
+    def apply(self, *args):
+        fake = ApplyGh(mine={SWARMS: self.mine}, branches={"Kpeguero16/swarms": {"master": self.head}})
+        return self.run_prune(fake, "--local", "--apply", "--protect", self.protect, *args)
+
+    def branches(self) -> list[str]:
+        return git(self.c.path, "for-each-ref", "refs/heads", "--format=%(refname:lstrip=2)").splitlines()
+
+    def test_merged_branches_worktrees_and_stale_tracking_refs_go_and_are_recorded(self):
+        a = self.c.branch("t3/a")
+        self.mine.append(pr(9, "MERGED", "t3/a", a))
+        wt, tip = self.worktree("t3/done")
+        age(wt)
+        git(self.c.path, "update-ref", "refs/remotes/origin/fix/gone", self.head)
+        size = swarms.dir_size(wt)
+        code, out, _ = self.apply("--json", self.root / "applied.json")
+        got = out.splitlines()
+        self.assertEqual(code, 0, out)
+        for line in [f"DELETE branch {SWARMS} t3/a {a[:8]} A #9",
+                     f"DELETE worktree {SWARMS} {wt} t3/done {tip[:8]} A #2",
+                     f"DELETE ref {SWARMS} origin/fix/gone"]:
+            self.assertIn(line, got)
+        self.assertEqual(got[-1], "RESULT applied: 3 deleted (fork 0, branch 1, worktree 1, ref 1), 0 kept, "
+                                  "0 warnings")
+        self.assertEqual(self.branches(), ["master"])
+        self.assertFalse(wt.exists())
+        self.assertEqual(git(self.c.path, "for-each-ref", "refs/remotes/origin"), "")
+        rows = json.loads((self.root / "applied.json").read_text())
+        self.assertEqual([x["size_bytes"] for x in rows if x["scope"] == "worktree"], [size])
+        self.assertEqual([line.split("\t")[2:5] for line in self.record() if not line.startswith("#")],
+                         [["branch", SWARMS, "t3/a"], ["worktree", SWARMS, "t3/done"],
+                          ["ref", SWARMS, "origin/fix/gone"]])
+
+    def test_a_worktree_git_refuses_to_remove_keeps_its_branch_and_warns(self):
+        wt, tip = self.worktree("t3/cached")
+        (wt / "__pycache__").mkdir()
+        (wt / "__pycache__" / "x.pyc").write_bytes(b"x")  # ignorable to prune, untracked to git
+        age(wt)
+        code, out, _ = self.apply()
+        got = out.splitlines()
+        self.assertEqual(code, 1, out)
+        warn = [g for g in got if g.startswith("WARN")]
+        self.assertEqual(len(warn), 1, out)
+        self.assertTrue(warn[0].startswith(f"WARN {SWARMS}: git worktree remove {wt} failed, so t3/cached stays: "),
+                        warn[0])
+        self.assertTrue(wt.exists())
+        self.assertIn("t3/cached", self.branches())
+        self.assertEqual(got[-1], "RESULT applied: 0 deleted (fork 0, branch 0, worktree 0, ref 0), 0 kept, "
+                                  "1 warning")
+
+    def test_a_lock_error_is_tried_once_more_then_warns_and_the_lock_stays(self):
+        a = self.c.branch("t3/a")
+        self.mine.append(pr(9, "MERGED", "t3/a", a))
+        lock = self.c.path / ".git" / "refs" / "heads" / "t3" / "a.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("")
+        waits = []
+        with mock.patch.object(swarms.time, "sleep", waits.append):
+            code, out, _ = self.apply()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(any(g.startswith(f"WARN {SWARMS}: git branch -D t3/a failed: ") for g in out.splitlines()),
+                        out)
+        self.assertTrue(lock.exists())
+        self.assertIn("t3/a", self.branches())
+        # the other git lets go before the second try
+        with mock.patch.object(swarms.time, "sleep", lambda s: lock.unlink()):
+            code, out, _ = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"DELETE branch {SWARMS} t3/a {a[:8]} A #9", out.splitlines())
+
+    def test_worktree_entries_whose_folder_is_gone_are_pruned_and_their_merged_branch_goes(self):
+        wt, tip = self.worktree("t3/vanished")
+        import shutil
+        shutil.rmtree(wt)
+        code, out, _ = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"DELETE branch {SWARMS} t3/vanished {tip[:8]} A #1", out.splitlines())
+        self.assertIn(f"INFO {SWARMS}: git worktree prune removed 1 entry whose folder was gone", out.splitlines())
+        self.assertEqual(self.branches(), ["master"])
+        self.assertEqual(len(swarms.worktrees(self.c.path)), 1)
 
 if __name__ == "__main__":
     unittest.main()

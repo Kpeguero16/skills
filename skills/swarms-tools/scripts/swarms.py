@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import tokenize
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -2007,6 +2008,7 @@ def cleanup(run: Path) -> list[str]:
 IGNORABLE = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store", "node_modules"})
 ROW_KEYS = ("action", "scope", "repo", "name", "sha", "rule", "pr", "path", "reason", "kind", "size_bytes")
 PROTECTED = "named by a thread or scheduled task"
+SKIPPED = "a gh query failed, so nothing in this repo was decided"
 
 
 @dataclass(frozen=True)
@@ -2148,7 +2150,7 @@ def plan_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool,
     try:
         facts = repo_facts(r, fork_pass)
     except GhError as e:
-        return [row("WARN", repo=r.repo, reason=f"a gh query failed, so nothing in this repo was decided: {e}")]
+        return [row("WARN", repo=r.repo, reason=f"{SKIPPED}: {e}")]
     out = []
     if fork_pass:
         keep = {}
@@ -2161,14 +2163,19 @@ def plan_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool,
     return out
 
 
+def done_elsewhere(x: dict) -> bool:
+    """An INFO row about something someone else deleted between the plan and the apply, which counts as done."""
+    return x["action"] == "INFO" and x["scope"] is not None
+
+
 def plan_result(rows: list[dict], applied: bool = False) -> str:
     scopes = ("fork", "branch", "worktree", "ref")
-    n = collections.Counter(x["scope"] for x in rows if x["action"] == "DELETE")
+    n = collections.Counter(x["scope"] for x in rows if x["action"] == "DELETE" or done_elsewhere(x))
     kept = sum(x["action"] == "KEEP" for x in rows)
     warns = sum(x["action"] == "WARN" for x in rows)
     each = ", ".join(f"{s} {n[s]}" for s in scopes)
-    verb = "applied" if applied else "plan"
-    return (f"RESULT {verb}: {sum(n.values())} to delete ({each}), {kept} kept, "
+    verb, done = ("applied", "deleted") if applied else ("plan", "to delete")
+    return (f"RESULT {verb}: {sum(n.values())} {done} ({each}), {kept} kept, "
             f"{warns} warning{'' if warns == 1 else 's'}")
 
 
@@ -2282,7 +2289,7 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
                             "--format=%(refname:lstrip=2)").stdout.splitlines())
     trees = worktrees(clone)
     mains = {same_path(m) for m in main_clones} | ({same_path(trees[0]["path"])} if trees else set())
-    checked_out = {w["branch"]: w for w in trees if w["branch"]}
+    checked_out = {w["branch"]: w for w in trees if w["branch"] and not w["prunable"]}  # folder gone: --apply prunes it
     mine, open_prs = facts["mine"], facts["open"]
     merged = sorted((p for p in mine if p["state"] == "MERGED"), key=lambda p: -p["number"])
     by_oid = {p["headRefOid"]: p for p in merged}
@@ -2356,7 +2363,7 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
         fields = dict(name=name, sha=tip, rule=rule, pr=n)
         linked = w is not None and same_path(w["path"]) not in mains
         if linked:
-            fields.update(scope="worktree", path=str(w["path"]))
+            fields.update(scope="worktree", path=str(w["path"]), size_bytes=dir_size(w["path"]))
             decided.add(same_path(w["path"]))
         else:
             fields.update(scope="branch")
@@ -2397,6 +2404,129 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
             if b not in ("HEAD", base) and b not in facts["fork_branches"]:
                 out.append(row("DELETE", "ref", r.repo, name=f"{fork_remote}/{b}"))
     return out
+
+
+# prune --apply plans each repo again from fresh facts, then carries out its DELETE rows one at a time. Each
+# DELETE row comes back as what happened: DELETE (done), KEEP (the branch moved since the plan), an INFO with a
+# scope (someone else deleted it first, which counts as done) or WARN (it failed; the rest goes on).
+
+
+def gh_missing(e: GhError) -> bool:
+    return "404" in str(e) or "Not Found" in str(e)
+
+
+def apply_fork(r: PruneRepo, x: dict) -> dict:
+    """Delete one fork branch after reading its SHA again (and, for F2, the upstream branch's)."""
+    b = x["name"]
+    ref = urllib.parse.quote(b, safe="/")  # a # or ? in a name would cut the path short at another branch
+
+    def tip(repo: str) -> str | None:
+        try:
+            return ((gh("api", f"repos/{repo}/git/ref/heads/{ref}") or {}).get("object") or {}).get("sha")
+        except GhError as e:
+            if gh_missing(e):
+                return None
+            raise
+    gone = dict(x, action="INFO", reason=f"{b} was already gone")
+    try:
+        now = tip(r.fork)
+        if now is None:
+            return gone
+        if now != x["sha"]:
+            return dict(x, action="KEEP", kind="merged-kept", reason=f"the tip moved to {now[:8]} after the plan")
+        if x["rule"] == "F2" and (up := tip(r.repo)) != x["sha"]:
+            moved = f"moved to {up[:8]}" if up else "is gone"
+            return dict(x, action="KEEP", kind="merged-kept", reason=f"upstream {b} {moved} after the plan")
+        gh("api", "-X", "DELETE", f"repos/{r.fork}/git/refs/heads/{ref}", json_out=False)
+    except GhError as e:
+        if gh_missing(e):
+            return gone
+        return row("WARN", repo=r.fork, reason=f"couldn't delete {b}: {e}")
+    return x
+
+
+def apply_local(r: PruneRepo, x: dict) -> dict:
+    """Delete one local branch, linked worktree (then its branch) or tracking ref. prune_git tries once more
+    after a lock error; a lock that stays is left alone."""
+    clone, name = r.clone, x["name"]
+
+    def failed(what: str, p: subprocess.CompletedProcess, then: str = "") -> dict:
+        return row("WARN", repo=r.repo, reason=f"{what} failed{then}: {(p.stderr or p.stdout).strip()[:300]}")
+
+    if x["scope"] == "ref":
+        p = prune_git(clone, "update-ref", "-d", f"refs/remotes/{name}")
+        return x if p.returncode == 0 else failed(f"git update-ref -d refs/remotes/{name}", p)
+    if x["scope"] == "worktree":
+        p = prune_git(clone, "worktree", "remove", x["path"])  # never --force: git refuses a worktree with changes
+        if p.returncode:
+            return failed(f"git worktree remove {x['path']}", p, f", so {name} stays")
+    p = prune_git(clone, "branch", "-D", name)
+    if p.returncode:
+        removed = f"removed {x['path']}, but " if x["scope"] == "worktree" else ""
+        return failed(f"{removed}git branch -D {name}", p)
+    return x
+
+
+def apply_row(r: PruneRepo, x: dict) -> dict:
+    return apply_fork(r, x) if x["scope"] == "fork" else apply_local(r, x)
+
+
+def apply_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool, days: int, here: Path,
+               mains: tuple) -> list[dict]:
+    """One repo planned again and carried out. Worktree entries whose folder is gone are pruned first, so their
+    branches can go."""
+    pre = []
+    if local_pass and (r.clone / ".git").exists():
+        p = prune_git(r.clone, "worktree", "prune", "--verbose")
+        n = sum(line.startswith("Removing ") for line in (p.stdout + p.stderr).splitlines())
+        if p.returncode:
+            pre.append(row("WARN", repo=r.repo, reason=f"git worktree prune failed in {r.clone}: "
+                                                       f"{p.stderr.strip()[:300]}"))
+        elif n:
+            pre.append(row("INFO", repo=r.repo, reason=f"git worktree prune removed {n} "
+                                                       f"entr{'y' if n == 1 else 'ies'} whose folder was gone"))
+    rows = pre + plan_repo(r, protect, fork_pass, local_pass, days, here, mains)
+    if any(x["action"] == "WARN" and (x["reason"] or "").startswith(SKIPPED) for x in rows):
+        return rows
+    out = [apply_row(r, x) if x["action"] == "DELETE" else x for x in rows if x["scope"] == "fork"]
+    if fork_pass and r.target:
+        try:
+            gh("repo", "sync", r.fork, "--source", r.repo, "--branch", r.base, json_out=False)
+            out.append(row("INFO", repo=r.fork, reason=f"synced {r.base} with {r.repo}"))
+        except GhError as e:
+            out.append(row("WARN", repo=r.fork, reason=f"gh repo sync failed: {e}"))
+    return out + [apply_row(r, x) if x["action"] == "DELETE" else x for x in rows if x["scope"] != "fork"]
+
+
+RESTORE_NOTE = """\
+# Branches, worktrees and tracking refs swarms.py prune deleted, one per line, tab separated:
+# date, machine, scope, repo, name, full SHA, rule, PR.
+# To restore a local branch: git branch <name> <sha> in that repo's clone (a worktree: then git worktree add).
+# To restore a fork branch: Restore branch on its PR's page, or gh api repos/<fork>/git/refs -f ref=refs/heads/<name> -f sha=<sha>.
+# To restore a tracking ref: git fetch in that clone.
+"""
+
+
+def record_lines(rows: list[dict]) -> list[str]:
+    today = dt.date.today().isoformat()
+    return ["\t".join([today, machine(), x["scope"], x["repo"], x["name"], x["sha"] or "", x["rule"] or "",
+                       str(x["pr"] or "")]) for x in rows if x["action"] == "DELETE"]
+
+
+def write_record(lines: list[str]) -> str | None:
+    """Append the deletions to spring-cleaning/<date>-<machine>.txt in the tasks root. Returns a warning when
+    they couldn't be written or pushed."""
+    name = f"{dt.date.today().isoformat()}-{machine()}.txt"
+    try:
+        with tasks_write(f"prune on {machine()}: {len(lines)} deleted") as root:
+            f = root / "spring-cleaning" / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            text = "" if f.exists() else RESTORE_NOTE
+            with f.open("a", encoding="utf-8", newline="\n") as out:
+                out.write(text + "".join(line + "\n" for line in lines))
+    except (TasksSyncError, OSError) as e:
+        return f"the record of what was deleted wasn't written: {e} The rows follow."
+    return None
 
 
 # ---------------------------------------------------------------- rules watch
@@ -3244,8 +3374,6 @@ def cmd_cleanup(a):
 
 
 def cmd_prune(a):
-    if a.apply:
-        raise SystemExit("FAIL prune --apply isn't built yet; run prune without --apply for the plan")
     protect = load_protect(a.protect)
     login = (gh("api", "user", "--jq", ".login", json_out=False) or "").strip()
     if login.lower() != USER.lower():
@@ -3256,11 +3384,16 @@ def cmd_prune(a):
     mains, here = tuple(r.clone for r in repos), Path.cwd()
     shown = sys.stderr if a.json == "-" else sys.stdout  # stdout holds only the JSON then
     rows = []
+    step = apply_repo if a.apply else plan_repo
     for r in repos:
-        for x in plan_repo(r, protect, fork_pass, local_pass, a.days, here, mains):
+        for x in step(r, protect, fork_pass, local_pass, a.days, here, mains):
             print(prune_line(x), file=shown, flush=True)
             rows.append(x)
-    print(plan_result(rows), file=shown)
+    record = record_lines(rows) if a.apply else []
+    if record and (problem := write_record(record)):
+        rows.append(row("WARN", reason=problem))
+        print(prune_line(rows[-1]), *record, sep="\n", file=shown)
+    print(plan_result(rows, applied=a.apply), file=shown)
     if a.json == "-":
         print(json.dumps(rows, indent=1))
     elif a.json:
