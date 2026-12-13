@@ -4044,17 +4044,47 @@ def cmd_run(a):
     return run_pinned(a.t, Path(a.tree), a.cmd, python, Path(a.log) if a.log else None)
 
 
+@contextlib.contextmanager
+def copied_into(base: Path, head: Path, rels: list[str]):
+    """Copy each file from head into base, and put base back afterwards, even when the run fails: a file base
+    had gets its old copy back, and a new file and the folders made for it are deleted."""
+    with tempfile.TemporaryDirectory() as keep:
+        undo = []  # (dst, saved copy or None), newest last
+        made = []  # folders made for new files, deepest last
+        try:
+            for n, rel in enumerate(rels):
+                src, dst = head / rel, base / rel
+                missing = [p for p in [dst.parent, *dst.parent.parents] if not p.exists()]
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                made += reversed(missing)
+                saved = None
+                if dst.exists():
+                    saved = Path(keep) / str(n)
+                    shutil.copy2(dst, saved)
+                undo.append((dst, saved))
+                shutil.copy2(src, dst)
+                print(f"copied {rel} from head into base")
+            yield
+        finally:
+            for dst, saved in reversed(undo):
+                if saved:
+                    shutil.copy2(saved, dst)
+                else:
+                    dst.unlink(missing_ok=True)
+            for folder in reversed(made):
+                with contextlib.suppress(OSError):
+                    folder.rmdir()  # only if empty: the run may have left files there
+            if undo:
+                print(f"put back {len(undo)} copied files in base")
+
+
 def cmd_prove(a):
     python = Path(a.python) if a.python else venv_python(a.t)
     base, head = Path(a.base).resolve(), Path(a.head).resolve()
     evidence = Path(a.evidence).resolve() if a.evidence else None
-    for rel in a.copy or []:
-        src, dst = head / rel, base / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        print(f"copied {rel} from head into base")
-    print("== base")
-    base_rc = run_pinned(a.t, base, list(a.cmd), python, evidence / "base.log" if evidence else None)
+    with copied_into(base, head, a.copy or []):
+        print("== base")
+        base_rc = run_pinned(a.t, base, list(a.cmd), python, evidence / "base.log" if evidence else None)
     print("== head")
     head_rc = run_pinned(a.t, head, list(a.cmd), python, evidence / "head.log" if evidence else None)
     if base_rc != 0 and head_rc == 0:
