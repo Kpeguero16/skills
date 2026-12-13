@@ -1111,14 +1111,29 @@ def commit_all(root: Path, message: str) -> bool:
     return True
 
 
-def rebase_on_remote(root: Path) -> None:
+def rebase_started(root: Path) -> bool:
+    """Whether a rebase is in progress in the root, as when one stopped on a conflict."""
+    return any((root / tasks_git(root, "rev-parse", "--git-path", d).stdout.strip()).exists()
+               for d in ("rebase-merge", "rebase-apply"))
+
+
+def rebase_on_remote(root: Path, again: bool = True) -> None:
     if tasks_git(root, "rev-parse", "-q", "--verify", "@{u}").returncode:
         return  # the remote branch doesn't exist yet
     done = tasks_git(root, "rebase", "-q", "@{u}")
-    if done.returncode:
+    if not done.returncode:
+        return
+    said = (done.stdout + done.stderr).strip()
+    if rebase_started(root):
         tasks_git(root, "rebase", "--abort")
         raise TasksSyncError(f"tasks: this machine and {TASKS_REPO} changed the same file, so the rebase in {root} "
-                             f"stopped. Resolve it there by hand.\n{(done.stdout + done.stderr).strip()}")
+                             f"stopped. Resolve it there by hand.\n{said}")
+    # The rebase refused to start: another session sharing the clone wrote a file after this one committed.
+    # Commit that too and try once more; never stash or discard another session's work.
+    if again and commit_all(root, f"Files written on {machine()}"):
+        return rebase_on_remote(root, again=False)
+    raise TasksSyncError(f"tasks: the rebase in {root} didn't start, most likely because another session changed "
+                         f"a file there after this one committed. Run the command again.\n{said}")
 
 
 def require_tasks_root(root: Path) -> None:
