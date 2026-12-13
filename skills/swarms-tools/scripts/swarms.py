@@ -2841,6 +2841,10 @@ def cmd_cleanup(a):
         print(line)
 
 
+def cmd_prune(a):
+    raise SystemExit("FAIL prune isn't built yet")
+
+
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 LOG_STAMP = re.compile(r"^\S*\d{4}-\d\d-\d\dT[\d:.]+Z ")
 MERGE_LINE = re.compile(r"Merge [0-9a-f]{40} into ([0-9a-f]{40})")
@@ -3722,6 +3726,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("cleanup", help="remove every worktree under --run, then the folder")
     p.add_argument("--run", required=True)
     p.set_defaults(func=cmd_cleanup)
+
+    p = sub.add_parser("prune", help="delete merged branches and worktrees on the forks and this machine; dry run "
+                                     "unless --apply")
+    p.add_argument("--fork", action="store_true", help="only the remote branches on each fork and the skills repo")
+    p.add_argument("--local", action="store_true", help="only this machine's clones and their worktrees")
+    p.add_argument("--protect", metavar="FILE", help="JSON from the swarms-prune skill: worktrees and branches "
+                                                     "that threads and scheduled tasks use")
+    p.add_argument("--days", type=int, default=3, help="protect a worktree with a file changed in the last N days")
+    p.add_argument("--json", metavar="FILE", help="save the plan as JSON; - prints it")
+    p.add_argument("--apply", action="store_true", help="carry the plan out")
+    p.set_defaults(func=cmd_prune)
 
     p = sub.add_parser("status", help="facts, signals and a verdict hint for every open PR")
     p.add_argument("--out")
