@@ -26,6 +26,7 @@ Every command takes `--target NAME`. Without it, the target is the one whose cod
 | `discord [--date D] [--out F]` | The Discord lists of PRs opened that day, one per target, since each target has its own channel: its code repo and its docs repo, escaped, one section per repo. Each target's list is written beside `F` as `<name>-<target>`, such as `list-framework.md` and `list-api.md`. A list of 2,000 characters or more is split at line breaks into messages under 2,000, the next ones as `<name>-<target>-2`, `-3`. On stderr, the characters per message in each channel, the PR count per repo and the day's mix, and `OVER THE LIMIT` when one line alone is too long. |
 | `prs-today --out DIR [--date D]` | Facts JSON for each PR opened that day in every target's code and docs repo, one file per PR, named `<short>-<n>.json` after the repo's `short` in its profile. |
 | `checkout --run DIR [3166 docs#400 master SHA]` | Detached worktrees under DIR at each PR head and its merge base, with one fetch per clone. A merged PR's base is the base branch as it was before the merge commit. With no targets it uses every facts JSON in DIR, each PR from its own repo's clone and base branch, whatever target the command names. |
+| `prune [--fork] [--local] [--protect FILE] [--days N] [--json FILE] [--apply]` | Deletes what has merged, by PR head SHAs since the targets squash-merge. On each target's fork and in the skills repo: my branches whose merged PR has the same head SHA, and on a fork, copies of upstream branches, at the upstream SHA, that I never opened a PR from. In this machine's clones: merged local branches, the linked worktrees that hold them, and tracking refs whose fork branch is gone. `--fork` or `--local` runs one pass, and neither runs both. It is a dry run unless `--apply`, which plans again and deletes. A worktree is removed only when the `--protect` file from `swarms-prune` is complete and doesn't list it, nothing in it changed in the last `--days` (3), and `git status` shows nothing but caches. Branches the file names are never deleted. A failed query skips that repo with a `WARN` and exit 1, and the others go on. `--apply` writes each deletion to `spring-cleaning/<date>-<machine>.txt` in the tasks root. `--json` saves the plan's rows (`-` prints them). The `swarms-prune` skill runs it. |
 | `cleanup --run DIR` | Removes every worktree under DIR from every target's clones, then DIR. It touches no other worktree. |
 | `run --tree T [--log F] -- CMD` | Runs CMD in T with the pinned offline environment, after checking that the target's package (`swarms` or `api`) comes from T. `python`, `pytest`, `black` and `ruff` run from the venv in the target's code clone. In an API tree it also blanks every variable with a `KEY`, `KEYS`, `TOKEN`, `SECRET`, `PASSWORD` or `DSN` part in its name, and refuses to start when a `.env` exists in T's `api/`, in T or in a folder above T. |
 | `prove --base B --head H [--copy F...] [--evidence DIR] -- CMD` | Runs CMD in both trees, as `run` does, with the target taken from H. It prints `PROOF` and exits 0 only when CMD fails on base and passes on head. |
@@ -69,7 +70,7 @@ The defaults are the Mac layout, from each target's profile. Set these to overri
 | `SWARMS_API_REPO` | `~/Documents/Programming/Swarms-API` |
 | `SWARMS_API_DOCS_REPO` | `~/Documents/Programming/swarms-api-docs` |
 | `SWARMS_TASKS` | `~/Documents/Programming/swarms-tasks`, a clone of `Kpeguero16/swarms-tasks` |
-| `SWARMS_MACHINE` | `mac` on macOS, `pc` on Windows. It names this machine's ledger file. |
+| `SWARMS_MACHINE` | `mac` on macOS, `pc` on Windows. It names this machine's ledger file and its `prune` record. Set it on a second Mac. |
 
 ## Records
 
@@ -86,7 +87,7 @@ Files over 2 MB, such as full test logs, never go into the repo. They stay on th
 - `scan` knows one such reader. `capture_init` reports every constructor parameter by reading it off `self`, so `scan` prints a `WARN telemetry reads` line for a name that is a parameter of a class calling it. That attribute isn't unused.
 - `style` reads only what a diff adds, so it never asks for old code to be fixed. It can't judge a comment that narrates the code, a vague name or tight spacing. Those still need a read.
 - `status` hints are mechanical. The `swarms-status` skill reads the evidence and decides the verdict.
-- In the main clones, only `checkout` and `cleanup` run git, and only `fetch` and `worktree`. Nothing here checks out, stashes or switches a branch there.
+- In the main clones, only `checkout`, `cleanup` and `prune` run git. `checkout` and `cleanup` run only `fetch` and `worktree`. `prune` also reads with `merge-base` and `status`, removes worktrees without `--force`, and deletes the branches and tracking refs its plan names, with `branch -D` and `update-ref -d`. Nothing here checks out, stashes or switches a branch there.
 - The ledger's `later` column compares lines of text. A fix that removes one of my lines for its own reasons shows up there too, so read both PRs before calling it a miss.
 
 ## Changing it
