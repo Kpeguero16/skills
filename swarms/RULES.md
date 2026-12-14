@@ -14,6 +14,7 @@ The Mac clones are in `~/Documents/Programming/`, one folder per repo. `swarms-t
 ## The main clones
 
 - Other sessions and scheduled jobs share the main clones. Run no git there except `fetch` and `worktree`. In Claude Code, `claude/hooks/guard.py` blocks the rest in every target's clones.
+- The one exception is `swarms.py prune`, run by the `swarms-prune` skill. It deletes merged branches, finished worktrees and stale tracking refs in the main clones. Run it, never those git commands by hand.
 - Work in a T3 worktree or a detached worktree in a temp folder. `swarms-tools` makes and removes them.
 - Local base branches are often behind. Start from `git fetch upstream <base>` and `upstream/<base>`.
 - Push from a T3 worktree with `git push origin HEAD:refs/heads/<branch>`, and don't rename the worktree's branch. T3 has replaced worktrees after a rename.

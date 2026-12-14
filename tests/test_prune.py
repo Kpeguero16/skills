@@ -6,6 +6,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -32,7 +33,7 @@ def pr(n, state, head, oid, base="master", owner=ME):
 
 
 def framework(clone: Path = Path("/nowhere")) -> swarms.PruneRepo:
-    return swarms.PruneRepo(repo=SWARMS, fork="Kpeguero16/swarms", base="master", clone=clone, target=True)
+    return swarms.PruneRepo(repo=SWARMS, fork="Kpeguero16/swarms", base="master", clone=clone, is_target=True)
 
 
 def facts(mine=(), open_prs=(), fork=None, upstream=None, default="master") -> dict:
@@ -62,7 +63,7 @@ class ForkRules(unittest.TestCase):
         got = lines(swarms.fork_rows(framework(), f, swarms.Protect(branches=frozenset({"fix/p"}))))
         self.assertEqual(got, [
             "REPORT merged-kept fork Kpeguero16/swarms fix/a 11111111: the tip moved after #5 merged",
-            "REPORT merged-kept fork Kpeguero16/swarms fix/d dddddddd: the tip moved after #9 merged",
+            "REPORT merged-kept fork Kpeguero16/swarms fix/d dddddddd: #9 merged from someone:fix/d, not this fork",
             f"KEEP fork Kpeguero16/swarms fix/p 99999999 F1 #10: {swarms.PROTECTED}",
         ])
 
@@ -88,7 +89,7 @@ class ForkRules(unittest.TestCase):
                          ["DELETE fork Kpeguero16/swarms feat/x aaaaaaaa F2"])
 
     def test_the_skills_repo_has_no_f2_and_keeps_the_branch_its_clone_has_checked_out(self):
-        skills = swarms.PruneRepo(repo=SKILLS, fork=SKILLS, base="main", clone=Path("/nowhere"), target=False)
+        skills = swarms.PruneRepo(repo=SKILLS, fork=SKILLS, base="main", clone=Path("/nowhere"), is_target=False)
         f = facts(mine=[pr(5, "MERGED", "t3/a", sha("a"), base="main")], default="main",
                   fork={"t3/a": sha("a"), "t3/copy": sha("b"), "main": sha("0")}, upstream={"t3/copy": sha("b")})
         self.assertEqual(lines(swarms.fork_rows(skills, f, swarms.Protect(), keep={"t3/a": "checked out in /c"})), [
@@ -144,7 +145,7 @@ class Clone:
         return tip
 
     def repo(self) -> swarms.PruneRepo:
-        return swarms.PruneRepo(repo=SWARMS, fork="Kpeguero16/swarms", base=self.base, clone=self.path, target=True)
+        return swarms.PruneRepo(repo=SWARMS, fork="Kpeguero16/swarms", base=self.base, clone=self.path, is_target=True)
 
 
 class LocalRules(unittest.TestCase):
@@ -350,6 +351,7 @@ class PruneCase(unittest.TestCase):
 
     def run_prune(self, fake, *args):
         out, err = io.StringIO(), io.StringIO()
+        self.out = out  # what was printed, for a run that raises
         with mock.patch.dict(os.environ, self.env), mock.patch.object(swarms, "gh", fake), \
                 mock.patch.object(swarms, "installed_clone", lambda home: self.skills_clone), \
                 redirect_stdout(out), redirect_stderr(err):
@@ -416,9 +418,10 @@ class ApplyGh(FakeGh):
     differs from the plan's listing (None: gone); a ref in `refuse` fails its DELETE; a fork in `sync_fail` fails
     its sync."""
 
-    def __init__(self, live=None, refuse=(), sync_fail=(), **kw):
+    def __init__(self, live=None, refuse=(), sync_fail=(), retried=(), **kw):
         super().__init__(**kw)
         self.live, self.refuse, self.sync_fail = dict(live or {}), set(refuse), set(sync_fail)
+        self.retried = set(retried)  # the DELETE goes through, times out, and gh's retry finds nothing to delete
         self.deleted, self.synced = [], []
 
     def ref(self, repo, b):
@@ -439,6 +442,8 @@ class ApplyGh(FakeGh):
                     raise swarms.GhError(f"gh api -X DELETE {path}: Reference cannot be deleted (HTTP 422)")
                 self.deleted.append(f"{repo}:{b}")
                 self.live[f"{repo}:{b}"] = None
+                if f"{repo}:{b}" in self.retried:
+                    raise swarms.GhError(f"gh api -X DELETE {path}: Reference does not exist (HTTP 422)")
                 return ""
             self.calls.append(args)
             return {"ref": f"refs/heads/{b}", "object": {"sha": tip, "type": "commit"}}
@@ -507,6 +512,38 @@ class Apply(ApplyCase):
         # the record holds what this run deleted, not what someone else had
         self.assertEqual([line.split("\t")[4] for line in self.record() if not line.startswith("#")],
                          ["feat/up", "fix/d"])
+
+    def test_each_deletion_prints_when_done_and_is_recorded_when_a_later_repo_raises(self):
+        seen = []
+
+        class Gh(ApplyGh):
+            def __call__(gh, *args, **kw):
+                if args[1:3] == ("-X", "DELETE"):
+                    seen.append(sys.stdout.getvalue())  # what was printed before this DELETE
+                if args[:2] == ("pr", "list") and "The-Swarm-Corporation/swarms-framework-docs" in args:
+                    raise RuntimeError("boom")
+                return super().__call__(*args, **kw)
+
+        fake = Gh(mine={SWARMS: [pr(5, "MERGED", "fix/a", sha("a")), pr(6, "MERGED", "fix/b", sha("b"))]},
+                  branches={"Kpeguero16/swarms": {"fix/a": sha("a"), "fix/b": sha("b"), "master": sha("0")}})
+        with self.assertRaises(RuntimeError):
+            self.run_prune(fake, "--fork", "--apply")
+        self.assertEqual(fake.deleted, ["Kpeguero16/swarms:fix/a", "Kpeguero16/swarms:fix/b"])
+        self.assertIn("DELETE fork Kpeguero16/swarms fix/a aaaaaaaa F1 #5", seen[1].splitlines())
+        self.assertEqual([line.split("\t")[4] for line in self.record() if not line.startswith("#")],
+                         ["fix/a", "fix/b"])
+
+    def test_a_delete_whose_retry_finds_the_ref_gone_counts_as_done_and_is_recorded(self):
+        fake = ApplyGh(mine={SWARMS: [pr(5, "MERGED", "fix/a", sha("a"))]},
+                       branches={"Kpeguero16/swarms": {"fix/a": sha("a"), "master": sha("0")}},
+                       retried={"Kpeguero16/swarms:fix/a"})
+        code, out, _ = self.run_prune(fake, "--fork", "--apply")
+        got = out.splitlines()
+        self.assertEqual(code, 0, out)
+        self.assertIn("DELETE fork Kpeguero16/swarms fix/a aaaaaaaa F1 #5", got)
+        self.assertEqual(got[-1], "RESULT applied: 1 deleted (fork 1, branch 0, worktree 0, ref 0), 0 kept, "
+                                  "0 warnings")
+        self.assertEqual([line.split("\t")[4] for line in self.record() if not line.startswith("#")], ["fix/a"])
 
     def test_each_target_fork_is_synced_after_its_pass_but_not_the_skills_repo_or_a_skipped_repo(self):
         fake = ApplyGh(fail={"Kpeguero16/Swarms-API"}, sync_fail={"Kpeguero16/swarms-framework-docs"})
@@ -659,6 +696,41 @@ class ApplyLocal(ApplyCase):
         self.assertIn(f"INFO {SWARMS}: git worktree prune removed 1 entry whose folder was gone", out.splitlines())
         self.assertEqual(self.branches(), ["master"])
         self.assertEqual(len(swarms.worktrees(self.c.path)), 1)
+
+    def test_the_tracking_ref_of_a_fork_branch_deleted_in_the_same_run_goes_too(self):
+        git(self.c.path, "update-ref", "refs/remotes/origin/fix/a", self.head)
+        fake = ApplyGh(mine={SWARMS: [pr(5, "MERGED", "fix/a", sha("a"))]},
+                       branches={"Kpeguero16/swarms": {"master": self.head, "fix/a": sha("a")}})
+        code, out, _ = self.run_prune(fake, "--apply", "--protect", self.protect)
+        got = out.splitlines()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.deleted, ["Kpeguero16/swarms:fix/a"])
+        self.assertIn(f"DELETE ref {SWARMS} origin/fix/a", got)
+        self.assertEqual(git(self.c.path, "for-each-ref", "refs/remotes/origin"), "")
+        # the dry run plans the same
+        git(self.c.path, "update-ref", "refs/remotes/origin/fix/a", self.head)
+        code, out, _ = self.run_prune(ApplyGh(mine=fake.mine, branches=fake.branches), "--protect", self.protect)
+        self.assertIn(f"DELETE ref {SWARMS} origin/fix/a", out.splitlines())
+
+    def test_without_a_complete_protect_file_no_worktree_entry_is_pruned_and_its_branch_stays(self):
+        wt, tip = self.worktree("t3/vanished")  # a live thread's worktree whose folder is missing for now
+        import shutil
+        shutil.rmtree(wt)
+        for protect in ({"complete": False, "worktrees": [], "branches": []}, None):
+            with self.subTest(protect=protect):
+                if protect is None:
+                    code, out, _ = self.run_prune(ApplyGh(mine={SWARMS: self.mine}), "--local", "--apply")
+                else:
+                    self.protect.write_text(json.dumps(protect))
+                    code, out, _ = self.apply()
+                got = out.splitlines()
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"INFO {SWARMS}: no complete protect file, so git worktree prune didn't run", got)
+                self.assertIn(f"KEEP worktree {SWARMS} {wt} t3/vanished {tip[:8]} A #1: no complete protect file, "
+                              "so no worktree goes this run", got)
+                self.assertIn("t3/vanished", self.branches())
+                self.assertEqual(len(swarms.worktrees(self.c.path)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,8 @@ The targets and their repos come from swarms/profiles/ in this clone, read throu
 
 - `git stash` anywhere, except `stash list` and `stash show`. Other sessions share the stash.
 - In a main clone of a target's code or docs repo, any git but `fetch`, `worktree` and read-only commands.
+  The one exception is `swarms.py prune`, whose git calls delete merged branches, worktrees and tracking
+  refs there. The hook sees only the python command, so they pass.
   Git in the tasks repo is allowed, even where its clone sits inside a main clone, since its own remote is
   `Kpeguero16/swarms-tasks`.
 - `gh pr merge` on a target's repos. Kye merges.
