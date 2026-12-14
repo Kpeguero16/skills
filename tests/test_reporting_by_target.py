@@ -59,12 +59,43 @@ class DiscordList(unittest.TestCase):
         self.assertEqual([line for line in api.splitlines() if line.startswith("**")],
                          ["**Swarms API**", "**Swarms API docs**"])
 
+    def test_security_prs_go_only_in_a_management_channel_block(self):
+        def search(*args, **kwargs):
+            prs = fake_search(*args)
+            if prs and SWARMS in args:  # a framework PR a reviewer labeled security
+                prs[0]["labels"] = [{"name": "security"}]
+            if prs and API in args:
+                prs[1]["title"] = "[SECURITY][welcome.yml][Grant only the write scopes the workflow uses]"
+            return prs
+
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(DAY, {SWARMS: 2, DOCS: 2, API: 3}), \
+                mock.patch.object(swarms, "gh", search), redirect_stdout(out), redirect_stderr(err):
+            swarms.main(["discord", "--date", "2026-12-07", "--out", str(Path(tmp) / "list.md"), "--target", "framework"])
+            read = {f.name: f.read_text(encoding="utf-8").rstrip("\n") for f in Path(tmp).iterdir()}
+        self.assertEqual(sorted(read), ["list-api.md", "list-framework.md", "list-management.md"])
+        self.assertEqual(read["list-management.md"],
+                         f"**Swarms**\n- [FIX][ConcurrentWorkflow.run\\_with\\_dashboard][Keep each agent's output when "
+                         f"one of them raises 0] - <https://github.com/{SWARMS}/pull/4100>\n\n**Swarms API**\n"
+                         f"- [SECURITY][welcome.yml][Grant only the write scopes the workflow uses] - "
+                         f"<https://github.com/{API}/pull/4101>")
+        self.assertNotIn(f"{SWARMS}/pull/4100>", read["list-framework.md"])
+        self.assertEqual(read["list-framework.md"].count("/pull/"), 3)
+        self.assertNotIn("SECURITY", read["list-api.md"])
+        self.assertEqual(read["list-api.md"].count("/pull/"), 2)
+        printed = out.getvalue()
+        self.assertLess(printed.index("===== API channel"), printed.index("===== Management channel: security PRs ="))
+        self.assertIn("Management channel: ", err.getvalue())
+        self.assertIn("Swarms: 2, Swarms docs: 2, Swarms API: 3. Day's mix: api 3 (60%), framework 2 (40%)",
+                      err.getvalue())
+
     def test_a_rerun_at_the_same_out_drops_the_earlier_runs_channel_files(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             out = str(Path(tmp) / "list[dec].md")  # brackets, which a glob would read as a character class
             with mock.patch.dict(DAY, {SWARMS: 8, DOCS: 8}), mock.patch.object(swarms, "gh", fake_search):
                 swarms.main(["discord", "--date", "2026-12-07", "--out", out, "--target", "framework"])
             (Path(tmp) / "notes.md").write_text("mine", encoding="utf-8")
+            (Path(tmp) / "list[dec]-management.md").write_text("an earlier day's security PR", encoding="utf-8")
             with mock.patch.dict(DAY, {SWARMS: 1, DOCS: 0, API: 0}), mock.patch.object(swarms, "gh", fake_search):
                 swarms.main(["discord", "--date", "2026-12-08", "--out", out, "--target", "framework"])
             self.assertEqual(sorted(f.name for f in Path(tmp).iterdir()), ["list[dec]-framework.md", "notes.md"])

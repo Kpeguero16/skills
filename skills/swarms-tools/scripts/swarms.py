@@ -504,7 +504,7 @@ def prs_on_day(day: dt.date, repos: list[str] | None = None) -> dict[str, list[d
     out = {}
     for repo in report_repos() if repos is None else repos:
         out[repo] = search_prs("--author=@me", "--repo", repo, f"--created={start}..{end}",
-                               fields="number,title,url,createdAt,state")
+                               fields="number,title,url,createdAt,state,labels")
     return out
 
 
@@ -2810,40 +2810,49 @@ def cmd_today(a):
     print(f"{start}..{end}")
 
 
+MANAGEMENT = "management"  # the Discord channel security PRs go to, never a public one (RULES.md)
+
+
 def cmd_discord(a):
-    """One block per target, since each target has its own Discord channel: its code PRs and docs PRs."""
+    """One block per target, since each target has its own Discord channel: its code PRs and docs PRs. Every
+    security PR goes in a last block for the management channel instead."""
     day = parse_day(a.date)
     groups = prs_on_day(day)
     if a.out:  # an earlier run's files at the same --out would read as today's list for a channel
         out = Path(a.out)
-        mine = rf"{re.escape(out.stem)}-({'|'.join(map(re.escape, TARGETS))})(-\d+)?{re.escape(out.suffix)}"
+        names = "|".join(map(re.escape, [*TARGETS, MANAGEMENT]))
+        mine = rf"{re.escape(out.stem)}-({names})(-\d+)?{re.escape(out.suffix)}"
         for f in out.parent.iterdir() if out.parent.is_dir() else ():
             if re.fullmatch(mine, f.name):
                 f.unlink()
-    channels = []  # (target, its messages)
+    security = {r: [p for p in prs if marks_security(p["title"], [label["name"] for label in p.get("labels") or []])]
+                for r, prs in groups.items()}
+    channels = []  # (file name, label, what it holds, its messages)
     for name in target_names():
         t = TARGETS[name]
-        messages = discord_messages({r: groups[r] for r in (t.code.repo, t.docs.repo)})
+        messages = discord_messages({r: [p for p in groups[r] if p not in security[r]] for r in (t.code.repo, t.docs.repo)})
         if messages:
-            channels.append((t, messages))
+            channels.append((t.name, t.label, " and ".join(side.label for side in t.repos), messages))
+    messages = discord_messages(security)
+    if messages:
+        channels.append((MANAGEMENT, MANAGEMENT.capitalize(), "security PRs", messages))
     if not channels:
         print(f"No PRs opened on {day}.")
         return 0
     counts = ", ".join(f"{owner_repo(r).label}: {len(p)}" for r, p in groups.items() if p)
     mix = mix_text(code_mix(r for r, prs in groups.items() for _ in prs))
     sizes = []
-    for c, (t, messages) in enumerate(channels):
-        repos = " and ".join(side.label for side in t.repos)
-        print(("\n" if c else "") + f"===== {t.label} channel: {repos} =====")
+    for c, (name, label, holds, messages) in enumerate(channels):
+        print(("\n" if c else "") + f"===== {label} channel: {holds} =====")
         for i, message in enumerate(messages, 1):
-            if a.out:  # <name>-<target> at --out's folder, the next messages as <name>-<target>-2, -3
+            if a.out:  # <name>-<channel> at --out's folder, the next messages as <name>-<channel>-2, -3
                 out = Path(a.out)
-                suffix = f"-{t.name}" + (f"-{i}" if i > 1 else "")
+                suffix = f"-{name}" + (f"-{i}" if i > 1 else "")
                 out.with_name(f"{out.stem}{suffix}{out.suffix}").write_text(message + "\n", encoding="utf-8")
-            print(message if i == 1 else f"\n----- {t.label} message {i} of {len(messages)} -----\n{message}")
+            print(message if i == 1 else f"\n----- {label} message {i} of {len(messages)} -----\n{message}")
         split = f"{len(messages)} messages, " if len(messages) > 1 else ""
-        sizes.append(f"{t.label} channel: {split}{' and '.join(str(len(m)) for m in messages)} characters")
-    over = any(len(m) >= DISCORD_LIMIT for _, messages in channels for m in messages)
+        sizes.append(f"{label} channel: {split}{' and '.join(str(len(m)) for m in messages)} characters")
+    over = any(len(m) >= DISCORD_LIMIT for *_, messages in channels for m in messages)
     over = " OVER THE LIMIT, shorten the longest title." if over else ""
     print(f"\n# {'. '.join(sizes)}.{over} {counts}. Day's mix: {mix}", file=sys.stderr)
     return 0
