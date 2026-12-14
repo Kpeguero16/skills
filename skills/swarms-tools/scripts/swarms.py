@@ -2531,20 +2531,21 @@ def wait_for_label(t: Target, url: str, seconds: int) -> bool:
 
 
 def create_pr(pr: dict, title: str, body_file: Path) -> str:
-    labels = [arg for label in pr["labels"] for arg in ("--label", label)]
+    """Opens the PR, then sets its labels over REST: gh pr create --label needs more than triage on a repo."""
     try:
-        return gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
-                  "--title", title, "--body-file", body_file, *labels, json_out=False, tries=1).strip().splitlines()[-1]
+        url = gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
+                 "--title", title, "--body-file", body_file, json_out=False, tries=1).strip().splitlines()[-1]
     except GhError as e:
         if "rate limit" not in str(e).lower():
             raise
-        # GraphQL is used up; REST has its own budget, and takes the labels in a second call.
-        data = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
-                  "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)
-        if pr["labels"]:
-            gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{data['number']}/labels",
+        # GraphQL is used up; REST has its own budget.
+        url = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
+                 "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)["html_url"]
+    if pr["labels"]:
+        with contextlib.suppress(GhError):  # check_labels prints the command that adds any that didn't land
+            gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{url.rstrip('/').split('/')[-1]}/labels",
                *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
-        return data["html_url"]
+    return url
 
 
 def check_labels(pr: dict, number: int) -> str:

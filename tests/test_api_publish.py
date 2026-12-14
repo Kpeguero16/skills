@@ -262,7 +262,9 @@ class ApiPublish(unittest.TestCase):
             code = swarms.publish_post(t, self.task, m, label_wait=0)
         self.assertEqual(code, 0, out.getvalue())
         create = next(c for c in fake.calls if c[:2] == ("pr", "create"))
-        self.assertEqual([create[i + 1] for i, a in enumerate(create) if a == "--label"], ["cleanup", "errors"])
+        self.assertNotIn("--label", create)  # gh pr create --label fails with triage permission
+        label = next(c for c in fake.calls if c[-1].startswith("labels[]") and "/issues/1201/" in c[3])
+        self.assertEqual([a for a in label if a.startswith("labels[]")], ["labels[]=cleanup", "labels[]=errors"])
         self.assertFalse([c for c in fake.calls if c[:2] in (("pr", "edit"), ("pr", "view"))])
         patch = next(c for c in fake.calls if "PATCH" in c)
         self.assertEqual(patch[3], f"repos/{API}/pulls/1201")
