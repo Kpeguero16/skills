@@ -138,7 +138,7 @@ def remotes(where: Path) -> list[tuple[str, str]]:
     pairs = []
     for line in _git(where, "remote", "-v").splitlines():  # "<name>\t<url> (fetch)"; a local path may hold spaces
         name, _, url = line.partition("\t")
-        pairs.append((name, re.sub(r" \((fetch|push)\)$", "", url)))
+        pairs.append((name, re.sub(r" \((fetch|push)\)( \[[^]]*\])?$", "", url)))  # a partial clone adds " [blob:none]"
     return list(dict.fromkeys(p for p in pairs if p[1]))
 
 
