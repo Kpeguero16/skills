@@ -54,7 +54,7 @@ class Upstream(unittest.TestCase):
                     "Labels : bug,", "`black --check --line-length 70 <files>`", "`line-length = 70`", "`black -l 70`",
                     "end it with 🤖 Generated with [Claude Code](https://claude.com/claude-code)",
                     "🤖 Generated with Claude Code (Opus)", "Co-Authored-By: Claude Opus 5.5",
-                    "or write `Docs: checked, no update needed`", "`REFACTOR` and `CHORE` are `tech-debt`",
+                    "or write `Docs: checked, no update needed`", "a security fix writes none, no docs for security fixes", "`REFACTOR` and `CHORE` are `tech-debt`",
                     "Co-authored-by: Cursor <cursoragent@cursor.com>"]
         for line in restated:
             self.assertEqual(len(check_skills.upstream_errors("x.md", line)), 1, line)

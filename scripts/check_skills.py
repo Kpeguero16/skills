@@ -150,7 +150,7 @@ def upstream_patterns() -> list[tuple[re.Pattern, str]]:
         (re.compile(r"Labels\s*:\s*[<\w]"), "restates the labels line"),
         (re.compile(r"--line-length[\s=]+\d|line-length\s*=\s*\d|\s-l\s*\d"), "restates a formatter setting"),
         (re.compile(r"Generated with\s*\[?[A-Z]|(?i:Co-Authored-By):\s*[^\s`]"), "restates the disclosure line"),
-        (re.compile(r"Docs: checked"), "restates the docs rule"),
+        (re.compile(r"Docs: checked|no docs for security fixes"), "restates the docs rule"),
     ]
 
 

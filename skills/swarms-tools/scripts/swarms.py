@@ -767,7 +767,7 @@ def pr_facts(url: str) -> dict:
         signals.append(f"compare failed: {e}")
 
     # A docs PR waits for the swarms PR it documents.
-    pr["waits_on"] = []
+    pr["waits_on"], security_fixes = [], []  # code PRs it waits on; those that are security fixes get no docs PR
     code_repo = owner.code.repo if owner else None
     if owner and side is owner.docs:
         body = pr.get("body") or ""
@@ -775,7 +775,11 @@ def pr_facts(url: str) -> dict:
         nums |= set(re.findall(rf"\b{re.escape(code_repo)}#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
         for num in sorted(nums, key=int):
             try:
-                state = gh("pr", "view", num, "--repo", code_repo, "--json", "state")["state"]
+                code_pr = gh("pr", "view", num, "--repo", code_repo, "--json", "state,title,labels")
+                state = code_pr["state"]
+                if owner.security_docs and marks_security(code_pr.get("title") or "", [
+                        label["name"] for label in code_pr.get("labels") or []]):
+                    security_fixes.append(f"{code_repo}#{num}")
             except GhError as e:
                 if "Could not resolve to a PullRequest" in str(e):
                     continue  # an issue, such as the one the framework PR closes; nothing waits on it
@@ -784,7 +788,14 @@ def pr_facts(url: str) -> dict:
 
     if owner and side is owner.code and owner.docs_linked:  # the target's rule asks a Docs: line of every PR
         said = docs_line(pr.get("body") or "")
-        signals.append("no Docs: line, which the target's rule asks of every PR" if said is None else f"Docs: {said[:100]}")
+        security = marks_security(pr.get("title") or "", [label["name"] for label in pr.get("labels") or []])
+        if security and owner.security_docs and not says_security_docs(owner, said):
+            signals.append(f"security fix, which gets no docs PR, but its Docs: line says "
+                           f"{'nothing' if said is None else repr(said[:100])} instead of '{owner.security_docs}'")
+        elif not security and says_security_docs(owner, said):
+            signals.append(f"Docs: {said}, but neither its title nor its labels mark it a security fix")
+        else:
+            signals.append("no Docs: line, which the target's rule asks of every PR" if said is None else f"Docs: {said[:100]}")
 
     gone = None
     if pr.get("deletions", 0) >= 3 and side:
@@ -796,6 +807,8 @@ def pr_facts(url: str) -> dict:
     conflicting = pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY"
     if gone:
         hint, signals = "close", signals + [f"superseded: {gone}"]
+    elif security_fixes:
+        hint, signals = "close", signals + [f"documents a security fix, which gets no docs PR: {', '.join(security_fixes)}"]
     elif pr["waits_on"] and all(w["state"] == "CLOSED" for w in pr["waits_on"]):  # it documents code that never ships
         hint, signals = "close", signals + [f"closed without merging: {', '.join(w['pr'] for w in pr['waits_on'])}"]
     elif conflicting:
@@ -2232,6 +2245,16 @@ def docs_line(body: str) -> str | None:
     return found.group(1) if found else None
 
 
+def marks_security(title: str, labels: list[str]) -> bool:
+    """Whether a PR's title or labels mark it a security fix: a `[SECURITY]` title or the `security` label."""
+    return pr_type(title) == "SECURITY" or "security" in labels
+
+
+def says_security_docs(t: Target, value: str | None) -> bool:
+    """Whether a `Docs:` line says exactly what the target's rule asks of a security fix."""
+    return bool(t.security_docs) and value == t.security_docs
+
+
 def sections_problem(t: Target, body: str) -> str:
     """What keeps a body from following the code repo's PR template: its "## " headings, in the profile's order."""
     headings = [h.lower() for h in re.findall(r"^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$", strip_code(HTML_COMMENT.sub("", body)), re.M)]
@@ -2246,11 +2269,20 @@ def sections_problem(t: Target, body: str) -> str:
             f"{', '.join(off)}") if off else ""
 
 
-def docs_line_checks(t: Target, m: dict, pr: dict, name: str, body: str) -> list[str]:
+def docs_line_checks(t: Target, m: dict, pr: dict, name: str, body: str, security: bool = False) -> list[str]:
     """PASS and FAIL lines for a code PR body's `Docs:` line under a linked docs rule: it links a docs PR that
-    publish.json holds or that exists, or says none is needed, which a public API change never gets."""
+    publish.json holds or that exists, or says none is needed, which a public API change never gets. A security
+    fix, by its title or labels, gets no docs PR, and its line says what the profile's `security_docs_line` gives."""
     tag, value = f"[{pr['id']}] {name}", docs_line(body)
     docs_prs = [p for p in m["prs"] if p["repo"] == t.docs.repo]
+    if security and t.security_docs:
+        if says_security_docs(t, value):
+            return [f"PASS {tag} Docs: {t.security_docs}, since a security fix gets no docs PR"]
+        return [f"FAIL {tag} is a security fix, which gets no {t.docs.repo} PR whatever it changes; write "
+                f"`Docs: {t.security_docs}`" + (f" instead of `Docs: {value}`" if value is not None else "")]
+    if says_security_docs(t, value):
+        return [f"FAIL {tag} says `Docs: {t.security_docs}`, but neither its title nor its labels mark it a security "
+                "fix; give it a `[SECURITY]` title if it is one, else link a docs PR or write `Docs: checked, no update needed`"]
     if value is None:
         return [f"FAIL {tag} has no Docs: line; write `Docs: <docs PR URL>`, or `Docs: checked, no update needed`"]
     if NO_DOCS_UPDATE.fullmatch(value):
@@ -2289,13 +2321,20 @@ def docs_checks(t: Target, task: Path, m: dict) -> list[str]:
         return (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
 
     code_ids = sorted(p["id"] for p in m["prs"] if p["repo"] == t.code.repo)
+    security = any(marks_security(read(p["title"]), p["labels"]) for p in m["prs"] if p["repo"] == t.code.repo)
+    if m.get("security") and t.security_docs and not security:
+        lines.append(f"FAIL publish.json marks a security fix, but no {t.code.label} title or label does; give it a "
+                     "`[SECURITY]` title, which takes the security label, so reviewers see why it has no docs PR")
     for pr in m["prs"]:
         if pr["repo"] == t.code.repo:
             for name in texts(pr)[1:]:
                 problem = sections_problem(t, read(name))
                 lines.append(f"FAIL [{pr['id']}] {name} {problem}" if problem
                              else f"PASS [{pr['id']}] {name} follows the PR template")
-                lines += docs_line_checks(t, m, pr, name, read(name))
+                lines += docs_line_checks(t, m, pr, name, read(name), marks_security(read(pr["title"]), pr["labels"]))
+        elif pr["repo"] == t.docs.repo and security and t.security_docs:
+            lines.append(f"FAIL [{pr['id']}] a security fix gets no {t.docs.repo} PR, even for a status code, an error "
+                         "body or a limit a client can see; take this PR out of publish.json")
         elif pr["repo"] == t.docs.repo:
             first = next((line for line in read(pr["body"]).splitlines() if line.strip()), "")
             found = re.match(rf"Docs for {re.escape(t.code.repo)}#(\d+|\{{\{{(\w+)\.number\}}\}})\. Merge after it\.", first)
@@ -2422,6 +2461,9 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             problem = disclosure_problem(t, text) if name != pr["title"] else ""
             if problem:
                 say("FAIL", f"{tag} {name} {problem}")
+        if repo == t.code.repo and marks_security(title, pr["labels"]) and not m.get("security"):
+            say("FAIL", f'{tag} its title or labels mark a security fix, but publish.json doesn\'t: set "security": true, '
+                        "so it gets no public issue and goes only to #management or product channel")
         if repo == t.code.repo and t.label_mode == "at-create":
             problem = labels_at_create_problem(t, title, pr["labels"])
             say("FAIL" if problem else "PASS", f"{tag} labels {problem or ', '.join(pr['labels'])}")

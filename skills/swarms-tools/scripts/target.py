@@ -77,6 +77,7 @@ class Target:
     disclosure: str
     disclosure_model_id: bool
     body_sections: tuple[str, ...] = ()  # the code PR template's "## " headings, in order; none when the repo has none
+    security_docs: str = ""  # what a security fix's `Docs:` line says, since it gets no docs PR; "" when the rule has none
 
     @property
     def docs_linked(self) -> bool:
@@ -158,7 +159,8 @@ def _target(name: str, p: dict) -> Target:
         issue_link=tuple(p["issue_link"]), issue_link_lines=p.get("issue_link_lines") or 0,
         docs_rule=p["docs_rule"], proof=p["proof"], ci=p["ci"], body_edit=p["body_edit"],
         test_floor=p["test_budget"]["floor"], disclosure=p["disclosure"]["prefix"],
-        disclosure_model_id=p["disclosure"]["model_id"], body_sections=tuple(p.get("body_sections") or ()))
+        disclosure_model_id=p["disclosure"]["model_id"], body_sections=tuple(p.get("body_sections") or ()),
+        security_docs=p.get("security_docs_line") or "")
 
 
 def load(folder: Path = PROFILES_DIR) -> Targets:
