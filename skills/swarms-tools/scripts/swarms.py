@@ -864,7 +864,7 @@ def mix_text(counts: dict[str, int]) -> str:
     return ", ".join(f"{name} {n} ({n / total:.0%})" if total else f"{name} 0" for name, n in counts.items())
 
 
-MIX_GOAL = {"framework": 6, "api": 4}  # the mix's goal, code PRs per target in every 10 (spec #43, section 5)
+MIX_GOAL = {"framework": 5, "api": 5}  # the mix's goal, code PRs per target in every 10 (spec #43, section 5)
 
 
 def lead_slots(found: dict[str, int], total: int = 10) -> tuple[dict[str, int], list[str]]:

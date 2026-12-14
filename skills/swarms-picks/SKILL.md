@@ -1,6 +1,6 @@
 ---
 name: swarms-picks
-description: Find today's PR leads in kyegomez/swarms and the Swarms API, reserve 4 of every 10 shortlist slots for the API, rank them by what has merged before, and write one paragraph per lead. It writes no briefs and opens no issues. Use when the user says "today's picks" or "PR opportunities", or from the morning scheduled task. When the user then names items to run, start one owner thread per item.
+description: Find today's PR leads in kyegomez/swarms and the Swarms API, split the shortlist slots evenly between the two, rank them by what has merged before, and write one paragraph per lead. It writes no briefs and opens no issues. Use when the user says "today's picks" or "PR opportunities", or from the morning scheduled task. When the user then names items to run, start one owner thread per item.
 model: claude-fable-5-2
 ---
 
@@ -70,7 +70,7 @@ m) **API deletions.** `python3 $T unused <path> --target api --tree <snapshot>/a
 
 ## 5. Rank
 
-**The mix.** The goal is 4 API code PRs in every 10, so the shortlist reserves slots by target. Count the real leads of 100 lines or less per target, then run `python3 $T slots api=<n> framework=<n>`. It prints each target's slots, and an `INFO` line for each target that fell short and for who fills its slots. Quote the `INFO` lines under the report's Mix line. Never pad the API's slots with weak leads: a slot that a real lead can't fill goes to a framework lead.
+**The mix.** The goal is half the code PRs on each target, 5 in every 10, so the shortlist reserves slots by target. Count the real leads of 100 lines or less per target, then run `python3 $T slots api=<n> framework=<n>`. It prints each target's slots, and an `INFO` line for each target that fell short and for who fills its slots. Quote the `INFO` lines under the report's Mix line. Never pad either target's slots with weak leads: a slot that a real lead can't fill goes to the other target.
 
 **Shortlist:** up to 10 items of 100 lines or less, as many per target as `slots` gives. Rank within each target as below, then interleave so the API items aren't all at the end. Named bounties and Kye's direct requests first, which include his issues from the last 3 days and the speed items from j). Then rank by the ledger: the types, sizes and sources that merged fastest over the last 30 days go higher, and the ones that stall go lower. Say in one line what the ledger showed. Aim for at least 3 deletions when the evidence supports it. Keep the siblings of one bug next to each other, so they can go out together. Mark a repeat with the date it was first listed.
 
@@ -109,7 +109,7 @@ Split: <how it splits into PRs under 100 lines, or why it can't>
 ```
 # Swarms PR leads, <date>
 Master <short SHA>, API main <short SHA>. Merged: <n> yesterday, <n> today. Open PRs: <n>. Ledger, last 30 days: <one line>.
-Mix: <each target's slots from `slots`, such as "api 4, framework 6">, then its `INFO` lines, or "API slots full".
+Mix: <each target's slots from `slots`, such as "api 5, framework 5">, then its `INFO` lines, or "All slots full".
 
 ## Your open PRs that need action
 One line each with a link and the action, from the status report, or "None".
