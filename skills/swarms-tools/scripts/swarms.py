@@ -2220,6 +2220,7 @@ def issue_ref(t: Target, text: str) -> re.Match | None:
 # The API's PR template puts a `Docs:` line under "## Docs". It links the docs PR, or says no docs change is needed.
 DOCS_LINE = re.compile(r"^Docs:[ \t]*(.*?)[ \t]*$", re.M)
 NO_DOCS_UPDATE = re.compile(r"checked, no update needed[ \t]*[.!]?", re.I)  # all of the line: no "but ..." after it
+SECURITY_NO_DOCS = re.compile(r"none, no docs for security fixes[ \t]*[.!]?", re.I)
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 PUBLIC_API = ("a route, a request or response field, a default, a limit, a status code, an error body, pricing, billing, "
               "a rate limit, a model, a swarm or reasoning agent type, or auth")
@@ -2253,6 +2254,13 @@ def docs_line_checks(t: Target, m: dict, pr: dict, name: str, body: str) -> list
     docs_prs = [p for p in m["prs"] if p["repo"] == t.docs.repo]
     if value is None:
         return [f"FAIL {tag} has no Docs: line; write `Docs: <docs PR URL>`, or `Docs: checked, no update needed`"]
+    if m.get("security"):
+        if SECURITY_NO_DOCS.fullmatch(value) and not docs_prs:
+            return [f"PASS {tag} Docs: none, a security fix gets no docs PR"]
+        return [f"FAIL {tag} is a security fix, which {t.maintainer} says never gets a docs PR; write "
+                "`Docs: none, no docs for security fixes` and leave any docs PR out of publish.json"]
+    if SECURITY_NO_DOCS.fullmatch(value):
+        return [f"FAIL {tag} says no docs for a security fix, but publish.json doesn't set \"security\": true"]
     if NO_DOCS_UPDATE.fullmatch(value):
         if docs_prs:
             return [f"FAIL {tag} says no docs update is needed, but publish.json has the docs PR [{docs_prs[0]['id']}]; "

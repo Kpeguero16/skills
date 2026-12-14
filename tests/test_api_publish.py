@@ -201,6 +201,20 @@ class ApiPublish(unittest.TestCase):
         self.add_docs_pr(opening=f"Docs for {API}#1203. Merge after it.")  # a PR number that exists is fine
         self.assertEqual(self.fails(), [])
 
+    def test_a_security_fix_says_no_docs_and_has_no_docs_pr(self):
+        security_line = "Docs: none, no docs for security fixes"
+        cases = ((True, security_line, False, None), (True, "Docs: checked, no update needed", False, "never gets a docs PR"),
+                 (True, security_line, True, "never gets a docs PR"), (False, security_line, False, '"security": true'))
+        for security, docs_line, with_docs_pr, want in cases:
+            with self.subTest(security=security, docs_line=docs_line, with_docs_pr=with_docs_pr):
+                self.manifest["prs"][1:] = []
+                if with_docs_pr:
+                    self.add_docs_pr()
+                self.manifest["security"] = security
+                (self.task / "pr_body.md").write_text(BODY.replace("Docs: checked, no update needed", docs_line), encoding="utf-8")
+                fails = [f for f in self.fails() if "Docs:" in f or "security" in f]
+                self.assertTrue(fails == [] if want is None else any(want in f for f in fails), fails)
+
     def test_post_opens_the_docs_pr_second_and_each_body_names_the_other(self):
         self.add_docs_pr()
         self.save()
