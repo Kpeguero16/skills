@@ -42,16 +42,17 @@ class ApiStatus(unittest.TestCase):
     def test_a_docs_line_is_a_signal_and_a_docs_pr_follows_its_api_pr(self):
         docs = "The-Swarm-Corporation/swarms-api-docs"
         state = body = None
+        title, labels, code_title = "", [], "[BUGF][a][Fix it]"
 
         def fake(*args, **kwargs):
             if args[:3] == ("pr", "view", "7"):
-                return {"state": state}
+                return {"state": state, "title": code_title, "labels": []}
             if args[:3] == ("pr", "view", "6"):  # an older attempt, closed
                 return {"state": "CLOSED"}
             if args[:2] == ("pr", "view"):
-                return {"number": 9, "body": body, "baseRefName": "main", "headRefOid": "a" * 40, "createdAt": NOW,
-                        "updatedAt": NOW, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
-                        "isDraft": False, "labels": [], "comments": [], "reviews": [], "commits": [],
+                return {"number": 9, "title": title, "body": body, "baseRefName": "main", "headRefOid": "a" * 40,
+                        "createdAt": NOW, "updatedAt": NOW, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                        "reviewDecision": "", "isDraft": False, "labels": labels, "comments": [], "reviews": [], "commits": [],
                         "statusCheckRollup": [], "deletions": 0}
             if args[:2] == ("api", "--paginate"):
                 return []
@@ -67,6 +68,18 @@ class ApiStatus(unittest.TestCase):
         self.assertEqual(facts(API)["signals"], [f"Docs: https://github.com/{docs}/pull/20"])
         body = "No docs line here.\n"
         self.assertEqual(facts(API)["signals"], ["no Docs: line, which the target's rule asks of every PR"])
+        # a security fix, by its title or its label, gets no docs PR, and its line says so
+        title, labels = "[SECURITY][a][Fix it]", []
+        body = "Closes #1\n\nDocs: checked, no update needed\n"
+        self.assertEqual(facts(API)["signals"], ["security fix, which gets no docs PR, but its Docs: line says "
+                                                 "'checked, no update needed' instead of 'none, no docs for security fixes'"])
+        title, labels, body = "[BUGF][a][Fix it]", [{"name": "security"}], "No docs line here.\n"
+        self.assertIn("says nothing instead of", facts(API)["signals"][0])
+        body = "Docs: none, no docs for security fixes\n"
+        self.assertEqual(facts(API)["signals"], ["Docs: none, no docs for security fixes"])
+        title, labels, code_title = "", [], "[BUGF][a][Fix it]"
+        self.assertEqual(facts(API)["signals"], ["Docs: none, no docs for security fixes, but neither its title nor "
+                                                 "its labels mark it a security fix"])
         body = f"Docs for {API}#7. Merge after it.\n"
         for state, hint, ready in (("OPEN", "wait", False), ("MERGED", "wait", True), ("CLOSED", "close", False)):
             got = facts(docs)
@@ -76,6 +89,9 @@ class ApiStatus(unittest.TestCase):
         body = f"Docs for {API}#7. Merge after it. Replaces {API}#6.\n"
         state = "OPEN"
         self.assertEqual(facts(docs)["hint"], "wait")
+        code_title = "[SECURITY][a][Fix it]"  # a docs PR for a security fix is closed, whatever its state
+        got = facts(docs)
+        self.assertEqual((got["hint"], got["signals"]), ("close", [f"documents a security fix, which gets no docs PR: {API}#7"]))
 
 
 class ApiLedger(unittest.TestCase):
