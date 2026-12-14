@@ -10,15 +10,17 @@ from _load import swarms
 
 
 class Slots(unittest.TestCase):
-    def test_reserves_4_in_10_for_the_api_and_backfills_a_shortfall(self):
-        self.assertEqual(swarms.lead_slots({"api": 9, "framework": 9})[0], {"api": 4, "framework": 6})
+    def test_reserves_half_for_each_target_and_backfills_a_shortfall_either_way(self):
+        self.assertEqual(swarms.lead_slots({"api": 9, "framework": 9})[0], {"api": 5, "framework": 5})
         self.assertEqual(swarms.lead_slots({"api": 1, "framework": 12}),
-                         ({"api": 1, "framework": 9}, ["api had 1 real lead for its 4 slots.", "framework leads fill the 3 left over."]))
+                         ({"api": 1, "framework": 9}, ["api had 1 real lead for its 5 slots.", "framework leads fill the 4 left over."]))
+        self.assertEqual(swarms.lead_slots({"api": 12, "framework": 2}),
+                         ({"api": 8, "framework": 2}, ["framework had 2 real leads for its 5 slots.", "api leads fill the 3 left over."]))
         self.assertEqual(swarms.lead_slots({"api": 2, "framework": 3}),
-                         ({"api": 2, "framework": 3}, ["api had 2 real leads for its 4 slots.",
-                                                      "framework had 3 real leads for its 6 slots.",
+                         ({"api": 2, "framework": 3}, ["api had 2 real leads for its 5 slots.",
+                                                      "framework had 3 real leads for its 5 slots.",
                                                       "The shortlist has 5 items, not 10."]))
-        self.assertEqual(swarms.lead_slots({"api": 0, "framework": 9}, 3)[1][0], "api had 0 real leads for its 1 slot.")
+        self.assertEqual(swarms.lead_slots({"api": 0, "framework": 9}, 2)[1][0], "api had 0 real leads for its 1 slot.")
 
 
 API = "The-Swarm-Corporation/Swarms-API"

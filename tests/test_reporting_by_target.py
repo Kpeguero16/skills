@@ -12,7 +12,7 @@ from _load import swarms
 
 SWARMS, DOCS = "kyegomez/swarms", "The-Swarm-Corporation/swarms-framework-docs"
 API, API_DOCS = "The-Swarm-Corporation/Swarms-API", "The-Swarm-Corporation/swarms-api-docs"
-# A full day: 6 framework PRs with their docs PRs and 4 API PRs, at the mix, with long WARP titles.
+# A full day: 6 framework PRs with their docs PRs and 4 API PRs, with long WARP titles.
 DAY = {SWARMS: 6, DOCS: 6, API: 4}
 
 

@@ -48,7 +48,7 @@ rules framework kyegomez/swarms: lock 96edd9d04e1a -> master <sha>, 1 guidance f
 ```
 
 <n> open PRs in <n> repos, <n> need you. Merged in the last 24 hours: <links, or none>.
-Mix, code PRs opened in the last 7 days: api 12 (16%), framework 64 (84%). The goal is 4 API in 10.
+Mix, code PRs opened in the last 7 days: api 12 (16%), framework 64 (84%). The goal is half API.
 
 ## Needs you
 - [swarms #3037](<url>) rework: Kye's Oct 31 comment asks <what>. Reply, or push <the change>.
