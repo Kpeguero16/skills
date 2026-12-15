@@ -4,7 +4,7 @@ The agent skills I use every day. I run them in T3 Code with Claude Code and Cod
 
 ## How a day runs
 
-Agents do the work. I pick what runs and approve what goes out in my name, at two gates per item. Times are Eastern. The scheduled jobs live in the swarms project in T3 Code on the Windows PC, and each one covers both targets.
+Agents do the work. I pick what runs and approve what goes out in my name, at two gates per item. Times are Eastern. The scheduled jobs live in the swarms project in T3 Code on the Windows PC, except the weekly branch cleanup, which every machine runs. Each job covers both targets.
 
 1. **7:45, morning status.** A scheduled job runs `swarms-status`. It opens with `swarms.py rules`, the change in Kye's upstream guidance since I last reviewed it. Then it gives each of my open PRs on both targets a verdict (wait, nudge, rebase, rework or close), records merges and closes in the ledger, and reports the 7-day mix of code PRs per target. It asks me once why Kye closed any PR he closed without a word, and then checks each API PR's `Docs:` line. The report goes to `pr-status/<date>.md` in the tasks root.
 2. **8:00, today's picks.** A scheduled job runs `swarms-picks` on Fable 5.2. For the framework it reads Kye's issues, the last three days of swarms meetings in Wispr Flow, named bounties, the week's merged fixes, and the code for bugs, unused code, lint leads, style rules and slow paths. For the API it reads Kye's API issues, billing, auth and rate limits, and unused code. It splits the 10 shortlist slots evenly, 5 for the API and 5 for the framework. When one target has too few real leads, the other fills its slots. It writes up to 10 small items and up to 3 big PRs, one lead each: a paragraph found by reading, not yet proven. Bounties and Kye's direct requests rank first. The rest rank by what merged fastest in the last 30 days. It writes no briefs and opens no issues.
@@ -13,6 +13,7 @@ Agents do the work. I pick what runs and approve what goes out in my name, at tw
 5. **13:30, 16:30 and 19:30, issue watch.** Kye posts most of his issues in the afternoon, and other contributors open PRs on them within hours. Scheduled jobs run the issue watch in `swarms-picks` on both code repos. For each of Kye's issues from the last 4 hours that no PR names yet, it checks the competition and writes a lead, then sends a phone notification. When there are none, it says so and stops. I pick from the leads the same way.
 6. **End of day.** "standup notes" runs `swarms-standup`: a fresh agent per PR I opened today, on either target, explains it and runs its code to back it up. "swarms prs" runs `swarms-prs` for the lists I post in Discord: one block for the framework channel, one for the API channel and one with the security PRs for the management channel, with a section per repo and the day's mix.
 7. **Once a week, the retro.** "swarms retro" runs `swarms-retro`. It reads the ledger and the week's Claude and Codex transcripts, from both machines when it can reach the other one, and proposes up to three changes to these skills, `swarms.py` or the instruction files. Each change I approve becomes a PR to this repo.
+8. **Mondays, branch cleanup, on every machine.** Each machine has its own scheduled job, in its own swarms project, that runs `swarms-prune`: the PC at 10:00, the Mac at 10:20 and the MacBook Pro at 10:40. It reads from T3 which worktrees and branches live threads and scheduled tasks still use, then `swarms.py prune` deletes what has merged: my fork branches whose PR merged at the same SHA, untouched copies of upstream branches on the forks, and this machine's merged branches and finished worktrees. The fork pass runs on every machine and finds nothing left after the first. The record of each deletion goes to `spring-cleaning/` in the tasks root.
 
 The ledger connects the steps. Picks add a row per item, `swarms-own` records why an item was dropped, and `publish post` adds the PR. `ledger sync` records whether the PR merged and how long it took, and Kye's reason when he closes a PR or asks for changes. The next day's picks rank from it, item specs cite its closed PRs, and the retro reads it for what stalled.
 
@@ -39,6 +40,7 @@ The tasks root is a clone of the private repo `Kpeguero16/swarms-tasks`, one per
 | `ledger/<machine>.tsv` | `swarms-tools` | This machine's ledger rows. Reads take the union of every machine's file |
 | `docs-issues/` | nothing now | Docs issue drafts from before 2026-12-08, kept as a record. The API's docs PRs replaced them |
 | `retro/<date>.md` | `swarms-retro` | The week's proposals |
+| `spring-cleaning/<date>-<machine>.txt` | `swarms-prune` | Every branch, worktree and tracking ref deleted that day on that machine, with its full SHA and how to restore it |
 
 ## Install
 
@@ -58,7 +60,7 @@ The installer links every skill, because they call each other by folder: every `
 
 Skills start in two ways. Most start when you say the phrase in their description, such as "own it, full stop", so one sentence can load two skills. `swarms-publish` and `unslop` start only by name: `/name` in Claude Code, or `$name` in Codex and T3 Code.
 
-Each machine needs Python 3.10 or newer, `gh` logged in as `Kpeguero16`, and clones of `swarms`, `swarms-framework-docs` and `Swarms-API`, each with `upstream` and `origin` remotes and a `.venv` in each code clone. The API's docs changes go through `gh`, so `swarms-api-docs` needs no clone. It also needs a clone of `Kpeguero16/swarms-tasks`. The defaults are in `~/Documents/Programming/`, and `swarms-tools` lists the variables that move them. `python3 ~/.agents/skills/swarms-tools/scripts/swarms.py doctor` checks the `gh` login, every target's clones and remotes, each venv, the tasks root and the skills clone that `~/.agents/skills/swarms-tools` links to, from whatever folder it runs in.
+Each machine needs Python 3.10 or newer, `gh` logged in as `Kpeguero16`, and clones of `swarms`, `swarms-framework-docs` and `Swarms-API`, each with `upstream` and `origin` remotes and a `.venv` in each code clone. The API's docs changes go through `gh`, so `swarms-api-docs` needs no clone. It also needs a clone of `Kpeguero16/swarms-tasks`. `SWARMS_MACHINE` names each machine's ledger and cleanup record, and it defaults to `mac` on macOS and `pc` on Windows, so a second Mac sets it to its own name, such as `mbp`, before its first run. The defaults are in `~/Documents/Programming/`, and `swarms-tools` lists the variables that move them. `python3 ~/.agents/skills/swarms-tools/scripts/swarms.py doctor` checks the `gh` login, every target's clones and remotes, each venv, the tasks root and the skills clone that `~/.agents/skills/swarms-tools` links to, from whatever folder it runs in.
 
 ## Instruction files
 
@@ -94,6 +96,7 @@ The hook reads the command text, so it catches mistakes, not a script that runs 
 | `swarms-publish` | Posts approved PR text after read-only checks, now or at a scheduled time. | `gh` |
 | `swarms-prs` | Builds the end-of-day Discord messages that list the PRs I opened today, one per channel. | `gh` |
 | `swarms-standup` | Writes standup notes for each PR I opened today. A fresh agent explains each PR and runs the code to back it up. | Anthropic models only, because it runs its subagents through Claude Code. `gh`, local clones. |
+| `swarms-prune` | Deletes merged branches and finished worktrees once a week, on the forks and on each machine, and keeps what live threads use. | `gh`, T3 Code for the protect list |
 | `swarms-retro` | Proposes up to three changes a week to these skills, from the ledger, both machines' transcripts and how long upstream changes waited for review. | `gh`. T3 Code to reach the other machine, or the report says its sessions are missing. |
 | `swarms-tools` | The shared CLI for both targets: PR facts, worktrees, proof runs, code scans, the ledger, the rules watch, issues and publishing. | Python 3.10+, `gh` |
 | `full-stop` | Takes a change to a PR that's ready to merge, without merging. | `gh` |
