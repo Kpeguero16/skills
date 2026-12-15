@@ -33,8 +33,8 @@ A clone or worktree of a target's code repo, on any machine. It's known by a rem
 _Avoid_: checkout, clone (a worktree is a code tree too)
 
 **Mix**:
-The share of code PRs opened that go to each target, measured per day and reported over seven days. Docs PRs don't count. The goal is 4 API in every 10.
-_Avoid_: quota, split, 40% rule
+The share of code PRs opened that go to each target, measured per day and reported over seven days. Docs PRs don't count. The goal is half API, 5 in every 10.
+_Avoid_: quota, split, 50/50 rule
 
 ### Whose rule it is
 

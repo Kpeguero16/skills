@@ -201,6 +201,48 @@ class ApiPublish(unittest.TestCase):
         self.add_docs_pr(opening=f"Docs for {API}#1203. Merge after it.")  # a PR number that exists is fine
         self.assertEqual(self.fails(), [])
 
+    def test_a_security_fix_gets_no_docs_pr_and_its_docs_line_says_so(self):
+        security_line = "Docs: " + swarms.TARGETS["api"].security_docs
+        (self.task / "pr_title.txt").write_text("[SECURITY][register_exception_handlers][Hide the error]\n", encoding="utf-8")
+        self.manifest["prs"][0]["labels"] = ["security", "errors"]
+        self.manifest["security"] = True
+        body = BODY.replace("Closes #1172\n\n", "")  # a security fix has no public issue
+        (self.task / "pr_body.md").write_text(body.replace("Docs: checked, no update needed", security_line), encoding="utf-8")
+        self.assertIn("PASS [api] pr_body.md Docs: none, no docs for security fixes, since a security fix gets no docs PR",
+                      self.check())
+        self.assertEqual(self.fails(), [])
+        (self.task / "pr_title.txt").write_text(PR_1185["title"] + "\n", encoding="utf-8")  # publish.json alone isn't enough
+        self.manifest["prs"][0]["labels"] = PR_1185["labels"]
+        fails = self.fails()
+        self.assertTrue(any("no Swarms API title or label does" in f for f in fails), fails)
+        self.assertTrue(any("mark it a security fix" in f for f in fails), fails)
+        (self.task / "pr_title.txt").write_text("[SECURITY][register_exception_handlers][Hide the error]\n", encoding="utf-8")
+        self.manifest["prs"][0]["labels"] = ["security", "errors"]
+        (self.task / "pr_body.md").write_text(body, encoding="utf-8")  # no update needed is not the security line
+        self.assertTrue(any("instead of `Docs: checked, no update needed`" in f for f in self.fails()), self.fails())
+        self.add_docs_pr()  # nor is a docs PR beside it
+        (self.task / "pr_body.md").write_text(body.replace("Docs: checked, no update needed", security_line), encoding="utf-8")
+        self.assertEqual([f.split(" a security fix")[0] for f in self.fails()], ["FAIL [docs]"])
+        self.manifest["prs"].pop()
+        self.manifest["security"] = False  # the title and label alone make it one, and publish.json must agree
+        fails = self.fails()
+        self.assertTrue(any('set "security": true' in f for f in fails), fails)
+        self.assertFalse(any("Docs:" in f for f in fails), fails)
+
+    def test_only_a_security_fix_takes_the_security_docs_line(self):
+        line = "Docs: " + swarms.TARGETS["api"].security_docs
+        (self.task / "pr_body.md").write_text(BODY.replace("Docs: checked, no update needed", line), encoding="utf-8")
+        self.assertTrue(any("mark it a security fix" in f for f in self.fails()), self.fails())
+        # beside a security PR in the same folder, an ordinary PR is still judged by its own title and labels
+        (self.task / "sec_title.txt").write_text("[SECURITY][a][Hide the error]\n", encoding="utf-8")
+        (self.task / "sec_body.md").write_text(BODY.replace("Closes #1172\n\n", "").replace(
+            "Docs: checked, no update needed", line), encoding="utf-8")
+        self.manifest["security"] = True
+        self.manifest["prs"].append({"id": "sec", "repo": API, "head": "Kpeguero16:bugf/sec", "sha": "a" * 40,
+                                     "title": "sec_title.txt", "body": "sec_body.md", "labels": ["security", "errors"]})
+        fails = [f for f in self.fails() if "Docs" in f]
+        self.assertEqual([f.split(" ")[1] for f in fails], ["[api]"], fails)
+
     def test_post_opens_the_docs_pr_second_and_each_body_names_the_other(self):
         self.add_docs_pr()
         self.save()

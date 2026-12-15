@@ -50,6 +50,7 @@
   "issue_link_lines": 3,
   "docs_rule": "docs-pr-linked",
   "body_sections": ["What changed and why", "Checks", "Docs"],
+  "security_docs_line": "none, no docs for security fixes",
   "proof": "api-tests",
   "ci": "none",
   "body_edit": "gh-api-patch",

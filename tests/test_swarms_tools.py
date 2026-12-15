@@ -962,6 +962,10 @@ class Environment(unittest.TestCase):
                               ("origin", "https://github.com/Kpeguero16/swarms.git"),
                               ("upstream", "git@github.com:kyegomez/swarms.git")):
                 subprocess.run(["git", "-C", tmp, "remote", "add", name, url], check=True)
+            # As in a partial clone, where git remote -v prints "(fetch) [blob:none]" after the fetch URL.
+            subprocess.run(["git", "-C", tmp, "config", "remote.upstream.partialclonefilter", "blob:none"], check=True)
+            self.assertEqual([u for n, u in swarms.target.remotes(Path(tmp)) if n == "upstream"],
+                             ["git@github.com:kyegomez/swarms.git"])
             self.assertEqual(swarms.upstream_remote(Path(tmp), FW.code.repo), "upstream")
             with self.assertRaises(SystemExit):
                 swarms.upstream_remote(Path(tmp), FW.docs.repo)

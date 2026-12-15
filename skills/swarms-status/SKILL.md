@@ -32,6 +32,7 @@ Start with `python3 $T rules`. For each target's code and docs repo it prints th
 The API's guidance wants a docs PR in `swarms-api-docs` beside each API PR that needs one, linked from the API PR's body on a `Docs:` line. No docs issue follows a merge. For each API code PR, the status line's signals show what that line says, or `no Docs: line`. Apply these in step 4:
 
 - An open API PR with no `Docs:` line is **rework**. So is one whose line says no update is needed while its diff changes a route, a request or response field, a default, a limit, a status code, an error body, pricing, billing, a rate limit, a model, a swarm or reasoning agent type, or auth. Read the diff before you say so, and say which change needs the docs PR. Its owner thread opens the docs PR and the new text goes back through the text gate.
+- A security PR, by its `SECURITY` title or `security` label, never needs a docs PR. Its signal says when its `Docs:` line isn't the one the profile gives, which is **rework**: the new text goes back through the text gate. A docs PR for a security PR is **close**.
 - A docs PR whose body opens "Docs for <API PR>. Merge after it." waits while that API PR is open, is **close** when it was closed without merging, and is ready once it merged. I don't merge it: Kye does, right after the API PR.
 
 ## Report
@@ -47,7 +48,7 @@ rules framework kyegomez/swarms: lock 96edd9d04e1a -> master <sha>, 1 guidance f
 ```
 
 <n> open PRs in <n> repos, <n> need you. Merged in the last 24 hours: <links, or none>.
-Mix, code PRs opened in the last 7 days: api 12 (16%), framework 64 (84%). The goal is 4 API in 10.
+Mix, code PRs opened in the last 7 days: api 12 (16%), framework 64 (84%). The goal is half API.
 
 ## Needs you
 - [swarms #3037](<url>) rework: Kye's Oct 31 comment asks <what>. Reply, or push <the change>.
