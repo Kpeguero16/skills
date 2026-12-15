@@ -690,6 +690,8 @@ class PublishFlow(unittest.TestCase):
         edits = [c for c in fake.calls if c[:2] == ("pr", "edit")]
         self.assertEqual([c[2] for c in edits], [framework])
         self.assertIn("LINKED framework", out)
+        self.assertIn("LABEL [framework] not set: no permission to label kyegomez/swarms", out)
+        self.assertNotIn("LABEL [docs] not set", out)
         self.assertIn("LABEL [framework] ai-generated present", out)
         self.assertTrue(out.rstrip().endswith(f"DISCORD\n[FEAT][X.arun][Add an awaitable entry point]\n{framework}"))
         rows = swarms.read_ledger(swarms.ledger_path())

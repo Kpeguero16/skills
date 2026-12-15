@@ -3251,6 +3251,9 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
         print(f"OPENED {pr['id']} {url}", flush=True)
         if pr["labels"]:
             print(check_labels(pr, posted[pr["id"]]["number"]), flush=True)
+        elif pr["repo"] == t.code.repo and t.label_mode == "body-line":  # Kye's #4343: the report says so
+            print(f"LABEL [{pr['id']}] not set: no permission to label {pr['repo']}, so the body opens with its "
+                  "Labels: line", flush=True)
     # Bodies that named a PR posted after them get the real link now.
     unfinished: dict[str, str] = {}
     for pr in m["prs"]:
