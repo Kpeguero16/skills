@@ -3105,14 +3105,17 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             live = f"missing ({str(e)[:80]})"
         say("PASS" if live == pr["sha"] else "FAIL", f"{tag} {fork}:{branch} is at {live[:8]}, expected {pr['sha'][:8]}")
         try:
-            existing = [p for p in gh("pr", "list", "--repo", repo, "--state", "all", "--head", branch, "--json",
-                                      "number,url,headRepositoryOwner") or []
-                        if p["headRepositoryOwner"]["login"].lower() == owner.lower()]
-            say("FAIL" if existing else "PASS", f"{tag} PR already exists: {existing[0]['url']}" if existing else f"{tag} no PR yet for {branch}")
+            existing = posted_pr(pr)
+            if not existing:
+                say("PASS", f"{tag} no PR yet for {branch}")
+            elif resumable(pr, existing):
+                say("PASS", f"{tag} already posted from the approved head as {existing['url']}; post resumes after it")
+            else:
+                say("FAIL", f"{tag} PR already exists: {existing['url']}")
         except GhError as e:
             say("FAIL", f"{tag} could not list PRs for {branch}: {e}")
         try:
-            cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['sha']}")
+            cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{owner}:{pr['sha']}")
             say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
             if repo == t.code.repo and t.label_mode == "body-line":
                 paths = [f["filename"] for f in cmp.get("files") or []]
@@ -3126,7 +3129,7 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             if repo == t.code.repo:
                 copies, broken = [], ""
                 try:
-                    patch = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['sha']}", "-H",
+                    patch = gh("api", f"repos/{repo}/compare/{pr['base']}...{owner}:{pr['sha']}", "-H",
                                "Accept: application/vnd.github.diff", json_out=False)
                     if added_defs(t, patch):  # only then does it need the clone
                         clone = t.code.clone()
@@ -3194,21 +3197,51 @@ def wait_for_label(t: Target, url: str, seconds: int) -> bool:
         time.sleep(20)
 
 
-def create_pr(pr: dict, title: str, body_file: Path) -> str:
-    labels = [arg for label in pr["labels"] for arg in ("--label", label)]
+def posted_pr(pr: dict) -> dict | None:
+    """The PR already opened from this entry's fork branch, if any.
+
+    Args:
+        pr: One entry of publish.json.
+
+    Returns:
+        Its number, url, state, head SHA and base branch, or None.
+    """
+    owner, branch = pr["head"].split(":", 1)
+    for found in gh("pr", "list", "--repo", pr["repo"], "--state", "all", "--head", branch, "--json",
+                    "number,url,headRepositoryOwner,headRefOid,baseRefName,state") or []:
+        if found["headRepositoryOwner"]["login"].lower() == owner.lower():
+            return found
+    return None
+
+
+def resumable(pr: dict, found: dict) -> bool:
+    """Whether an existing PR is this entry, posted from its approved SHA by a post that stopped partway."""
+    return (found.get("state"), found.get("headRefOid"), found.get("baseRefName")) == ("OPEN", pr["sha"], pr["base"])
+
+
+def add_labels(pr: dict, number: int | str) -> None:
+    """Set the entry's labels over REST. gh pr create --label uses updatePullRequest, which Swarms-API refuses (#1263)."""
+    if not pr["labels"]:
+        return
     try:
-        return gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
-                  "--title", title, "--body-file", body_file, *labels, json_out=False, tries=1).strip().splitlines()[-1]
+        gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{number}/labels",
+           *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
+    except GhError:
+        pass  # check_labels prints the WARN line with the command to add them
+
+
+def create_pr(pr: dict, title: str, body_file: Path) -> str:
+    try:
+        url = gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
+                 "--title", title, "--body-file", body_file, json_out=False, tries=1).strip().splitlines()[-1]
     except GhError as e:
         if "rate limit" not in str(e).lower():
             raise
-        # GraphQL is used up; REST has its own budget, and takes the labels in a second call.
-        data = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
-                  "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)
-        if pr["labels"]:
-            gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{data['number']}/labels",
-               *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
-        return data["html_url"]
+        # GraphQL is used up; REST has its own budget.
+        url = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
+                 "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)["html_url"]
+    add_labels(pr, url.rstrip("/").split("/")[-1])
+    return url
 
 
 def check_labels(pr: dict, number: int) -> str:
@@ -3235,6 +3268,14 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
                 record_post(m, posted)
             print(f"RESULT PARTIAL: [{pr['id']}] title refers to a PR posted after it; reorder publish.json")
             return 3
+        found = posted_pr(pr)
+        if found and resumable(pr, found):  # opened by an earlier post that stopped partway
+            posted[pr["id"]] = {"url": found["url"], "number": found["number"], "title": title}
+            print(f"RESUMED {pr['id']} {found['url']}", flush=True)
+            if pr["labels"]:
+                add_labels(pr, found["number"])
+                print(check_labels(pr, found["number"]), flush=True)
+            continue
         body_file = scratch / f"{pr['id']}.md"
         body_file.write_text(render((task / pr["body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
         try:
@@ -3245,7 +3286,7 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
             if posted:
                 record_post(m, posted)
             print(f"RESULT PARTIAL: [{pr['id']}] gh pr create failed ({e}); already posted: {done}; "
-                  f"not posted: {left}. Don't rerun: the checks refuse a PR that exists.")
+                  f"not posted: {left}. Fix the error, then rerun publish post: it resumes after the PRs already posted.")
             return 3
         posted[pr["id"]] = {"url": url, "number": int(url.rstrip("/").split("/")[-1]), "title": title}
         print(f"OPENED {pr['id']} {url}", flush=True)

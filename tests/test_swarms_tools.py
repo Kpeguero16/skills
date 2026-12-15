@@ -603,6 +603,8 @@ class FakeGh:
             return {"labels": [{"name": FW.ai_label}] if on else []}
         if args[:2] == ("api", "user"):
             return "Kpeguero16\n"
+        if args[:2] == ("pr", "list"):  # no PR exists yet, so post opens every one
+            return []
         raise AssertionError(f"unexpected gh call {args}")
 
 
