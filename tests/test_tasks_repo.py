@@ -77,6 +77,55 @@ class TasksRepo(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SWARMS_TASKS": str(self.clone("check"))}):
             self.assertEqual(sorted(r["item"] for r in swarms.ledger_rows()), ["mac row", "pc row"])
 
+    def test_a_file_another_session_writes_between_the_commit_and_the_rebase_is_committed_and_rebased(self):
+        mac = self.clone("mac")
+        (mac / "spec.md").write_text("one\n", encoding="utf-8")
+        git(mac, "add", "-A")
+        git(mac, "commit", "-qm", "spec")
+        git(mac, "push", "-q", "origin", "HEAD")
+        pc = self.clone("pc")
+        (pc / "pc.md").write_text("pc\n", encoding="utf-8")
+        git(pc, "add", "-A")
+        git(pc, "commit", "-qm", "pc")
+        git(pc, "push", "-q", "origin", "HEAD")
+        real = swarms.tasks_git
+        def racing(root, *args):
+            if args[:1] == ("rebase",) and (mac / "spec.md").read_text(encoding="utf-8") == "one\n":
+                (mac / "spec.md").write_text("two\n", encoding="utf-8")  # the other session's write
+            return real(root, *args)
+        with mock.patch.object(swarms, "tasks_git", racing):
+            swarms.tasks_pull(mac, again=True)
+        self.assertEqual(git(mac, "status", "--porcelain"), "")
+        self.assertEqual(git(mac, "show", "HEAD:spec.md"), "two\n")
+        self.assertEqual((mac / "pc.md").read_text(encoding="utf-8"), "pc\n")
+
+    def test_a_rebase_that_cant_start_says_so_instead_of_naming_a_conflict(self):
+        mac = self.clone("mac")
+        pc = self.clone("pc")
+        (pc / "pc.md").write_text("pc\n", encoding="utf-8")
+        git(pc, "add", "-A")
+        git(pc, "commit", "-qm", "pc")
+        git(pc, "push", "-q", "origin", "HEAD")
+        git(mac, "fetch", "-q", "origin")
+        (mac / "README.md").write_text("mine\n", encoding="utf-8")  # never committed: commit_all is skipped below
+        with mock.patch.object(swarms, "commit_all", return_value=False), \
+                self.assertRaisesRegex(swarms.TasksSyncError, "didn't start") as caught:
+            swarms.rebase_on_remote(mac)
+        self.assertNotIn("same file", str(caught.exception))
+        self.assertEqual((mac / "README.md").read_text(encoding="utf-8"), "mine\n")  # nothing discarded
+
+    def test_a_real_conflict_is_named_and_the_rebase_aborted(self):
+        mac, pc = self.clone("mac"), self.clone("pc")
+        for clone in (pc, mac):
+            (clone / "README.md").write_text(f"{clone.name}\n", encoding="utf-8")
+            git(clone, "commit", "-qam", clone.name)
+        git(pc, "push", "-q", "origin", "HEAD")
+        git(mac, "fetch", "-q", "origin")
+        with self.assertRaisesRegex(swarms.TasksSyncError, "same file"):
+            swarms.rebase_on_remote(mac)
+        self.assertFalse(swarms.rebase_started(mac))
+        self.assertEqual(git(mac, "status", "--porcelain"), "")
+
     def test_a_row_without_a_pr_or_a_target_is_the_frameworks_and_a_new_pick_keeps_the_commands(self):
         root = self.clone("mac")
         swarms.write_ledger(root / "ledger/mac.tsv", [{"item": "old pick", "listed": "2026-11-01"}])

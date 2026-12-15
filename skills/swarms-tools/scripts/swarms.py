@@ -1111,14 +1111,29 @@ def commit_all(root: Path, message: str) -> bool:
     return True
 
 
-def rebase_on_remote(root: Path) -> None:
+def rebase_started(root: Path) -> bool:
+    """Whether a rebase is in progress in the root, as when one stopped on a conflict."""
+    return any((root / tasks_git(root, "rev-parse", "--git-path", d).stdout.strip()).exists()
+               for d in ("rebase-merge", "rebase-apply"))
+
+
+def rebase_on_remote(root: Path, again: bool = True) -> None:
     if tasks_git(root, "rev-parse", "-q", "--verify", "@{u}").returncode:
         return  # the remote branch doesn't exist yet
     done = tasks_git(root, "rebase", "-q", "@{u}")
-    if done.returncode:
+    if not done.returncode:
+        return
+    said = (done.stdout + done.stderr).strip()
+    if rebase_started(root):
         tasks_git(root, "rebase", "--abort")
         raise TasksSyncError(f"tasks: this machine and {TASKS_REPO} changed the same file, so the rebase in {root} "
-                             f"stopped. Resolve it there by hand.\n{(done.stdout + done.stderr).strip()}")
+                             f"stopped. Resolve it there by hand.\n{said}")
+    # The rebase refused to start: another session sharing the clone wrote a file after this one committed.
+    # Commit that too and try once more; never stash or discard another session's work.
+    if again and commit_all(root, f"Files written on {machine()}"):
+        return rebase_on_remote(root, again=False)
+    raise TasksSyncError(f"tasks: the rebase in {root} didn't start, most likely because another session changed "
+                         f"a file there after this one committed. Run the command again.\n{said}")
 
 
 def require_tasks_root(root: Path) -> None:
@@ -1994,6 +2009,18 @@ def every_clone() -> list[Path]:
     return list(dict.fromkeys(side.clone() for t in TARGETS.values() for side in t.repos))
 
 
+def foreign_worktrees(run: Path) -> list[Path]:
+    """Every linked worktree under run that's still there, found by its .git file. A folder with a .git of its
+    own isn't searched further."""
+    found = []
+    for folder, dirs, _ in os.walk(run):
+        if os.path.isfile(os.path.join(folder, ".git")):
+            found.append(Path(folder))
+        if os.path.exists(os.path.join(folder, ".git")):
+            dirs[:] = []
+    return found
+
+
 def cleanup(run: Path) -> list[str]:
     run = run.resolve()
     removed, problems = [], []
@@ -2008,6 +2035,18 @@ def cleanup(run: Path) -> list[str]:
                     out = subprocess.run(["git", "-C", str(clone), "worktree", "remove", "--force", str(path)],
                                          capture_output=True, text=True)
                     (removed if out.returncode == 0 else problems).append(str(path))
+    tried = {Path(p) for p in removed + problems}
+    for path in (p for p in foreign_worktrees(run) if p not in tried):  # from a repo that isn't a target's
+        common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+        out = subprocess.run(["git", "--git-dir", common, "worktree", "remove", "--force", str(path)],
+                             capture_output=True, text=True) if common else None
+        if out and out.returncode == 0:
+            removed.append(str(path))
+        else:
+            problems.append(f"can't remove the worktree {path}: "
+                            + ((out.stderr.strip() if out else "") or "git can't find the repo that owns it"))
+    if problems:  # deleting the folder would leave those worktrees registered in their repos
+        return problems + [f"left {run} in place; remove those worktrees by hand, then run cleanup again"]
     shutil.rmtree(run, ignore_errors=True)
     for clone in every_clone():
         if clone.exists():
@@ -4029,17 +4068,47 @@ def cmd_run(a):
     return run_pinned(a.t, Path(a.tree), a.cmd, python, Path(a.log) if a.log else None)
 
 
+@contextlib.contextmanager
+def copied_into(base: Path, head: Path, rels: list[str]):
+    """Copy each file from head into base, and put base back afterwards, even when the run fails: a file base
+    had gets its old copy back, and a new file and the folders made for it are deleted."""
+    with tempfile.TemporaryDirectory() as keep:
+        undo = []  # (dst, saved copy or None), newest last
+        made = []  # folders made for new files, deepest last
+        try:
+            for n, rel in enumerate(rels):
+                src, dst = head / rel, base / rel
+                missing = [p for p in [dst.parent, *dst.parent.parents] if not p.exists()]
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                made += reversed(missing)
+                saved = None
+                if dst.exists():
+                    saved = Path(keep) / str(n)
+                    shutil.copy2(dst, saved)
+                undo.append((dst, saved))
+                shutil.copy2(src, dst)
+                print(f"copied {rel} from head into base")
+            yield
+        finally:
+            for dst, saved in reversed(undo):
+                if saved:
+                    shutil.copy2(saved, dst)
+                else:
+                    dst.unlink(missing_ok=True)
+            for folder in reversed(made):
+                with contextlib.suppress(OSError):
+                    folder.rmdir()  # only if empty: the run may have left files there
+            if undo:
+                print(f"put back {len(undo)} copied files in base")
+
+
 def cmd_prove(a):
     python = Path(a.python) if a.python else venv_python(a.t)
     base, head = Path(a.base).resolve(), Path(a.head).resolve()
     evidence = Path(a.evidence).resolve() if a.evidence else None
-    for rel in a.copy or []:
-        src, dst = head / rel, base / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        print(f"copied {rel} from head into base")
-    print("== base")
-    base_rc = run_pinned(a.t, base, list(a.cmd), python, evidence / "base.log" if evidence else None)
+    with copied_into(base, head, a.copy or []):
+        print("== base")
+        base_rc = run_pinned(a.t, base, list(a.cmd), python, evidence / "base.log" if evidence else None)
     print("== head")
     head_rc = run_pinned(a.t, head, list(a.cmd), python, evidence / "head.log" if evidence else None)
     if base_rc != 0 and head_rc == 0:

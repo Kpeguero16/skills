@@ -65,6 +65,25 @@ class ApiRun(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("NOT PROVEN", out)
 
+    def test_prove_copy_puts_the_base_back_after_each_run(self):
+        base, head = api_tree(self.tmp / "base", 1), api_tree(self.tmp / "head", 2)
+        (head / "tests/unit").mkdir(parents=True)
+        (head / "tests/unit/test_new.py").write_text("new\n", encoding="utf-8")
+        (head / "api/thing.py").write_text("def f():\n    return 2  # head\n", encoding="utf-8")
+        before = (base / "api/thing.py").read_bytes()
+        copy = ["--copy", "api/thing.py", "tests/unit/test_new.py"]
+        check = ["--", "python", "-c", "import api.thing as t; assert t.f() == 2"]
+        for _ in range(2):  # a second prove on the same base starts from the same tree
+            rc, out = cli("prove", "--base", str(base), "--head", str(head), "--python", sys.executable, *copy, *check)
+            self.assertEqual(rc, 1, out)  # the copied thing.py makes the base green too
+            self.assertEqual((base / "api/thing.py").read_bytes(), before)
+            self.assertFalse((base / "tests").exists())
+        with mock.patch.object(swarms, "run_pinned", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            cli("prove", "--base", str(base), "--head", str(head), "--python", sys.executable, *copy, *check)
+        self.assertEqual((base / "api/thing.py").read_bytes(), before)
+        self.assertFalse((base / "tests").exists())
+
     def test_budget_counts_lines_under_the_api_source_folder(self):
         tree = api_tree(self.tmp / "tree", 1)
         git = ["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@t"]
