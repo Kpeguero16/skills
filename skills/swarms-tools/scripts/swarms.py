@@ -2188,7 +2188,9 @@ def plan_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool,
     except GhError as e:
         yield row("WARN", repo=r.repo, reason=f"{SKIPPED}: {e}")
         return
-    act = lambda x: apply_row(r, x) if apply and x["action"] == "DELETE" else [x]
+    if apply and local_pass and has_clone:
+        yield from prune_worktree_entries(r, protect)
+    act = lambda x: apply_row(r, x, days) if apply and x["action"] == "DELETE" else [x]
     if fork_pass:
         keep = {}
         if not r.is_target and has_clone:  # the branch the skills clone works on stays
@@ -2230,9 +2232,16 @@ def plan_result(rows: list[dict], applied: bool = False) -> str:
 LOCK_ERROR = re.compile(r"\.lock\b.*(?:File exists|exists)|Unable to create .*\.lock|cannot lock ref", re.I)
 
 
-def prune_git(clone: Path, *args) -> subprocess.CompletedProcess:
-    """git in a clone, tried once more after a lock error, such as another git holding index.lock."""
+class Stale(Exception):
+    """What a check right before a deleting git command found changed since the plan: the reason to keep."""
+
+
+def prune_git(clone: Path, *args, check=None) -> subprocess.CompletedProcess:
+    """git in a clone, tried once more after a lock error, such as another git holding index.lock. check, when
+    given, runs before each try and raises Stale to stop."""
     for attempt in range(2):
+        if check:
+            check()
         p = subprocess.run(["git", "-C", str(clone), *map(str, args)], capture_output=True, text=True,
                            encoding="utf-8", errors="replace")
         if p.returncode == 0 or attempt or not LOCK_ERROR.search(p.stderr):
@@ -2312,6 +2321,16 @@ def work_paths(wt: Path) -> list[str] | None:
     return out
 
 
+def worktree_work(wt: Path, days: int, since: float) -> str | None:
+    """Why a worktree's files keep it: one changed since `since` (days ago), or work git status lists."""
+    if recent_file(wt, since):
+        return f"a file changed in the last {days} days"
+    work = work_paths(wt)
+    if work is None:
+        return "git status failed"
+    return f"has work: {path_count(len(work))}" if work else None
+
+
 def path_count(n: int) -> str:
     """`1 path`, `3 paths`."""
     return f"{n} path" if n == 1 else f"{n} paths"
@@ -2345,8 +2364,10 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
                             "--format=%(refname:lstrip=2)").stdout.splitlines())
     trees = worktrees(clone)
     mains = {same_path(m) for m in main_clones} | ({same_path(trees[0]["path"])} if trees else set())
-    # A worktree whose folder is gone holds its branch until --apply prunes it, which needs a complete protect file.
-    checked_out = {w["branch"]: w for w in trees if w["branch"] and not (w["prunable"] and protect.complete)}
+    # A worktree whose folder is gone holds its branch until --apply prunes it, which needs a complete protect file
+    # and no thread holding such a worktree.
+    pruned = protect.complete and not prune_held(trees, protect)
+    checked_out = {w["branch"]: w for w in trees if w["branch"] and not (w["prunable"] and pruned)}
     mine, open_prs = facts["mine"], facts["open"]
     merged = sorted((p for p in mine if p["state"] == "MERGED"), key=lambda p: -p["number"])
     by_oid = {p["headRefOid"]: p for p in merged}
@@ -2390,12 +2411,7 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
             return "prune runs from it"
         if w["locked"]:
             return "locked"
-        if recent_file(w["path"], since):
-            return f"a file changed in the last {days} days"
-        work = work_paths(w["path"])
-        if work is None:
-            return "git status failed"
-        return f"has work: {path_count(len(work))}" if work else None
+        return worktree_work(w["path"], days, since)
 
     for name, tip in sorted(branches.items()):
         if name == base:
@@ -2456,10 +2472,11 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
     fork_remote = remote_for(clone, r.fork)  # the API docs clone has none
     if fork_remote:
         prefix = f"refs/remotes/{fork_remote}/"
-        for line in prune_git(clone, "for-each-ref", prefix, "--format=%(refname)%00%(objectname)").stdout.splitlines():
-            ref, oid = line.split("\0")
+        for line in prune_git(clone, "for-each-ref", prefix,
+                              "--format=%(refname)%00%(objectname)%00%(symref)").stdout.splitlines():
+            ref, oid, symref = line.split("\0")
             b = ref[len(prefix):]
-            if b not in ("HEAD", base) and b not in facts["fork_branches"]:
+            if not symref and b not in ("HEAD", base) and b not in facts["fork_branches"]:  # an alias stays
                 out.append(row("DELETE", "ref", r.repo, name=f"{fork_remote}/{b}", sha=oid))
     return out
 
@@ -2512,61 +2529,80 @@ def apply_fork(r: PruneRepo, x: dict) -> dict:
     return x
 
 
-def apply_local(r: PruneRepo, x: dict) -> list[dict]:
+def apply_local(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
     """Delete one local branch, linked worktree (then its branch) or tracking ref, each only while it's where the
-    plan saw it. prune_git tries once more after a lock error; a lock that stays is left alone. A worktree removed
+    plan saw it, and a worktree only while it holds no work. Both are checked again before each try: prune_git
+    tries once more after a lock error, and a lock that stays is left alone. A worktree removed
     whose branch then can't go comes back as its DELETE and a WARN."""
     clone, name = r.clone, x["name"]
-    moved = [dict(x, action="KEEP", kind="merged-kept", reason="moved since the plan")]
+    keep = lambda why, **kw: dict(x, action="KEEP", kind="merged-kept", reason=why, **kw)
+
+    def branch_unmoved():
+        if prune_git(clone, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}").stdout.strip() != x["sha"]:
+            raise Stale("moved since the plan")
 
     def failed(what: str, p: subprocess.CompletedProcess, then: str = "") -> dict:
         return row("WARN", repo=r.repo, reason=f"{what} failed{then}: {(p.stderr or p.stdout).strip()[:300]}")
 
     if x["scope"] == "ref":
-        p = prune_git(clone, "update-ref", "-d", f"refs/remotes/{name}", x["sha"])  # only if it hasn't moved
+        # only if it hasn't moved; --no-deref deletes a symbolic ref itself, never the ref it points at
+        p = prune_git(clone, "update-ref", "--no-deref", "-d", f"refs/remotes/{name}", x["sha"])
         return [x if p.returncode == 0 else failed(f"git update-ref -d refs/remotes/{name}", p)]
     done = []
     if x["scope"] == "worktree":
         w = next((w for w in worktrees(clone) if same_path(w["path"]) == same_path(x["path"])), None)
         if not w or w["head"] != x["sha"] or w["branch"] != name:
-            return moved
-        p = prune_git(clone, "worktree", "remove", x["path"])  # never --force: git refuses a worktree with changes
+            return [keep("moved since the plan")]
+
+        def still_clean():  # git worktree remove deletes ignored files, such as a .env, so look again first
+            if why := worktree_work(Path(x["path"]), days, time.time() - days * 86400):
+                raise Stale(why)
+        try:  # never --force: git refuses a worktree with changes
+            p = prune_git(clone, "worktree", "remove", x["path"], check=still_clean)
+        except Stale as e:
+            return [keep(str(e))]
         if p.returncode:
             return [failed(f"git worktree remove {x['path']}", p, f", so {name} stays")]
         done = [x]
-    elif prune_git(clone, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}").stdout.strip() != x["sha"]:
-        return moved
-    p = prune_git(clone, "branch", "-D", name)
+    try:
+        p = prune_git(clone, "branch", "-D", name, check=branch_unmoved)
+    except Stale as e:  # after a removed worktree, the KEEP is the branch's alone
+        return done + [keep(str(e), scope="branch", path=None, size_bytes=None) if done else keep(str(e))]
     return done + [failed(f"git branch -D {name}", p)] if p.returncode else [x]
 
 
-def apply_row(r: PruneRepo, x: dict) -> list[dict]:
-    return [apply_fork(r, x)] if x["scope"] == "fork" else apply_local(r, x)
+def apply_row(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
+    return [apply_fork(r, x)] if x["scope"] == "fork" else apply_local(r, x, days)
+
+
+def prune_held(trees: list[dict], protect: Protect) -> bool:
+    """Whether a thread holds a worktree whose folder is gone, by its path or its branch, so git worktree prune
+    mustn't run in that clone."""
+    return any(w["prunable"] and (same_path(w["path"]) in protect.worktrees or w["branch"] in protect.branches)
+               for w in trees)
+
+
+def prune_worktree_entries(r: PruneRepo, protect: Protect) -> list[dict]:
+    """With a complete protect file, worktree entries whose folder is gone are pruned, so their branches can go.
+    Without one, a live thread's folder may only be missing for now, so the entries stay."""
+    if not protect.complete:
+        return [row("INFO", repo=r.repo, reason="no complete protect file, so git worktree prune didn't run")]
+    if prune_held(worktrees(r.clone), protect):
+        return [row("INFO", repo=r.repo, reason="a thread holds a worktree whose folder is gone, so git worktree "
+                                                "prune didn't run")]
+    p = prune_git(r.clone, "worktree", "prune", "--verbose")
+    n = sum(line.startswith("Removing ") for line in (p.stdout + p.stderr).splitlines())
+    if p.returncode:
+        return [row("WARN", repo=r.repo, reason=f"git worktree prune failed in {r.clone}: {p.stderr.strip()[:300]}")]
+    if n:
+        return [row("INFO", repo=r.repo, reason=f"git worktree prune removed {n} "
+                                                f"entr{'y' if n == 1 else 'ies'} whose folder was gone")]
+    return []
 
 
 def apply_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool, days: int, here: Path,
                mains: tuple) -> collections.abc.Iterator[dict]:
-    """One repo planned again and carried out. With a complete protect file, worktree entries whose folder is
-    gone are pruned first, so their branches can go. Without one, a live thread's folder may only be missing for
-    now, so the entries stay."""
-    pre = []
-    if local_pass and (r.clone / ".git").exists() and not protect.complete:
-        pre.append(row("INFO", repo=r.repo, reason="no complete protect file, so git worktree prune didn't run"))
-    elif local_pass and (r.clone / ".git").exists() and any(
-            w["prunable"] and (same_path(w["path"]) in protect.worktrees or w["branch"] in protect.branches)
-            for w in worktrees(r.clone)):
-        pre.append(row("INFO", repo=r.repo, reason="a thread holds a worktree whose folder is gone, so git worktree "
-                                                   "prune didn't run"))
-    elif local_pass and (r.clone / ".git").exists():
-        p = prune_git(r.clone, "worktree", "prune", "--verbose")
-        n = sum(line.startswith("Removing ") for line in (p.stdout + p.stderr).splitlines())
-        if p.returncode:
-            pre.append(row("WARN", repo=r.repo, reason=f"git worktree prune failed in {r.clone}: "
-                                                       f"{p.stderr.strip()[:300]}"))
-        elif n:
-            pre.append(row("INFO", repo=r.repo, reason=f"git worktree prune removed {n} "
-                                                       f"entr{'y' if n == 1 else 'ies'} whose folder was gone"))
-    yield from pre
+    """One repo planned again and carried out. Its worktree entries are pruned once its gh queries succeed."""
     yield from plan_repo(r, protect, fork_pass, local_pass, days, here, mains, apply=True)
 
 

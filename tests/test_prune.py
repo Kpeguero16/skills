@@ -809,6 +809,33 @@ class ApplyLocal(ApplyCase):
                 self.assertIn("t3/vanished", self.branches())
                 self.assertEqual(len(swarms.worktrees(self.c.path)), 2)
 
+    def test_while_worktree_prune_is_skipped_no_branch_of_a_vanished_worktree_is_planned_to_go(self):
+        held, _ = self.worktree("t3/held")
+        other, _ = self.worktree("t3/other")
+        import shutil
+        shutil.rmtree(held)
+        shutil.rmtree(other)
+        self.protect.write_text(json.dumps({"complete": True, "worktrees": [str(held)], "branches": []}))
+        for args in ((), ("--apply",)):
+            with self.subTest(args=args):
+                fake = ApplyGh(mine={SWARMS: self.mine}, branches={"Kpeguero16/swarms": {"master": self.head}})
+                code, out, _ = self.run_prune(fake, "--local", "--protect", self.protect, *args)
+                self.assertEqual(code, 0, out)
+                self.assertFalse([g for g in out.splitlines() if g.startswith(("DELETE", "WARN"))], out)
+                self.assertEqual(self.branches(), ["master", "t3/held", "t3/other"])
+                self.assertEqual(len(swarms.worktrees(self.c.path)), 3)
+
+    def test_a_repo_skipped_on_a_failed_query_keeps_its_worktree_entries(self):
+        wt, _ = self.worktree("t3/vanished")
+        import shutil
+        shutil.rmtree(wt)
+        fake = ApplyGh(mine={SWARMS: self.mine}, fail={SWARMS})
+        code, out, _ = self.run_prune(fake, "--local", "--apply", "--protect", self.protect)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("git worktree prune removed", out)
+        self.assertEqual(len(swarms.worktrees(self.c.path)), 2)
+        self.assertIn("t3/vanished", self.branches())
+
     def test_a_tracking_ref_goes_with_its_sha_recorded_and_only_while_it_hasnt_moved(self):
         git(self.c.path, "update-ref", "refs/remotes/origin/fix/gone", self.head)
         code, out, _ = self.apply()
@@ -824,6 +851,22 @@ class ApplyLocal(ApplyCase):
                                                            sha=self.head))
         self.assertEqual([x["action"] for x in got], ["WARN"])
         self.assertEqual(git(self.c.path, "rev-parse", "refs/remotes/origin/fix/moved"), moved)
+
+    def test_a_symbolic_tracking_ref_is_never_planned_and_its_target_survives(self):
+        git(self.c.path, "update-ref", "refs/remotes/origin/master", self.head)
+        git(self.c.path, "symbolic-ref", "refs/remotes/origin/gone", "refs/remotes/origin/master")
+        code, out, _ = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertFalse([g for g in out.splitlines() if g.startswith("DELETE ref")], out)
+        self.assertEqual(git(self.c.path, "rev-parse", "refs/remotes/origin/master"), self.head)
+        self.assertEqual(git(self.c.path, "symbolic-ref", "refs/remotes/origin/gone"), "refs/remotes/origin/master")
+        # a symbolic ref planned anyway goes by itself, never its target
+        got = swarms.apply_local(self.c.repo(), swarms.row("DELETE", "ref", SWARMS, name="origin/gone",
+                                                           sha=self.head))
+        self.assertEqual([x["action"] for x in got], ["DELETE"])
+        self.assertEqual(git(self.c.path, "rev-parse", "refs/remotes/origin/master"), self.head)
+        self.assertEqual(git(self.c.path, "for-each-ref", "--format=%(refname)", "refs/remotes/origin"),
+                         "refs/remotes/origin/master")
 
     def test_a_branch_or_worktree_that_moved_since_the_plan_stays(self):
         a = self.c.branch("t3/a")
@@ -841,6 +884,61 @@ class ApplyLocal(ApplyCase):
         self.assertEqual(lines(got), [f"KEEP worktree {SWARMS} {wt} t3/done {tip[:8]} A #1: moved since the plan"])
         self.assertTrue(wt.exists())
         self.assertEqual(self.branches(), ["master", "t3/a", "t3/done", "t3/other"])
+
+    def test_work_that_appears_in_a_worktree_after_the_plan_keeps_it(self):
+        wt, tip = self.worktree("t3/done")
+        age(wt)
+        planned = [x for x in swarms.local_rows(self.c.repo(), facts(mine=self.mine), swarms.Protect(complete=True))
+                   if x["action"] == "DELETE"]
+        self.assertEqual(lines(planned), [f"DELETE worktree {SWARMS} {wt} t3/done {tip[:8]} A #1"])
+        with (self.c.path / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:
+            f.write(".env\n")
+        (wt / ".env").write_text("KEY=1\n")
+        age(wt)  # old, so only the work check can see it
+        got = swarms.apply_local(self.c.repo(), planned[0])
+        self.assertEqual(lines(got), [f"KEEP worktree {SWARMS} {wt} t3/done {tip[:8]} A #1: has work: 1 path"])
+        (wt / ".env").unlink()
+        os.utime(wt / "README.md", None)  # a fresh file, clean to git
+        got = swarms.apply_local(self.c.repo(), planned[0], days=3)
+        self.assertEqual(lines(got), [f"KEEP worktree {SWARMS} {wt} t3/done {tip[:8]} A #1: a file changed in the "
+                                      "last 3 days"])
+        self.assertTrue((wt / "README.md").exists())
+        self.assertIn("t3/done", self.branches())
+
+    def test_a_branch_that_moves_after_its_worktree_is_removed_stays(self):
+        wt, tip = self.worktree("t3/done")
+        age(wt)
+        moved = self.c.commit("master")
+        real = swarms.prune_git
+
+        def racing(clone, *args, **kw):
+            p = real(clone, *args, **kw)
+            if args[:2] == ("worktree", "remove") and p.returncode == 0:
+                git(self.c.path, "update-ref", "refs/heads/t3/done", moved)
+            return p
+        planned = swarms.row("DELETE", "worktree", SWARMS, path=str(wt), name="t3/done", sha=tip, rule="A", pr=1)
+        with mock.patch.object(swarms, "prune_git", racing):
+            got = swarms.apply_local(self.c.repo(), planned)
+        self.assertEqual(lines(got), [f"DELETE worktree {SWARMS} {wt} t3/done {tip[:8]} A #1",
+                                      f"KEEP branch {SWARMS} t3/done {tip[:8]} A #1: moved since the plan"])
+        self.assertFalse(wt.exists())
+        self.assertEqual(git(self.c.path, "rev-parse", "refs/heads/t3/done"), moved)
+
+    def test_a_branch_that_moves_while_a_lock_is_waited_out_stays(self):
+        a = self.c.branch("t3/a")
+        moved = self.c.commit("master")
+        lock = self.c.path / ".git" / "refs" / "heads" / "t3" / "a.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("")
+
+        def other_git_moves_it(seconds):
+            lock.unlink()
+            git(self.c.path, "update-ref", "refs/heads/t3/a", moved)
+        planned = swarms.row("DELETE", "branch", SWARMS, name="t3/a", sha=a, rule="A", pr=9)
+        with mock.patch.object(swarms.time, "sleep", other_git_moves_it):
+            got = swarms.apply_local(self.c.repo(), planned)
+        self.assertEqual(lines(got), [f"KEEP branch {SWARMS} t3/a {a[:8]} A #9: moved since the plan"])
+        self.assertEqual(git(self.c.path, "rev-parse", "refs/heads/t3/a"), moved)
 
     def test_a_removed_worktree_is_recorded_when_its_branch_cant_go(self):
         wt, tip = self.worktree("t3/done")

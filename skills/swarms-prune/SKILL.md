@@ -39,7 +39,7 @@ None of them deletes a base or default branch, a branch an open PR uses, or a br
 2. **Plan.** `python3 $T prune --protect <protect file> --json <temp folder>/plan.json`. This is a dry run. Read every line and the JSON. Stop here and report, without step 3, when:
    - a `FAIL` line says the gh login isn't `Kpeguero16`;
    - a `WARN` skipped a repo for a reason that won't clear on its own by next week, such as a missing permission or a renamed repo;
-   - a `DELETE` row names a branch or path you collected in step 1, or doesn't fit its own rule's definition above. Only F1, A and B rows need a merged PR of mine behind them; check that PR. F2 and C rows have no PR, and a `ref` row is a tracking ref whose branch is gone from the fork.
+   - a `DELETE` row names a branch or path you collected in step 1, or doesn't fit its own rule's definition above. Only F1, A and B rows need a merged PR of mine behind them; check that PR. F2 and C rows need no PR: an F2 branch has none, and a C branch may have a closed PR, which doesn't matter to its rule. A `ref` row is a tracking ref whose branch is gone from the fork.
 
    A single repo skipped for a network error is fine: `prune` keeps everything in that repo, and the other repos go ahead.
 
