@@ -905,6 +905,21 @@ class ApplyLocal(ApplyCase):
         self.assertTrue((wt / "README.md").exists())
         self.assertIn("t3/done", self.branches())
 
+    def test_a_worktree_that_switches_commit_during_the_file_checks_stays(self):
+        wt, tip = self.worktree("t3/done")
+        age(wt)
+        planned = swarms.row("DELETE", "worktree", SWARMS, path=str(wt), name="t3/done", sha=tip, rule="A", pr=1)
+        real = swarms.worktree_work
+
+        def switching(*args, **kw):  # same files, new detached commit, while the work check runs
+            git(wt, "commit", "-q", "--allow-empty", "-m", "late")
+            git(wt, "checkout", "-q", "--detach")
+            return real(*args, **kw)
+        with mock.patch.object(swarms, "worktree_work", switching):
+            got = swarms.apply_local(self.c.repo(), planned)
+        self.assertEqual(lines(got), [f"KEEP worktree {SWARMS} {wt} t3/done {tip[:8]} A #1: moved since the plan"])
+        self.assertTrue(wt.exists())
+
     def test_a_branch_that_moves_after_its_worktree_is_removed_stays(self):
         wt, tip = self.worktree("t3/done")
         age(wt)

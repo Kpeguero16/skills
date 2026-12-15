@@ -2550,13 +2550,16 @@ def apply_local(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
         return [x if p.returncode == 0 else failed(f"git update-ref -d refs/remotes/{name}", p)]
     done = []
     if x["scope"] == "worktree":
-        w = next((w for w in worktrees(clone) if same_path(w["path"]) == same_path(x["path"])), None)
-        if not w or w["head"] != x["sha"] or w["branch"] != name:
-            return [keep("moved since the plan")]
+        def where_planned():
+            w = next((w for w in worktrees(clone) if same_path(w["path"]) == same_path(x["path"])), None)
+            if not w or w["head"] != x["sha"] or w["branch"] != name:
+                raise Stale("moved since the plan")
 
         def still_clean():  # git worktree remove deletes ignored files, such as a .env, so look again first
+            where_planned()
             if why := worktree_work(Path(x["path"]), days, time.time() - days * 86400):
                 raise Stale(why)
+            where_planned()  # last, so a switch during the file checks is caught right before the removal
         try:  # never --force: git refuses a worktree with changes
             p = prune_git(clone, "worktree", "remove", x["path"], check=still_clean)
         except Stale as e:
