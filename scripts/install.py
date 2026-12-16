@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Set this machine up to run the skills from this clone. Run once per machine, from the clone you want to use.
 
-- Links each skill in ~/.agents/skills (Codex) and ~/.claude/skills (Claude Code) to this clone's skills/ folder:
-  a symlink on macOS and Linux, a directory junction on Windows, which needs no admin rights. A copy that was
+- Links each skill in ~/.agents/skills (Codex), ~/.claude/skills (Claude Code) and, where Antigravity is installed,
+  ~/.gemini/config/skills to this clone's skills/ folder: a symlink on macOS and Linux, a directory junction on Windows, which needs no admin rights. A copy that was
   there before moves to ~/.agents/replaced-<time>/, and the skills CLI's lock file forgets these skills, so
   `npx skills update` can't write into the clone.
 - Imports global/AGENTS.md in ~/.claude/CLAUDE.md, in place of an import of this repo's AGENTS.md.
@@ -32,6 +32,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_ROOTS = (".agents/skills", ".claude/skills")
+ANTIGRAVITY = ".gemini/config"  # Antigravity's settings folder; its skills go in skills/ there
+
+
+def skill_roots(home: Path) -> tuple[str, ...]:
+    """The folders that get a link per skill. Antigravity's only on a machine that has it."""
+    return SKILL_ROOTS + ((f"{ANTIGRAVITY}/skills",) if (home / ANTIGRAVITY).is_dir() else ())
 
 
 def skills(clone: Path) -> list[str]:
@@ -68,7 +74,7 @@ def same(a: Path, b: Path) -> bool:
 
 def link_skills(home: Path, clone: Path, dry: bool, backup: Path) -> list[str]:
     done, names = [], skills(clone)
-    for root in SKILL_ROOTS:
+    for root in skill_roots(home):
         folder = home / root
         for name in names:
             path, target = folder / name, clone / "skills" / name
@@ -250,7 +256,7 @@ def problems(home: Path, clone: Path = ROOT) -> list[str]:
     """Why the skills this machine runs may not be this clone's origin/main. Empty when all is well."""
     out = []
     fix = f"Run `python3 {(clone / 'scripts/install.py').as_posix()}`."
-    unlinked = [f"~/{root}/{n}" for root in SKILL_ROOTS for n in skills(clone)
+    unlinked = [f"~/{root}/{n}" for root in skill_roots(home) for n in skills(clone)
                 if not same(home / root / n, clone / "skills" / n)]
     if unlinked:
         out.append(f"{len(unlinked)} installed skills aren't links to {clone.as_posix()}, such as {unlinked[0]}. {fix}")
