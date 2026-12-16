@@ -80,6 +80,17 @@ class Install(unittest.TestCase):
         self.assertEqual((self.home / ".claude/CLAUDE.md").read_text(encoding="utf-8"), claude_md)
         self.assertEqual(install.problems(self.home, self.clone), [])
 
+    def test_antigravity_gets_links_only_where_it_is_installed(self):
+        install.install(self.home, self.clone)
+        self.assertFalse((self.home / ".gemini").exists())  # no Antigravity, so no folder for it
+        (self.home / ".gemini/config").mkdir(parents=True)
+        self.assertIn("~/.gemini/config/skills/", install.problems(self.home, self.clone)[0])
+        install.install(self.home, self.clone)
+        for name in install.skills(self.clone):
+            self.assertEqual((self.home / ".gemini/config/skills" / name).resolve(),
+                             (self.clone / "skills" / name).resolve())
+        self.assertEqual(install.problems(self.home, self.clone), [])
+
     def test_installer_refuses_a_worktree_or_temp_clone_without_force(self):
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
         worktree = self.tmp / "worktree"
