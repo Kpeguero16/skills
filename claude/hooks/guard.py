@@ -73,7 +73,7 @@ TARGETS, remotes, PROFILE_ERROR = load_targets()
 # git that only reads, allowed in a main clone next to fetch and worktree.
 READ_ONLY = {"fetch", "worktree", "status", "log", "show", "diff", "rev-parse", "rev-list", "ls-files",
              "ls-remote", "grep", "blame", "cat-file", "merge-base", "describe", "for-each-ref", "show-ref",
-             "shortlog", "check-ignore", "version", "help", ""}
+             "shortlog", "check-ignore", "version", "help", "ls-tree", "merge-tree", ""}
 # Subcommands that only read when every argument is one of these flags (branch, remote) or when the
 # first one is (config, whose later arguments are the key to read).
 READ_ONLY_ARGS = {"branch": {"--list", "-l", "-a", "-r", "-v", "-vv", "--show-current", "--all", "--remotes"},
@@ -83,6 +83,7 @@ READ_ONLY_ARGS = {"branch": {"--list", "-l", "-a", "-r", "-v", "-vv", "--show-cu
 GH_BOOL_FLAGS = {"--fill", "--draft", "-d", "--web", "-w", "--squash", "-s", "--merge", "-m", "--rebase", "-r",
                  "--auto", "--delete-branch", "--admin"}
 PUSH_VALUE_FLAGS = {"-o", "--push-option", "--receive-pack", "--exec"}  # git push flags that take a value
+VERSION_FLAGS = {"--version", "-V", "-VV", "-3"}  # py -3 --version on Windows
 PYTHONS = {"python", "py", "pytest", "uv", "uvx", "uvicorn", "fastapi", "gunicorn", "hypercorn"}
 # Words that run the command after them: their own flags, and for `env` assignments, come first.
 WRAPPERS = {"env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, "timeout": {"-s", "--signal", "-k",
@@ -238,6 +239,8 @@ def code_tree(cwd: Path) -> target.Target | None:
 def read_only(sub: str, rest: list[str]) -> bool:
     if sub in READ_ONLY:
         return True
+    if sub == "tag":  # `git tag`, `git tag -l <pattern>`: listing only
+        return not rest or rest[0] in ("-l", "--list")
     if sub == "config":
         return not rest or rest[0] in READ_ONLY_ARGS[sub]
     if sub in READ_ONLY_ARGS:
@@ -385,6 +388,8 @@ def python_problem(words: list[str], exe: str, command: str, assigned: dict[str,
                    tree: target.Target) -> bool:
     """Whether this python, pytest or uv call in a target's code tree should go through swarms.py run."""
     package = tree.code.package
+    if exe in ("python", "py") and len(words) > 1 and all(w in VERSION_FLAGS for w in words[1:]):
+        return False  # python3 --version runs no code
     if exe not in ("python", "py"):
         return True  # pytest, uv and uvx run the tree's code
     kind, what = python_target(words)
