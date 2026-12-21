@@ -93,6 +93,9 @@ class Guard(unittest.TestCase):
 
     def test_python_in_a_swarms_tree_goes_through_run(self):
         self.assertIn("swarms.py run", guard.check("python -m pytest tests -q", self.wt))
+        self.assertEqual(guard.check("python3 --version", self.wt), "")
+        self.assertEqual(guard.check("py -3 -V", self.wt), "")
+        self.assertIn("swarms.py run", guard.check("python3 -V script.py", self.wt))
         self.assertIn("swarms.py run", guard.check('.venv/Scripts/python.exe -c "import swarms"', self.wt))
         self.assertEqual(guard.check(f"python3 /x/swarms.py run --tree {self.wt} -- pytest -q", self.wt), "")
         self.assertIn("swarms.py run", guard.check('python -c "import swarms" swarms.py', self.wt))
@@ -161,6 +164,10 @@ class ApiGuard(unittest.TestCase):
         self.assertIn("main clone", guard.check("git checkout -b fix", self.main))
         self.assertIn("main clone", guard.check("git pull", self.docs))
         self.assertEqual(guard.check("git fetch upstream main", self.main), "")
+        for read in ("git ls-tree upstream/master swarms/structs", "git merge-tree --write-tree --name-only a b",
+                     'git tag -l "18.0.0"', "git tag"):
+            self.assertEqual(guard.check(read, self.main), "", read)
+        self.assertIn("main clone", guard.check("git tag v18.0.1", self.main))
         self.assertEqual(guard.check("git log -1", self.docs), "")
         self.assertEqual(guard.check("git commit -m x", self.wt), "")
 
