@@ -21,7 +21,7 @@ Every command takes `--target NAME`. Without it, the target is the one whose cod
 
 | Command | What it does |
 | --- | --- |
-| `doctor` | Read-only checks: gh login and rate limits, every target's code and docs clones and their remotes, each target's venv, and the tasks root, which fails unless it's a clone of `Kpeguero16/swarms-tasks`. Run it first when anything looks off. |
+| `doctor` | Read-only checks: gh's version (it warns below 2.97.0), gh login and rate limits, every target's code and docs clones and their remotes, each target's venv, and the tasks root, which fails unless it's a clone of `Kpeguero16/swarms-tasks`. Run it first when anything looks off. |
 | `today [--date D]` | The local-midnight range for `gh search --created`. Each end gets its own UTC offset, so DST days work. |
 | `discord [--date D] [--out F]` | The Discord lists of PRs opened that day, one per target, since each target has its own channel: its code repo and its docs repo, escaped, one section per repo. Security PRs, by a `[SECURITY]` title or the `security` label, leave those lists for a last one, for the management channel. Each channel's list is written beside `F` as `<name>-<channel>`: `list-framework.md`, `list-api.md` and `list-management.md`. A list of 2,000 characters or more is split at line breaks into messages under 2,000, the next ones as `<name>-<channel>-2`, `-3`. On stderr, the characters per message in each channel, the PR count per repo and the day's mix, and `OVER THE LIMIT` when one line alone is too long. |
 | `prs-today --out DIR [--date D]` | Facts JSON for each PR opened that day in every target's code repo, docs repos left out, one file per PR, named `<short>-<n>.json` after the repo's `short` in its profile. |

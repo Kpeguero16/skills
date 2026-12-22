@@ -3661,8 +3661,22 @@ def log_failures(log: str) -> set[str]:
     return found
 
 
+# gh 2.97.0 refuses to print a raw body with terminal escape sequences, as job logs have, unless given this
+# flag, even into a pipe. Older gh has no such flag and prints them anyway, so the flag is dropped there.
+ESCAPE_FLAG = "--allow-escape-sequences"
+ESCAPE_GH = (2, 97, 0)
+escape_flag = [ESCAPE_FLAG]
+
+
 def job_log(repo: str, job_id) -> str:
-    return gh("api", "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{job_id}/logs", json_out=False)
+    path = f"repos/{repo}/actions/jobs/{job_id}/logs"
+    try:
+        return gh("api", *escape_flag, path, json_out=False)
+    except GhError as e:
+        if not escape_flag or f"unknown flag: {ESCAPE_FLAG}" not in str(e):
+            raise
+    escape_flag.clear()  # this gh predates the flag: leave it off from now on
+    return gh("api", path, json_out=False)
 
 
 def base_jobs(repo: str, sha: str) -> dict[str, dict]:
@@ -4226,6 +4240,22 @@ def skills_clone_checks(home: Path) -> list[tuple[str, str]]:
     return out
 
 
+def gh_version_check() -> tuple[str, str]:
+    """gh's version, with a warning when it predates 2.97.0's escape-sequence fixes."""
+    try:
+        out = gh("--version", json_out=False)
+    except GhError as e:
+        return "FAIL", f"gh --version: {e}"
+    m = re.search(r"gh version (\d+)\.(\d+)\.(\d+)", out or "")
+    if not m:
+        return "WARN", f"gh version unknown: {(out or '').strip()[:80]!r}"
+    have, need = tuple(map(int, m.groups())), ".".join(map(str, ESCAPE_GH))
+    if have >= ESCAPE_GH:
+        return "PASS", f"gh {'.'.join(m.groups())}"
+    return "WARN", (f"gh {'.'.join(m.groups())} is older than {need}, which fixed escape-sequence injection in gh api; "
+                    f"ci still reads job logs, without {ESCAPE_FLAG}. Update gh.")
+
+
 def cmd_doctor(a):
     fails = 0
 
@@ -4234,6 +4264,7 @@ def cmd_doctor(a):
         fails += status == "FAIL"
         print(f"{status} {text}")
 
+    say(*gh_version_check())
     try:
         login = gh("api", "user", "--jq", ".login", json_out=False).strip()
         say("PASS" if login == USER else "FAIL", f"gh logged in as {login}")
