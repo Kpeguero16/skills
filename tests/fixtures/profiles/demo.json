@@ -33,5 +33,6 @@
   "ci": "base",
   "body_edit": "gh-pr-edit",
   "test_budget": {"floor": 5},
-  "disclosure": {"prefix": "Made with", "model_id": true}
+  "disclosure": {"prefix": "Made with", "model_id": true},
+  "models": {"accepted": {"Claude Opus": "5.5", "Claude Fable": "5.2"}, "start": "claude-opus-5-6"}
 }

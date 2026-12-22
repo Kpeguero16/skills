@@ -17,6 +17,7 @@ PROFILES_DIR = Path(__file__).resolve().parents[3] / "swarms" / "profiles"
 # When neither --target nor the working tree names a Target. A Ledger row with no PR and no recorded Target is
 # also the Framework's: those rows were written before the API was a Target.
 DEFAULT = "framework"
+FORK_OWNER = "Kpeguero16"  # whose forks of the Targets' repos the branches go to
 NAME = re.compile(r"[\w.-]+")
 # What a Profile's docs_rule says about the docs repo. Both take a docs PR beside the code PR. The linked rule also
 # has the code body name that PR on a `Docs:` line, and the docs PR open with "Docs for <code repo>#<n>. Merge after it."
@@ -76,6 +77,8 @@ class Target:
     test_floor: int
     disclosure: str
     disclosure_model_id: bool
+    models: dict[str, str]  # each model family the maintainer accepts -> its oldest accepted version, on both repos
+    start_model: str  # the model ID a thread that works on this Target starts on
     body_sections: tuple[str, ...] = ()  # the code PR template's "## " headings, in order; none when the repo has none
     security_docs: str = ""  # what a security fix's `Docs:` line says, since it gets no docs PR; "" when the rule has none
 
@@ -110,11 +113,17 @@ class Targets(dict):
 
     def of_tree(self, where: Path) -> tuple[Target | None, Repo | None]:
         """The Target of the git tree holding `where`, and which of its repos the tree is: the first remote that
-        names a Target's repo, else the code repo of a Target whose marker file is in the tree."""
-        for _, url in remotes(where):
+        names a Target's repo, else the first that names our fork of one, else the code repo of a Target whose marker
+        file is in the tree."""
+        urls = [url for _, url in remotes(where)]
+        for url in urls:
             found = self.owning(url)
             if found[0]:
                 return found
+        for t in self.values():
+            for side in t.repos:
+                if any(repo_of(url) == f"{FORK_OWNER}/{side.short}".lower() for url in urls):
+                    return t, side
         top = _git(where, "rev-parse", "--show-toplevel")
         for t in self.values() if top else ():
             if t.code.marker and (Path(top) / t.code.marker).exists():
@@ -159,7 +168,8 @@ def _target(name: str, p: dict) -> Target:
         issue_link=tuple(p["issue_link"]), issue_link_lines=p.get("issue_link_lines") or 0,
         docs_rule=p["docs_rule"], proof=p["proof"], ci=p["ci"], body_edit=p["body_edit"],
         test_floor=p["test_budget"]["floor"], disclosure=p["disclosure"]["prefix"],
-        disclosure_model_id=p["disclosure"]["model_id"], body_sections=tuple(p.get("body_sections") or ()),
+        disclosure_model_id=p["disclosure"]["model_id"], models=dict(p["models"]["accepted"]),
+        start_model=p["models"]["start"], body_sections=tuple(p.get("body_sections") or ()),
         security_docs=p.get("security_docs_line") or "")
 
 

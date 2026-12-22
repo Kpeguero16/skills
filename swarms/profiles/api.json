@@ -55,5 +55,6 @@
   "ci": "none",
   "body_edit": "gh-api-patch",
   "test_budget": {"floor": 20},
-  "disclosure": {"prefix": "🤖 Generated with", "model_id": true}
+  "disclosure": {"prefix": "🤖 Generated with", "model_id": true},
+  "models": {"accepted": {"Claude Opus": "5.5", "Claude Fable": "5.2"}, "start": "claude-opus-5-6"}
 }

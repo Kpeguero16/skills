@@ -1,0 +1,144 @@
+"""Tests for the accepted-model check: models.py, `swarms.py models` and `publish check`.
+
+CLOSED holds the credits of the eight PRs Kye closed on 2026-12-21, as they stood on GitHub.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from _load import ROOT, swarms, target
+
+TARGETS = target.load()
+LINE = "🤖 Generated with [Claude Code](https://claude.com/claude-code) "
+OPUS = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+SONNET = "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+# PR -> (the end of the body's disclosure line, the trailers of each commit)
+CLOSED = {
+    "swarms#3337": ("(Claude Opus 5.5; rebased onto master with Claude Sonnet 5.5)", [[OPUS], [OPUS], [OPUS]]),
+    "swarms#3514": ("(Claude Opus 5.5)", [[OPUS, SONNET]]),
+    "swarms#3824": ("(Claude Opus 5.5, rebased with Claude Sonnet 5.5)", [[OPUS, SONNET], [OPUS], [OPUS], [OPUS], [SONNET]]),
+    "swarms#3857": ("(Claude Opus 5.5 and Claude Sonnet 5.5)", [[OPUS, SONNET], [OPUS]]),
+    "swarms#4159": ("(Claude Opus 5.5 and Claude Sonnet 5.5)", [[OPUS, SONNET], [SONNET]]),
+    "swarms#4261": ("(Claude Opus 5.5)", [[OPUS, SONNET]]),
+    "swarms-framework-docs#642": ("(Claude Opus 5.5)", [[OPUS], [OPUS], [SONNET], [SONNET]]),
+    "swarms-framework-docs#661": ("(Claude Opus 5.5, Claude Sonnet 5.5)", [[OPUS], [SONNET]]),
+}
+
+
+def commits(*trailers: list[str]) -> list[tuple[str, str, int]]:
+    return [(f"{n:040x}", "[FIX][x][y]\n\n" + "\n".join(lines), 1) for n, lines in enumerate(trailers, 1)]
+
+
+def git(cwd, *args) -> None:
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+
+
+class Credits(unittest.TestCase):
+    def problems(self, body, *trailers, t=TARGETS["framework"]):
+        return swarms.pr_model_problems(t, body, commits(*trailers))
+
+    def test_each_closed_pr_fails_on_every_target(self):
+        for t in TARGETS.values():
+            for pr, (credit, trailers) in CLOSED.items():
+                found = self.problems("Fixes it.\n\n" + LINE + credit, *trailers, t=t)
+                self.assertTrue(any("Claude Sonnet 5.5, which isn't an accepted model" in p for p in found), (pr, found))
+        for pr in ("swarms#3514", "swarms#4261", "swarms-framework-docs#642"):  # the three whose bodies hid it
+            found = self.problems(LINE + CLOSED[pr][0], *CLOSED[pr][1])
+            self.assertTrue(any("leaves out Claude Sonnet 5.5" in p for p in found), (pr, found))
+
+    def test_open_pr_forms_pass(self):
+        fable, newer = OPUS.replace("Opus 5.5", "Fable 5.2"), OPUS.replace("5.5", "5.6")
+        for credit, trailers in (
+            ("(Claude Opus 5.5)", [[OPUS]]), ("(Claude Opus 5.5, claude-opus-5-5)", [[OPUS]]),
+            ("(Claude Opus 5.5 and Claude Fable 5.2)", [[OPUS], [fable]]),
+            ("(Claude Fable 5.2, rebased by Claude Opus 5.5)", [[fable, OPUS]]),
+            ("(first version: Claude Opus 5.5, claude-opus-5-5; this version: Claude Opus 5.6, claude-opus-5-6)", [[newer]]),
+            ("(Claude Opus 5.6)", [[OPUS.replace("5.5", "5.6 (1M context)"), "Co-Authored-By: Kye Gomez <kye@x.com>"]]),
+        ):
+            self.assertEqual(self.problems(LINE + credit, *trailers), [], credit)
+
+    def test_a_model_in_ordinary_text_is_not_a_credit(self):
+        evidence = ("`claude-sonnet-5` and Claude Sonnet 4.6 now stream.\n\n```\n" + LINE + "(Claude Haiku 5.5)\n" + SONNET
+                    + "\n```\n\n| gpt-5.4-mini | 3 passed |\n\n")
+        self.assertEqual(self.problems(evidence + LINE + "(Claude Opus 5.5)", [OPUS]), [])
+        message = "[FIX][LiteLLM][Keep claude-sonnet-5 thinking]\n\nRan on Claude Sonnet 5.\n\n" + OPUS
+        self.assertEqual(swarms.models.commit_problems([("a" * 40, message, 1)], TARGETS["framework"].models), [])
+
+    def test_older_smaller_and_unnamed_models_are_refused(self):
+        for name in ("Claude Opus 5", "Claude Fable 5.1", "Claude Haiku 5.5", "claude-opus-4-7-20251001", "claude-opus-4-20250514",
+                     "Claude 3.5 Sonnet", "Claude Opus", "Claude", "Claude Code", "Codex", "Cursor", "GPT-5.4-mini", "Claude Mythos 6"):
+            found = self.problems(None, [f"Co-Authored-By: {name} <noreply@anthropic.com>"])
+            self.assertEqual(len(found), 1, (name, found))
+        self.assertIn("credits no model", self.problems(None, [])[0])
+        for credit in ("", "(Claude)", "(Claude Opus)", "(Claude Opus 5.5 and Sonnet 5.5)"):
+            self.assertTrue(self.problems(LINE + credit, [OPUS]), credit)
+        self.assertEqual(self.problems(None, [OPUS, "Co-authored-by: Cursor <cursoragent@cursor.com>"]), [])
+        merge = [("a" * 40, "Merge branch 'master' into fix", 2)]
+        self.assertEqual(swarms.models.commit_problems(merge, TARGETS["framework"].models), [])
+
+    def test_the_advice_is_to_redo_the_work_not_to_change_the_credit(self):
+        for t in TARGETS.values():
+            advice = swarms.models.redo(t.models, t.start_model)
+            self.assertIn("Never remove or change a credit", advice)
+            self.assertIn("Redo the refused work in a thread on `claude-opus-5-6`", advice)
+
+    def test_every_model_a_profile_or_swarms_skill_starts_is_accepted(self):
+        pins = [m for f in ROOT.glob("skills/swarms-*/SKILL.md") for m in re.findall(r"^model: (.+)$", f.read_text(encoding="utf-8"), re.M)]
+        for t in TARGETS.values():
+            for model in [t.start_model, *pins]:
+                self.assertEqual([swarms.models.refusal(c, t.models) for c in swarms.models.named(model)], [""], model)
+
+
+class Command(unittest.TestCase):
+    def run_models(self, *args, gh):
+        out = io.StringIO()
+        with mock.patch.object(swarms, "gh", gh), contextlib.redirect_stdout(out):
+            return swarms.main(["models", *args]), out.getvalue()
+
+    def test_a_pr_by_number_and_the_open_scan(self):
+        credit, trailers = CLOSED["swarms#4261"]
+        made = commits(*trailers)
+
+        def gh(*args, **kwargs):
+            path = next((a for a in args if "repos/" in a or a.startswith("q=")), "")
+            if path.startswith("q="):
+                nodes = [{"commit": {"oid": s, "message": m, "parents": {"totalCount": n}}} for s, m, n in made]
+                pr = {"url": "https://x/1", "body": LINE + credit, "commits": {"totalCount": 1, "nodes": nodes}}
+                return [{"data": {"search": {"nodes": [pr] if "swarms-api-docs" in path else []}}}]
+            if "/commits" in path:
+                return [[{"sha": s, "commit": {"message": m}, "parents": [{}] * n} for s, m, n in made]]
+            return {"body": LINE + credit, "html_url": "https://x/1"}
+
+        for args in (["4261"], ["--open"]):
+            code, out = self.run_models(*args, gh=gh)
+            self.assertEqual(code, 1, out)
+            self.assertIn("credits Claude Sonnet 5.5", out)
+            self.assertIn("leaves out Claude Sonnet 5.5", out)
+
+    def test_a_branch_is_checked_with_its_open_prs_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git(tmp, "init", "-q")
+            git(tmp, "remote", "add", "upstream", "https://github.com/The-Swarm-Corporation/swarms-framework-docs")
+            git(tmp, "commit", "-q", "--allow-empty", "-m", "base by a refused model\n\n" + SONNET)
+            git(tmp, "update-ref", "refs/remotes/upstream/main", "HEAD")
+            git(tmp, "commit", "-q", "--allow-empty", "-m", "x\n\n" + OPUS.replace("5.5", "5.6"))
+            args = ("--tree", tmp, "--head-branch", "Kpeguero16:fix")
+            pr = {"body": LINE + "(Claude Opus 5.5)", "html_url": "https://x/1"}
+            code, out = self.run_models(*args, gh=lambda *a, **k: [pr])
+            self.assertEqual(code, 1, out)
+            self.assertIn("leaves out Claude Opus 5.6", out)
+            self.assertIn("Add the missing model", out)
+            pr["body"] = LINE + "(Claude Opus 5.5, rebased with Claude Opus 5.6)"
+            self.assertEqual(self.run_models(*args, gh=lambda *a, **k: [pr])[0], 0)
+            self.assertEqual(self.run_models(*args, gh=lambda *a, **k: [])[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

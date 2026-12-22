@@ -16,6 +16,9 @@ from unittest import mock
 from _load import ROOT, swarms
 
 FW = swarms.TARGETS["framework"]
+# What the compare call returns for the one commit a fixture's branch holds.
+COMMITS = [{"sha": "a" * 40, "parents": [{}],
+            "commit": {"message": "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"}}]
 
 
 class Dates(unittest.TestCase):
@@ -797,7 +800,7 @@ class PublishFlow(unittest.TestCase):
             if args[0] == "api" and "/compare/" in args[1] and not json_out:
                 return diff
             if args[0] == "api" and "/compare/" in args[1]:
-                return {"ahead_by": 1, "behind_by": 0, "files": list(files), "merge_base_commit": {"sha": "c" * 40}}
+                return {"ahead_by": 1, "behind_by": 0, "commits": COMMITS, "files": list(files), "merge_base_commit": {"sha": "c" * 40}}
             if args[:2] == ("pr", "list"):
                 return []
             if args[0] == "api" and "/issues/" in args[1]:
@@ -813,6 +816,18 @@ class PublishFlow(unittest.TestCase):
         self.assertFalse([line for line in lines if line.startswith("FAIL")], lines)
         fails = [line for line in self.checks(files=[{"filename": "swarms/tools/x.py"}]) if line.startswith("FAIL")]
         self.assertTrue(any("must start with 'Labels: enhancement, tools, ai-generated'" in f for f in fails), fails)
+
+    def test_checks_catch_a_refused_model_in_a_commit_and_in_a_body(self):
+        self.approve()
+        sonnet = {**COMMITS[0], "commit": {"message": COMMITS[0]["commit"]["message"].replace("Opus", "Sonnet")}}
+        with mock.patch.dict(globals(), COMMITS=[sonnet]):  # as #4261: the body says only Opus
+            fails = [line for line in self.checks() if line.startswith("FAIL")]
+        self.assertIn("FAIL [framework] commit aaaaaaaa credits Claude Sonnet 5.5, which isn't an accepted model", fails)
+        self.assertTrue(any("pr_body.md leaves out Claude Sonnet 5.5" in f for f in fails), fails)
+        self.assertTrue(any("Never remove or change a credit" in f for f in fails), fails)
+        body = (self.task / "docs_body.md").read_text(encoding="utf-8").replace("Opus 5.5", "Opus 5.5 and Claude Sonnet 5.5")
+        (self.task / "docs_body.md").write_text(body, encoding="utf-8")
+        self.assertTrue(any("[docs] docs_body.md credits Claude Sonnet 5.5" in line for line in self.checks()))
 
     def test_checks_catch_edits_placeholders_missing_disclosure_and_wrong_day(self):
         self.approve()
