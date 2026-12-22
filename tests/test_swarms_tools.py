@@ -283,6 +283,42 @@ class Checks(unittest.TestCase):
         self.assertEqual(sleep.call_count, 1)
         self.assertIn("RESULT clean", out.getvalue())
 
+    def test_job_log_drops_the_escape_flag_on_a_gh_older_than_2_97(self):
+        def fake_gh(new):  # gh 2.97+ refuses escape sequences without the flag; older gh doesn't know the flag
+            calls = []
+
+            def fake(*args, json_out=True, **kwargs):
+                calls.append(args)
+                if swarms.ESCAPE_FLAG in args and not new:
+                    raise swarms.GhError(f"gh api {swarms.ESCAPE_FLAG} repos/...: unknown flag: {swarms.ESCAPE_FLAG}")
+                if swarms.ESCAPE_FLAG not in args and new:
+                    raise swarms.GhError("gh api repos/...: the response contains terminal escape sequences")
+                return "\x1b[31mFAILED tests/a.py::test_x\x1b[0m"
+            return fake, calls
+
+        for new, first_calls in ((True, 1), (False, 2)):
+            fake, calls = fake_gh(new)
+            with self.subTest(new=new), mock.patch.object(swarms, "gh", fake), \
+                    mock.patch.object(swarms, "escape_flag", [swarms.ESCAPE_FLAG]):
+                self.assertIn("FAILED", swarms.job_log("kyegomez/swarms", 11))
+                self.assertEqual(len(calls), first_calls)
+                swarms.job_log("kyegomez/swarms", 12)  # an old gh is asked once: the second log goes without the flag
+                self.assertEqual(len(calls), first_calls + 1)
+                self.assertEqual(swarms.ESCAPE_FLAG in calls[-1], new)
+
+    def test_job_log_raises_other_gh_errors(self):
+        def fake(*args, **kwargs):
+            raise swarms.GhError("gh api repos/...: HTTP 404: Not Found")
+        with mock.patch.object(swarms, "gh", fake), mock.patch.object(swarms, "escape_flag", [swarms.ESCAPE_FLAG]):
+            with self.assertRaisesRegex(swarms.GhError, "404"):
+                swarms.job_log("kyegomez/swarms", 11)
+
+    def test_doctor_warns_on_a_gh_older_than_2_97(self):
+        for out, status in (("gh version 2.96.0 (2026-07-02)\n", "WARN"), ("gh version 2.97.0 (2026-07-31)\n", "PASS"),
+                            ("gh version 2.108.0 (2026-12-16)\n", "PASS"), ("gh version DEV\n", "WARN")):
+            with self.subTest(out=out), mock.patch.object(swarms, "gh", lambda *a, **k: out):
+                self.assertEqual(swarms.gh_version_check()[0], status)
+
     def test_bots(self):
         self.assertTrue(swarms.is_bot("coderabbitai[bot]"))
         self.assertTrue(swarms.is_bot("github-actions"))
