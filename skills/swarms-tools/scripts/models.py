@@ -11,6 +11,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 VERSION = r"(\d+(?:[.-]\d{1,2})?(?!\d))"  # 5, 5.5, 5-5; not the date that ends claude-opus-4-20250514
 TIERS = "sol|terra|luna|astra|mini|nano|flash|lite|pro|max|ultra|turbo|codex"
@@ -25,8 +26,6 @@ TRAILER = re.compile(r"^[ \t]*co-authored-by:[ \t]*(.+?)[ \t]*$", re.I | re.M)
 # A co-author that is a coding agent and not a person.
 AGENT = re.compile(r"\b(?:claude|anthropic|openai|codex|chatgpt|gpt|gemini|cursor|cursoragent|copilot|devin|windsurf|aider|"
                    r"jules|opencode|grok|opus|sonnet|haiku|fable)\b", re.I)
-WORK_TOOLS = {"Edit", "Write", "NotebookEdit"}
-WORK_GIT = re.compile(r"\bgit\b[^\n;&|]*\s(?:commit|rebase|cherry-pick|merge|am|revert|apply|push)\b")
 
 
 @dataclass(frozen=True)
@@ -145,9 +144,11 @@ def body_problems(body: str, prefix: str, commits: list[tuple[str, str, int]], a
     return out
 
 
-def session_problems(transcript: str | Path | None, tree: Path, accepted: dict[str, str]) -> list[str]:
-    """Refused models that edited files in `tree` or ran git that makes commits, in a Claude Code session or its
-    subagents. This finds work no commit credits, such as a rebase, which leaves the old trailers as they were."""
+def session_problems(transcript: str | Path | None, accepted: dict[str, str],
+                     worked: Callable[[str, dict, str], bool]) -> list[str]:
+    """Refused models that did work in a Claude Code session or its subagents, where `worked` says whether a tool call
+    (its name, its input and the folder it ran in, "" when unknown) is work. This finds work no commit credits, such as
+    a rebase, which leaves the old trailers as they were."""
     main = Path(transcript) if transcript else None
     if not main or not main.is_file():
         return []
@@ -160,24 +161,15 @@ def session_problems(transcript: str | Path | None, tree: Path, accepted: dict[s
                         refusal(c, accepted) for m in re.findall(r'"model"\s*:\s*"(claude-[^"]+)"', line) for c in named(m)):
                     continue
                 try:
-                    message = json.loads(line)["message"]
+                    entry = json.loads(line)
+                    message = entry["message"]
                     content, model = message["content"], message.get("model") or ""
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
                 why = next((w for c in named(model) if (w := refusal(c, accepted))), "")
                 if why and why not in found and isinstance(content, list) and any(
-                        use.get("type") == "tool_use" and worked(use, tree) for use in content):
+                        use.get("type") == "tool_use" and worked(use.get("name") or "", use.get("input") or {}, entry.get("cwd") or "")
+                        for use in content):
                     found[why] = True
     return list(found)
 
-
-def worked(use: dict, tree: Path) -> bool:
-    """Whether a tool call changed a file in the tree or made or sent commits."""
-    given = use.get("input") or {}
-    if use.get("name") in WORK_TOOLS:
-        path = given.get("file_path") or given.get("notebook_path") or ""
-        try:
-            return bool(path) and tree.resolve() in Path(path).resolve().parents
-        except OSError:
-            return True
-    return bool(WORK_GIT.search(str(given.get("command") or "")))

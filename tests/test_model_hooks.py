@@ -1,6 +1,7 @@
 """Tests for how the guard and session hooks keep a model Kye refuses off a Swarms branch."""
 from __future__ import annotations
 
+import functools
 import json
 import re
 import subprocess
@@ -102,7 +103,8 @@ class Hooks(unittest.TestCase):
             log.write_text("", encoding="utf-8")
             sub.write_text("", encoding="utf-8")
             path.write_text(entry + "\n", encoding="utf-8")
-            self.assertEqual(bool(guard_models.session_problems(log, tree, TARGETS["framework"].models)), blocked, entry)
+            self.assertEqual(bool(guard_models.session_problems(
+                log, TARGETS["framework"].models, functools.partial(guard.worked_in, tree))), blocked, entry)
             if blocked:
                 self.assertIn("It counts even when no commit credits it", self.check(push, tree, **opus))
         log.write_text("", encoding="utf-8")
@@ -112,6 +114,59 @@ class Hooks(unittest.TestCase):
             self.assertEqual(self.check(command, tree, **opus), "", command)
         self.assertEqual(self.check("git rebase --abort", tree, model="claude-sonnet-5-5"), "")
         self.assertEqual(self.check("git commit -m x", self.root, model="claude-sonnet-5-5"), "")
+
+    def session(self, *calls):
+        """A transcript holding (model, tool, input) calls made in the framework tree, as an Opus session's event."""
+        log = self.root / "calls.jsonl"
+        tree = self.trees["kyegomez/swarms"]
+        log.write_text("".join(json.dumps({"cwd": str(tree), "message": {"model": model, "content": [
+            {"type": "tool_use", "name": tool, "input": given}]}}) + "\n" for model, tool, given in calls), encoding="utf-8")
+        return {"model": "claude-opus-5-6", "transcript_path": str(log)}
+
+    def test_a_push_goes_in_its_own_call_after_the_commit(self):
+        # The hook runs before the call, so a commit made in the same call would go out unchecked.
+        for repo in ("kyegomez/swarms", "The-Swarm-Corporation/swarms-api-docs"):
+            tree, push = self.trees[repo], "git push origin HEAD:refs/heads/fix"
+            for first in ("git commit -qm x", "git cherry-pick abc", "git rebase upstream/main", "git reset --hard sonnet",
+                          "git -C . checkout sonnet"):
+                self.assertIn("in its own call", self.check(f"{first} && {push}", tree), (repo, first))
+            self.assertIn("in its own call", self.check(f"bash -c 'git commit -qm x && {push}'", tree))
+        self.assertEqual(self.check(f"git fetch upstream; git status; {push}", tree), "")
+        self.assertEqual(self.check(f"git -C '{self.root / 'main0'}' log -1; {push}", tree), "")
+
+    def test_a_docs_clone_with_only_the_fork_as_a_remote_is_checked(self):
+        docs = self.root / "fork-only"
+        docs.mkdir()
+        git(docs, "init", "-q", "-b", "fix")
+        git(docs, "remote", "add", "origin", "https://github.com/Kpeguero16/swarms-api-docs.git")
+        git(docs, "commit", "-q", "--allow-empty", "-m", "x\n\n" + SONNET)
+        push = "git push origin HEAD:refs/heads/fix"
+        self.assertIn("Claude Sonnet 5.5", self.check(push, docs, model="claude-sonnet-5-5"))
+        self.assertIn("git remote add upstream", self.check(push, docs, model="claude-opus-5-6"))  # no base to compare with
+        git(docs, "remote", "set-url", "origin", "https://github.com/someone/swarms-api-docs.git")
+        self.assertEqual(self.check(push, docs, model="claude-sonnet-5-5"), "")
+
+    def test_reading_with_a_refused_model_is_not_work(self):
+        tree = self.trees["kyegomez/swarms"]
+        (tree / "a.py").write_text("x = 1\n", encoding="utf-8")
+        self.addCleanup((tree / "a.py").unlink)
+        read = [("claude-haiku-5-5", "Bash", {"command": c}) for c in (
+            "git merge-base upstream/master HEAD", 'grep -rn "git commit" . | head', "git log --grep 'git rebase x'",
+            "git merge-tree --write-tree a b 2>&1", f"cat a.py > {(self.root / 'out.txt').as_posix()}", "sed -n 1,5p a.py >/dev/null",
+            'cat a.py >> "' + (self.root / "out.txt").as_posix() + '"', 'run=$(mktemp -d); echo done >> "$run/a.py"',
+            f"cp a.py {self.root.as_posix()}", 'python3 -c "print(open(\'a.py\').read())"')]
+        self.assertEqual(self.check("git push origin HEAD:refs/heads/fix", tree, **self.session(*read)), "")
+
+    def test_an_edit_through_the_shell_is_work(self):
+        tree = self.trees["kyegomez/swarms"]
+        (tree / "a.py").write_text("x = 1\n", encoding="utf-8")
+        self.addCleanup((tree / "a.py").unlink)
+        for command in ("cat > a.py <<'E'\nx = 2\nE", "echo y >> a.py", 'echo y >> "a.py"', "sed -i s/1/2/ a.py", "echo z | tee a.py", "cp ../b.py a.py",
+                        "Set-Content -Path a.py -Value x", f"cd {self.root.as_posix()} && sed -i s/1/2/ {tree.name}/a.py",
+                        "python3 - <<'E'\nfrom pathlib import Path\nPath('a.py').write_text('x')\nE",
+                        "bash -c 'sed -i s/1/2/ a.py'", f"git -C {tree.as_posix()} rebase upstream/master"):
+            event = self.session(("claude-sonnet-5-5", "Bash", {"command": command}))
+            self.assertIn("Claude Sonnet 5.5", self.check("git push origin HEAD:refs/heads/fix", tree, **event), command)
 
     def hook(self, tool, given, cwd, model="claude-opus-5-6"):
         """The guard as Claude Code runs it: (exit code, stderr)."""

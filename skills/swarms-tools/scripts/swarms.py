@@ -1942,7 +1942,8 @@ def upstream_remote(clone: Path, repo: str) -> str:
     """The name of the clone's remote for `repo` itself, not a fork of it."""
     if name := remote_for(clone, repo):
         return name
-    raise SystemExit(f"FAIL no remote for {repo} in {clone}")
+    raise SystemExit(f"FAIL no remote for {repo} in {clone}. Add it: git remote add upstream https://github.com/{repo}.git, "
+                     "then git fetch upstream")
 
 
 def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> list[dict]:
