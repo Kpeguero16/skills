@@ -42,5 +42,5 @@
   "body_edit": "gh-pr-edit",
   "test_budget": {"floor": 20},
   "disclosure": {"prefix": "🤖 Generated with", "model_id": false},
-  "models": {"accepted": {"Claude Opus": "5.5", "Claude Fable": "5.2"}, "start": "claude-opus-5-6"}
+  "models": {"accepted": {"Claude Opus": "5.5", "Claude Fable": "5.2", "GPT Astra": "6.3"}, "start": "claude-opus-5-6"}
 }

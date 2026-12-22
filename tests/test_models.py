@@ -83,6 +83,14 @@ class Credits(unittest.TestCase):
         merge = [("a" * 40, "Merge branch 'master' into fix", 2)]
         self.assertEqual(swarms.models.commit_problems(merge, TARGETS["framework"].models), [])
 
+    def test_other_providers_pass_on_the_listed_model_only(self):
+        for name, passes in (
+            ("GPT-6.3 Astra", True), ("gpt-6.3-astra", True), ("gpt-6.2-astra", False), ("GPT-6.3 Sol", False), ("GPT-6.3", False),
+        ):
+            for t in TARGETS.values():
+                found = self.problems(LINE + f"({name})", [f"Co-authored-by: Codex ({name}) <noreply@openai.com>"], t=t)
+                self.assertEqual(not found, passes, (t.name, name, found))
+
     def test_the_advice_is_to_redo_the_work_not_to_change_the_credit(self):
         for t in TARGETS.values():
             advice = swarms.models.redo(t.models, t.start_model)
