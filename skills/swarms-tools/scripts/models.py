@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 VERSION = r"(\d+(?:[.-]\d{1,2})?(?!\d))"  # 5, 5.5, 5-5; not the date that ends claude-opus-4-20250514
-TIERS = "sol|terra|luna|astra|mini|nano|flash|lite|pro|max|ultra|turbo|codex"
+TIERS = "sol|terra|luna|astra|mini|nano|flash|lite|pro|max|ultra|turbo|codex|carbon|neon|hydrogen"
 MODELS = [
     re.compile(rf"\bclaude[\s-]+{VERSION}(?:[\s-]+(?P<known>[a-z]+))?", re.I),  # Claude 3.5 Sonnet, Claude 4
     # Claude Opus 5.5, claude-opus-5-5, Opus 5.5, and a family this file has never heard of. Claude Code is a harness.

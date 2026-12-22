@@ -86,6 +86,7 @@ class Credits(unittest.TestCase):
     def test_other_providers_pass_on_the_listed_model_only(self):
         for name, passes in (
             ("GPT-6.3 Astra", True), ("gpt-6.3-astra", True), ("gpt-6.2-astra", False), ("GPT-6.3 Sol", False), ("GPT-6.3", False),
+            ("Gemini 4 Neon", True), ("gemini-4-neon", True), ("Gemini 4 Hydrogen", False), ("Gemini 4", False), ("Gemini 3 Neon", False),
         ):
             for t in TARGETS.values():
                 found = self.problems(LINE + f"({name})", [f"Co-authored-by: Codex ({name}) <noreply@openai.com>"], t=t)
