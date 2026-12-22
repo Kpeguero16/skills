@@ -76,6 +76,8 @@ class Target:
     test_floor: int
     disclosure: str
     disclosure_model_id: bool
+    models: dict[str, str]  # each model family the maintainer accepts -> its oldest accepted version, on both repos
+    start_model: str  # the model ID a thread that works on this Target starts on
     body_sections: tuple[str, ...] = ()  # the code PR template's "## " headings, in order; none when the repo has none
     security_docs: str = ""  # what a security fix's `Docs:` line says, since it gets no docs PR; "" when the rule has none
 
@@ -159,7 +161,8 @@ def _target(name: str, p: dict) -> Target:
         issue_link=tuple(p["issue_link"]), issue_link_lines=p.get("issue_link_lines") or 0,
         docs_rule=p["docs_rule"], proof=p["proof"], ci=p["ci"], body_edit=p["body_edit"],
         test_floor=p["test_budget"]["floor"], disclosure=p["disclosure"]["prefix"],
-        disclosure_model_id=p["disclosure"]["model_id"], body_sections=tuple(p.get("body_sections") or ()),
+        disclosure_model_id=p["disclosure"]["model_id"], models=dict(p["models"]["accepted"]),
+        start_model=p["models"]["start"], body_sections=tuple(p.get("body_sections") or ()),
         security_docs=p.get("security_docs_line") or "")
 
 

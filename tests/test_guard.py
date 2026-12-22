@@ -115,7 +115,8 @@ class Guard(unittest.TestCase):
         self.assertEqual(guard.check('py -3 "$T" test-budget --tree .', self.wt), "")
         self.assertEqual(guard.check("python -m pytest", self.other), "")
 
-    def test_push_runs_the_checks_unless_overridden(self):
+    @mock.patch.object(guard, "model_gate", return_value="")  # test_model_hooks.py covers it
+    def test_push_runs_the_checks_unless_overridden(self, _):
         # This repo has no upstream/master, so test-budget fails, which is enough to see the gate run.
         self.assertIn("test-budget", guard.check("git push origin HEAD:refs/heads/fix", self.wt))
         self.assertEqual(guard.check("git push origin HEAD:refs/heads/fix  # budget-override: why", self.wt), "")
@@ -182,7 +183,8 @@ class ApiGuard(unittest.TestCase):
         self.assertEqual(guard.check(f"gh api -X PATCH {api}/pulls/3 -F body=@b.md", self.bare), "")
         self.assertEqual(guard.check(f"gh api {api}/issues", self.bare), "")
 
-    def test_push_to_the_default_branch(self):
+    @mock.patch.object(guard, "model_gate", return_value="")
+    def test_push_to_the_default_branch(self, _):
         override, blocked = "  # budget-override: why", "default branch"
         self.assertIn(blocked, guard.check("git push upstream HEAD:main" + override, self.wt))
         self.assertIn(blocked, guard.check("git push -o ci.skip upstream +HEAD:refs/heads/main" + override, self.wt))

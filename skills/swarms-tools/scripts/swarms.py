@@ -53,6 +53,7 @@ except ImportError as e:
                      "of the skills clone. Install the skills as links to the clone, not copies.")
 except target.ProfileError as e:
     raise SystemExit(f"FAIL {e}")
+import models  # noqa: E402
 from target import Repo, Target  # noqa: E402
 
 DEFAULT_TARGET = target.DEFAULT
@@ -2794,7 +2795,108 @@ def disclosure_problem(t: Target, text: str, line_start: bool = False) -> str:
     if t.disclosure_model_id and not MODEL_ID.search(found[-1]):
         return ("has a disclosure line that names no model ID; end it with the model's name and ID, "
                 "such as (Claude Opus 5.5, claude-opus-5-5)")
-    return ""
+    refused = models.body_problems(text, t.disclosure, [], t.models)
+    return f"{'; '.join(refused)}. {models.redo(t.models, t.start_model)}" if refused else ""
+
+
+# ---------------------------------------------------------------- models
+
+
+def pr_commits(repo: str, number: int | str) -> list[tuple[str, str, int]]:
+    """A PR's commits as (sha, message, parent count)."""
+    return [(c["sha"], c["commit"]["message"], len(c["parents"]))
+            for c in gh_pages(f"repos/{repo}/pulls/{number}/commits?per_page=100")]
+
+
+def tree_commits(tree: Path, side: Repo, ref: str) -> tuple[str, list[tuple[str, str, int]]]:
+    """The base a tree's branch is compared with, and the commits `ref` has that the base doesn't."""
+    base = f"{upstream_remote(tree, side.repo)}/{side.base}"
+    out = []
+    for entry in git(tree, "log", "--format=%H%x00%P%x00%B%x01", f"{base}..{ref}", "--").split("\x01"):
+        if entry.strip():
+            sha, parents, message = entry.strip().split("\x00", 2)
+            out.append((sha, message, len(parents.split())))
+    return base, out
+
+
+def pr_model_problems(t: Target, body: str | None, commits: list[tuple[str, str, int]]) -> list[str]:
+    """Every refused, unnamed or left-out model in a PR's commits and body. A body of None isn't checked."""
+    return models.commit_problems(commits, t.models) + (
+        [f"the PR body {p}" for p in models.body_problems(body, t.disclosure, commits, t.models)] if body is not None else [])
+
+
+def open_pr_of(repo: str, head: str) -> dict | None:
+    """The open PR on `repo` from the branch `head`, as owner:branch, or None."""
+    found = gh("api", f"repos/{repo}/pulls?state=open&head={urllib.parse.quote(head, safe=':')}") or []
+    return found[0] if found else None
+
+
+OPEN_PRS = """query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:25,after:$endCursor){
+pageInfo{hasNextPage endCursor} nodes{... on PullRequest{url body commits(first:100){totalCount
+nodes{commit{oid message parents{totalCount}}}}}}}}"""
+
+
+def open_pr_models(repo: str) -> list[tuple[str, str, list[tuple[str, str, int]], int]]:
+    """(URL, body, commits, commit count) for each open PR of mine on a repo, 25 to a request."""
+    pages = gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={OPEN_PRS}",
+               "-f", f"q=repo:{repo} is:pr is:open author:{USER}") or []
+    return [(pr["url"], pr["body"] or "",
+             [(n["commit"]["oid"], n["commit"]["message"], n["commit"]["parents"]["totalCount"]) for n in pr["commits"]["nodes"]],
+             pr["commits"]["totalCount"])
+            for page in pages for pr in page["data"]["search"]["nodes"]]
+
+
+def scan_open_models() -> int:
+    """Check every open PR of mine on every target's repos, one request chain per repo at a time. Read-only."""
+    jobs = [(t, side.repo) for t in TARGETS.values() for side in t.repos]
+    with cf.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        found = list(pool.map(open_pr_models, [repo for _, repo in jobs]))
+    bad = total = 0
+    for (t, _), prs in zip(jobs, found):
+        for url, body, commits, count in prs:
+            problems = pr_model_problems(t, body, commits)
+            if len(commits) != count:
+                problems.append(f"only {len(commits)} of its {count} commits were read")
+            total += 1
+            bad += bool(problems)
+            print("".join(f"FAIL {url} {p}\n" for p in problems), end="")
+    print(f"RESULT {bad} of {total} open PRs name a refused, unnamed or left-out model. Only credits are read, so a PR "
+          "that leaves a model out of both its commits and its body passes")
+    return 1 if bad else 0
+
+
+def cmd_models(a):
+    t = a.t
+    if a.start:
+        print(t.start_model)
+        return 0
+    if a.open:
+        return scan_open_models()
+    if a.number:
+        repo = t.repo_for(a.repo).repo
+        pr = gh("api", f"repos/{repo}/pulls/{a.number}")
+        commits, body, where = pr_commits(repo, a.number), pr.get("body") or "", pr["html_url"]
+    elif a.tree:
+        tree = Path(a.tree).resolve()
+        side = TARGETS.of_tree(tree)[1] or t.code
+        base, commits = tree_commits(tree, side, a.commit)
+        pr = open_pr_of(side.repo, a.head_branch) if a.head_branch else None
+        body, where = (pr.get("body") or "") if pr else None, f"{a.commit} since {base}"
+        where += f" and {pr['html_url']}" if pr else ""
+    else:
+        raise SystemExit("FAIL give a PR number, --tree, --open or --start")
+    problems = pr_model_problems(t, body, commits)
+    for p in problems:
+        print(f"FAIL {p}")
+    if not problems:
+        print(f"PASS {len(commits)} commits in {where} credit only accepted models")
+        return 0
+    if any("leaves out" not in p for p in problems):
+        print(models.redo(t.models, t.start_model))
+    else:
+        print("Add the missing model to the body's disclosure line, once Khalil approves that edit, and then push. "
+              "Never take the credit out of the commit.")
+    return 1
 
 
 def labels_at_create_problem(t: Target, title: str, labels: list[str]) -> str:
@@ -3156,6 +3258,19 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
         try:
             cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{owner}:{pr['sha']}")
             say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
+            commits = [(c["sha"], c["commit"]["message"], len(c["parents"])) for c in cmp.get("commits") or []]
+            refused = models.commit_problems(commits, t.models)
+            if len(commits) != cmp["ahead_by"]:
+                refused.append(f"only {len(commits)} of {cmp['ahead_by']} commits could be read, so their models aren't checked")
+            for name in texts(pr)[1:]:  # what the body itself names is disclosure_problem's, above
+                text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
+                refused += [f"{name} {p}" for p in models.body_problems(text, t.disclosure, commits, t.models) if "leaves out" in p]
+            for p in refused:
+                say("FAIL", f"{tag} {p}")
+            if any(p.startswith("commit ") for p in refused):
+                say("FAIL", f"{tag} {models.redo(t.models, t.start_model)}")
+            if not refused:
+                say("PASS", f"{tag} every commit credits only accepted models, and the body names each one")
             if repo == t.code.repo and t.label_mode == "body-line":
                 paths = [f["filename"] for f in cmp.get("files") or []]
                 for name in texts(pr):
@@ -4746,6 +4861,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", nargs="+", metavar="PATH", help="check every line of these paths inside --tree, not a diff")
     p.add_argument("--only", choices=sorted(STYLE_KINDS), help="print one kind of finding")
     p.set_defaults(func=cmd_style)
+
+    p = sub.add_parser("models", help="refused, unnamed or left-out models in a PR's commits and body")
+    p.add_argument("number", type=int, nargs="?", help="a PR on the code repo, or the docs repo with --repo docs")
+    p.add_argument("--repo", choices=["code", "docs"], default="code")
+    p.add_argument("--tree", help="a worktree whose commits since the upstream base branch to check")
+    p.add_argument("--commit", default="HEAD", help="with --tree: the commit to check up to")
+    p.add_argument("--head-branch", metavar="OWNER:BRANCH", help="with --tree: also check the body of this branch's open PR")
+    p.add_argument("--open", action="store_true", help="every open PR of mine on every target's repos")
+    p.add_argument("--start", action="store_true", help="print the model a thread that works on the target starts on")
+    p.set_defaults(func=cmd_models)
 
     p = sub.add_parser("lint", help="em dashes, curly quotes, unslop vocabulary; --discord adds the 2,000 limit")
     p.add_argument("files", nargs="+", help="files, or - for stdin")

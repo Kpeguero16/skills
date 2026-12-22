@@ -20,6 +20,9 @@ ROBOT = PR_1185["body"].splitlines()[-1]
 BODY = ("Closes #1172\n\n## What changed and why\n\n" + PR_1185["body"].split("\n\n", 1)[1].split("\n\nDocs: checked")[0]
         + "\n\n## Checks\n\nNot run: the local server smoke test, since this machine has no .env.\n\n"
         "## Docs\n\nDocs: checked, no update needed\n\n" + ROBOT + "\n")
+# What the compare call returns for the one commit a fixture's branch holds.
+COMMITS = [{"sha": "a" * 40, "parents": [{}],
+            "commit": {"message": "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"}}]
 
 
 class FakeGh:
@@ -39,7 +42,7 @@ class FakeGh:
         if args[0] == "api" and "/git/ref/heads/" in args[1]:
             return "a" * 40 + "\n"
         if args[0] == "api" and "/compare/" in args[1]:
-            return "" if not json_out else {"ahead_by": 1, "behind_by": 0, "merge_base_commit": {"sha": "c" * 40},
+            return "" if not json_out else {"ahead_by": 1, "behind_by": 0, "commits": COMMITS, "merge_base_commit": {"sha": "c" * 40},
                                             "files": [{"filename": f} for f in self.files]}
         if args[0] == "api" and args[1].count("/") == 2:  # repos/<owner>/<name>
             return {"permissions": {p: p in ("pull", self.permission) for p in ("pull", "triage", "push")}}

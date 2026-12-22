@@ -159,7 +159,7 @@ class Install(unittest.TestCase):
         self.assertEqual(install.merge(once, fragment, ROOT), once)
         self.assertEqual(once["model"], "opus")
         self.assertEqual(once["permissions"]["deny"][0], "Bash(rm -rf /)")
-        self.assertEqual(len(once["hooks"]["PreToolUse"]), 2)
+        self.assertEqual(len(once["hooks"]["PreToolUse"]), 3)  # mine, the shell guard and the thread launch guard
         mine["hooks"]["PreToolUse"][0]["hooks"].append({"type": "command", "command": "other/guard.py"})
         twice = install.merge(install.merge(mine, fragment, ROOT), fragment, ROOT)
         self.assertEqual(len(twice["hooks"]["PreToolUse"][0]["hooks"]), 2)

@@ -21,14 +21,29 @@ RULES = ROOT / "swarms/RULES.md"
 SCRIPTS = ROOT / "skills/swarms-tools/scripts"
 
 
-def target_name(cwd: Path) -> str:
-    """The Target of the git tree holding cwd, as swarms.py and guard.py find it, or "" when it has none."""
+def target_of(cwd: Path):
+    """The Target of the git tree holding cwd, as swarms.py and guard.py find it, or None."""
     if str(SCRIPTS) not in sys.path:
         sys.path.insert(0, str(SCRIPTS))
     import target
 
     found, _ = target.load().of_tree(cwd)
+    return found
+
+
+def target_name(cwd: Path) -> str:
+    """That Target's name, or "" when the tree has none."""
+    found = target_of(cwd)
     return found.name if found else ""
+
+
+def model_warning(t, model: str) -> list[str]:
+    """A line for a session on a model the target's maintainer refuses, so it stops before it does the work."""
+    import models
+
+    why = next((w for c in models.named(model) if (w := models.refusal(c, t.models))), "")
+    return [f"Warning: this session runs on {why}. Don't edit, commit, rebase or push a Swarms branch from it: Kye closes the "
+            f"PR, and the guard hook blocks the push. Tell Khalil to start the thread on `{t.start_model}`."] if why else []
 
 
 @functools.cache
@@ -44,17 +59,18 @@ def warnings() -> list[str]:
     return [f"Warning: {p}" for p in installer().problems(Path.home(), ROOT)]
 
 
-def context(cwd: Path) -> str:
-    if not target_name(cwd):
+def context(cwd: Path, model: str = "") -> str:
+    found = target_of(cwd)
+    if not found:
         return ""
-    return "\n".join([*warnings(), RULES.read_text(encoding="utf-8")])
+    return "\n".join([*model_warning(found, model), *warnings(), RULES.read_text(encoding="utf-8")])
 
 
 def main() -> int:
     try:
         event = json.loads(sys.stdin.read() or "{}")
         installer().update(Path.home(), ROOT)
-        text = context(Path(event.get("cwd") or Path.cwd()))
+        text = context(Path(event.get("cwd") or Path.cwd()), event.get("model") or "")
     except Exception:  # a broken hook must not stop the session
         return 0
     sys.stdout.buffer.write(text.encode("utf-8"))

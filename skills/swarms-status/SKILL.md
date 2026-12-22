@@ -17,7 +17,8 @@ Start with `python3 $T rules`. For each target's code and docs repo it prints th
 2. `python3 $T status`. It covers every target. It writes `tasks/pr-status/<date>.json` and prints a line per PR with a hint and the signals behind it, after the mix line: the code PRs opened per target in the last 7 days, docs PRs left out. The mix is reported, not enforced. An `ERROR` line means part of the data is missing. Say so in the report, and never report "no open PRs" from a failed query.
 3. `python3 $T ledger sync` records merges, closes and Kye's reasons in the ledger, for every target. A `WARN not synced` line names a repo that failed. Say so in the report.
    Then `python3 $T ledger unexplained` lists every PR closed since 2026-12-05 that has no reason from Kye and no answer from me. A PR stays on the list until one is stored, however many statuses pass without an answer. When it lists any, ask me once, in a single question with the harness's question tool, naming every listed PR with its link and title, why Kye closed each one. Offer "Unknown" as an answer. Store each answer with `python3 $T ledger reason --pr <repo>#<n> --reason "<answer>"`, and "Unknown" as `unknown`. Item specs cite these reasons in their Merge case. When the question tool isn't available, as in a scheduled run, list the PRs under Needs you as `Closed with no reason: <links>. Give the reasons in any thread, which stores each with ledger reason --pr.` The next status asks about them again.
-4. Decide the verdict of each PR in a target's code or docs repo. Start from the hint and read what it rests on in the JSON. The base is the target's base branch, `master` for the framework and `main` for the API. API CI fails at startup on every PR, so the hint ignores API checks, and so should you:
+4. `python3 $T models --open` checks the models credited in every open PR on the four target repos. Each `FAIL` line is a PR Kye would close: list it under Needs you as **rework**, with the line. It can't see a model that nothing credits.
+5. Decide the verdict of each PR in a target's code or docs repo. Start from the hint and read what it rests on in the JSON. The base is the target's base branch, `master` for the framework and `main` for the API. API CI fails at startup on every PR, so the hint ignores API checks, and so should you:
    - **close**: the base no longer has the lines it removes, or another merged PR did the same thing. Find that PR and name it. I close PRs, not you.
    - **rework**: changes requested, an unanswered comment, or CI failing here but not on the base. Read the comment or the failing log and say in one line what to change or answer.
    - **rebase**: it conflicts with the base. Say whether `modernize` can rebase it as is, or whether the base changed the idea underneath it.
@@ -25,11 +26,15 @@ Start with `python3 $T rules`. For each target's code and docs repo it prints th
    - **wait**: nothing for me to do, or it waits on another PR.
 
    When the evidence disagrees with the hint, change it and say why. PRs in other repos get the same status line without a verdict.
-5. Write `tasks/pr-status/<date>.md`, and give the same content as your final message, with nothing after it.
+6. Write `tasks/pr-status/<date>.md`, and give the same content as your final message, with nothing after it.
+
+## When I ask for threads
+
+When I ask for threads to rebase, rework or fix PRs from the report, start each with `t3_thread_launch` and set `modelSelection` to `{provider: "claudeAgent", model: <what python3 $T models --start --target <target> prints>, options: [{id: "effort", value: "high"}]}`. Use it for a one-line rebase too: Kye refuses a PR that a cheaper model only rebased. This thread runs every day, so don't carry over a model I named for an earlier batch or one a summary of this thread mentions. If I name a model the profile doesn't accept, say so and ask me before you start anything.
 
 ## API PRs and their docs PRs
 
-The API's guidance wants a docs PR in `swarms-api-docs` beside each API PR that needs one, linked from the API PR's body on a `Docs:` line. No docs issue follows a merge. For each API code PR, the status line's signals show what that line says, or `no Docs: line`. Apply these in step 4:
+The API's guidance wants a docs PR in `swarms-api-docs` beside each API PR that needs one, linked from the API PR's body on a `Docs:` line. No docs issue follows a merge. For each API code PR, the status line's signals show what that line says, or `no Docs: line`. Apply these in step 5:
 
 - An open API PR with no `Docs:` line is **rework**. So is one whose line says no update is needed while its diff changes a route, a request or response field, a default, a limit, a status code, an error body, pricing, billing, a rate limit, a model, a swarm or reasoning agent type, or auth. Read the diff before you say so, and say which change needs the docs PR. Its owner thread opens the docs PR and the new text goes back through the text gate.
 - A security PR, by its `SECURITY` title or `security` label, never needs a docs PR. Its signal says when its `Docs:` line isn't the one the profile gives, which is **rework**: the new text goes back through the text gate. A docs PR for a security PR is **close**.

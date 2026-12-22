@@ -51,7 +51,7 @@ Labels follow the target profile's `labels.mode`:
 - `body-line`: every code body and relabel body, security fixes included, fails when its first line isn't the `Labels:` line the profile builds from the title and the changed files. The FAIL line gives the exact line to use.
 - `at-create`: fill in `labels` for the code PR in `publish.json`, so they're approved with the text. `check` fails unless they hold exactly one category label, one the profile maps the title's TYPE to, and at least one of the profile's area labels. `post` sets them when it creates the PR and prints a `LABEL` line, or a `WARN` line with the command that adds any that didn't land.
 
-Every body fails without the 🤖 disclosure line, and, when the profile's `disclosure.model_id` is true, without the model's name and ID at the end of it.
+Every body fails without the 🤖 disclosure line, and, when the profile's `disclosure.model_id` is true, without the model's name and ID at the end of it. A body or an issue draft also fails when that line names a model the profile's `models.accepted` doesn't hold or gives no version, and a PR fails when one of its commits does, or when the body leaves out a model its commits credit. The fix for a refused model is to redo its work on an accepted one, never to change the credit.
 
 A title or body can name another PR in the folder: `{{framework.url}}`, `{{framework.number}}`, `{{api.url}}`, `{{docs.url}}`: the PR's `id` in `publish.json`. A reference to an earlier PR is filled in when the PR is posted. A body that names a later PR gets the link in an edit right after.
 

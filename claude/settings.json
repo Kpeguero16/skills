@@ -46,6 +46,12 @@
         "hooks": [
           {"type": "command", "command": "{guard}", "timeout": 120}
         ]
+      },
+      {
+        "matcher": "mcp__t3-code__(t3_thread_launch|create_threads|t3_thread_configure)",
+        "hooks": [
+          {"type": "command", "command": "{guard}", "timeout": 30}
+        ]
       }
     ]
   }

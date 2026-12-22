@@ -21,6 +21,10 @@ The targets and their repos come from swarms/profiles/ in this clone, read throu
 - `git push` from a code worktree whose commits fail `swarms.py test-budget` or `style`. A guarded push
   sends `HEAD`, the commits the checks saw. A comment `# budget-override: <reason>` at the end of the push
   skips the checks, for a full stop run that will explain the failure in the approval question.
+- `git push` from a worktree of any target repo, docs included, when a commit or the open PR's body names a model
+  the profile's `models.accepted` doesn't hold, or when such a model worked in this session, which is how a rebase
+  that credits nobody is caught. No comment skips this. Git that makes commits there is blocked on such a model too.
+- Starting a T3 thread for Swarms work on such a model (t3_thread_launch, create_threads, t3_thread_configure).
 
 Exit 2 blocks the call and sends stderr back to Claude; exit 0 lets it through, and exit 1 lets it
 through while showing that the profiles are missing. It reads the command text, so it is a guard
@@ -28,6 +32,7 @@ against mistakes, not a sandbox: a script that runs git on its own isn't seen.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -70,6 +75,8 @@ def load_targets():
 
 
 TARGETS, remotes, PROFILE_ERROR = load_targets()
+MAKES_COMMITS = {"commit", "rebase", "cherry-pick", "merge", "am", "revert", "push"}
+LAUNCHES = ("t3_thread_launch", "create_threads", "t3_thread_configure")  # T3 tools that pick a thread's model
 # git that only reads, allowed in a main clone next to fetch and worktree.
 READ_ONLY = {"fetch", "worktree", "status", "log", "show", "diff", "rev-parse", "rev-list", "ls-files",
              "ls-remote", "grep", "blame", "cat-file", "merge-base", "describe", "for-each-ref", "show-ref",
@@ -306,9 +313,9 @@ def pushes_only_head(rest: list[str]) -> bool:
     return bool(specs) and all(s.lstrip("+").split(":", 1)[0] == "HEAD" for s in specs)
 
 
-def default_branch_push(where: Path, rest: list[str]) -> str:
-    """The reason to block `git push <rest>` from `where` when it would change a target repo's default
-    branch, else ''. With no refspec, the destination is the current branch's push branch."""
+def push_refs(where: Path, rest: list[str]) -> tuple[str, list[tuple[str, str]], str]:
+    """The URL `git push <rest>` sends to, its (source, destination branch) pairs, and the current branch. With no
+    refspec, the destination is the current branch's push branch. A deletion has the source ""."""
     args = [a for i, a in enumerate(rest) if not a.startswith("-") and (i == 0 or rest[i - 1] not in PUSH_VALUE_FLAGS)]
     remote = args[0] if args else ""
     specs = args[1:]
@@ -316,17 +323,27 @@ def default_branch_push(where: Path, rest: list[str]) -> str:
     if not specs:  # the current branch's push destination, as `remote/branch`
         push_remote, _, dest = run_git(where, "rev-parse", "--abbrev-ref", "@{push}").partition("/")
         remote = remote or push_remote or "origin"
-        specs = [dest if dest and push_remote == remote else current]
+        specs = [f"HEAD:{dest if dest and push_remote == remote else current}"]
     url = remote if re.search(r"[/:]", remote) else run_git(where, "remote", "get-url", "--push", remote)
+    delete, refs = any(a in ("--delete", "-d") for a in rest), []
+    for spec in specs:
+        source, colon, dest = spec.lstrip("+").partition(":")
+        dest = dest if colon else source
+        # git reads `main`, `heads/main` and `refs/heads/main` as the same branch
+        refs.append(("" if delete else source, current if dest == "HEAD" else re.sub(r"^(refs/)?heads/", "", dest)))
+    return url, refs, current
+
+
+def default_branch_push(where: Path, rest: list[str]) -> str:
+    """The reason to block `git push <rest>` from `where` when it would change a target repo's default
+    branch, else ''."""
+    url, refs, _ = push_refs(where, rest)
     every = any(a in ("--all", "--mirror", "--branches") for a in rest)
     for t in TARGETS.values():
         for block in t.repos:
             if not block.named_by(url):
                 continue
-            for spec in specs:
-                dest = spec.lstrip("+").rsplit(":", 1)[-1]
-                # git reads `main`, `heads/main` and `refs/heads/main` as the same branch
-                dest = current if dest == "HEAD" else re.sub(r"^(refs/)?heads/", "", dest)
+            for _, dest in refs:
                 if every or dest == block.base:
                     return (f"This push would change {block.base}, the default branch of {block.repo}. "
                             f"Only {t.maintainer} changes it; push a branch and open a PR.")
@@ -348,6 +365,64 @@ def push_gate(cwd: Path, name: str) -> str:
         if p.returncode != 0:
             failed.append(f"$ swarms.py {check} --tree {top}\n{(p.stdout + p.stderr).strip()}")
     return "\n\n".join(failed)
+
+
+def session_model_problem(t: target.Target, event: dict) -> str:
+    """Why the model running this call may not work on the target, or ''. Claude Code before 2.1.345 doesn't send it."""
+    import models
+    return next((why for c in models.named(event.get("model") or "") if (why := models.refusal(c, t.models))), "")
+
+
+def model_gate(where: Path, t: target.Target, rest: list[str], event: dict) -> str:
+    """Why the models behind a push from a target's worktree keep it from going out, or ''."""
+    import models
+    from target import repo_of
+    if any(a in ("--all", "--mirror", "--branches") for a in rest):
+        return "Push one named branch, so the check of its commits' models sees what goes out."
+    top = Path(run_git(where, "rev-parse", "--show-toplevel") or where)
+    url, refs, _ = push_refs(where, rest)
+    sent = [(source, dest) for source, dest in refs if source]
+    if not sent:
+        return ""  # a deletion
+    worked = dict.fromkeys(filter(None, [session_model_problem(t, event)]))
+    worked.update(dict.fromkeys(models.session_problems(event.get("transcript_path"), top, t.models)))
+    if worked:
+        return (f"This session's work on the branch was done by {'; '.join(worked)}. It counts even when no commit credits "
+                f"it, a rebase included. {models.redo(t.models, t.start_model)}")
+    for source, dest in sent:
+        args = ["--head-branch", f"{repo_of(url).split('/')[0]}:{dest}"] if repo_of(url) else []
+        p = subprocess.run([sys.executable, str(SWARMS_TOOLS), "models", "--tree", str(top), "--commit", source,
+                            "--target", t.name, *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if p.returncode != 0:
+            return ("The models check fails, so this push is blocked, and no override skips it.\n\n"
+                    f"$ swarms.py models --tree {top} --commit {source}\n{(p.stdout + p.stderr).strip()}")
+    return ""
+
+
+def launch_problem(tool: str, given: dict, cwd: Path, event: dict) -> str:
+    """Why this T3 call may not start or move a thread onto its model, or ''. A thread is Swarms work when the call
+    is made in a target's tree, names a target's repo, or starts from `upstream/`. With no model given it inherits
+    this session's."""
+    import models
+    jobs = given.get("threads") if tool.endswith("create_threads") else [given]
+    here = TARGETS.of_tree(cwd)[0]
+    for job in jobs if isinstance(jobs, list) else []:
+        text = json.dumps(job, ensure_ascii=False)
+        t = next((t for t in TARGETS.values() for side in t.repos if re.search(re.escape(side.repo) + r"(?![\w-])", text, re.I)), here)
+        base = (job.get("workspaceStrategy") or {}).get("baseRef") or ""
+        t = t or (next(iter(TARGETS.values()), None) if base.startswith("upstream/") else None)
+        picked = (job.get("modelSelection") or job.get("target") or {}).get("model")
+        model = str(picked or event.get("model") or "")
+        if tool.endswith("t3_thread_configure") and not picked:
+            continue  # it only reads the settings
+        if not t or not model:
+            continue
+        why = next((w for c in models.named(model) if (w := models.refusal(c, t.models))), "")
+        if why or not models.named(model):
+            return (f"This thread would run on {why or model + ', which is not an accepted model'}. {t.maintainer} closes a PR for one "
+                    f"commit or rebase by such a model, on every {t.label} repo. Use `{t.start_model}`, whatever model "
+                    "earlier threads used. If the thread changes no Swarms branch and Khalil wants that model, he can start it in the app.")
+    return ""
 
 
 def python_target(words: list[str]) -> tuple[str, str]:
@@ -410,8 +485,9 @@ def python_problem(words: list[str], exe: str, command: str, assigned: dict[str,
         return True
 
 
-def check(command: str, cwd: Path) -> str:
-    """The reason to block this command, or '' to allow it."""
+def check(command: str, cwd: Path, event: dict | None = None) -> str:
+    """The reason to block this command, or '' to allow it. The hook's event gives the session's model and transcript."""
+    event = event or {}
     parsed = segments(command)
     pushes = sum(1 for w, _ in parsed if is_push(unwrap(w)[1], cwd))
     # The override counts only as an unquoted comment on the call's one push.
@@ -431,7 +507,7 @@ def check(command: str, cwd: Path) -> str:
         env = {**ps_env, **{k: v for k, v in assigned.items() if k == "GH_REPO"}, **env}
         exe = exe_name(words[0])
         if exe in SHELLS and "-c" in words[1:-1]:  # bash -c '<script>': check the script
-            reason = check(words[words.index("-c") + 1], cwd)
+            reason = check(words[words.index("-c") + 1], cwd, event)
             if reason:
                 return reason
             continue
@@ -448,6 +524,11 @@ def check(command: str, cwd: Path) -> str:
             reason = sub == "push" and default_branch_push(where, rest)
             if reason:
                 return reason
+            worked_on = TARGETS.of_tree(where)[0] if sub in MAKES_COMMITS else None
+            refused = worked_on and sub != "push" and "--abort" not in rest and session_model_problem(worked_on, event)
+            if refused:
+                return (f"git {sub} on a Swarms branch from {refused}. {worked_on.maintainer} closes the PR for it, a rebase "
+                        f"included. Do this in a thread on `{worked_on.start_model}`.")
             pushed = sub == "push" and code_tree(where)
             if pushed and SWARMS_TOOLS.exists():
                 if not pushes_only_head(rest):
@@ -460,6 +541,10 @@ def check(command: str, cwd: Path) -> str:
                                 "below, commit and push again. In a full stop run that will explain a test-budget "
                                 "failure in the approval question, end the push with "
                                 "`# budget-override: <reason>`.\n\n" + failures)
+            if worked_on and sub == "push" and SWARMS_TOOLS.exists():
+                reason = model_gate(where, worked_on, rest, event)
+                if reason:
+                    return reason
         elif exe in PYTHONS and (tree := python_tree(words, cwd)):
             if python_problem(words, exe, command, assigned, cwd, tree):
                 return (f"Run {tree.code.label} code through `swarms.py run --tree <tree> -- <command>` "
@@ -481,8 +566,11 @@ def main() -> int:
         event = json.load(sys.stdin)
     except ValueError:
         return 0
-    command = (event.get("tool_input") or {}).get("command") or ""
-    reason = check(command, Path(event.get("cwd") or os.getcwd()))
+    given, cwd = event.get("tool_input") or {}, Path(event.get("cwd") or os.getcwd())
+    tool = event.get("tool_name") or ""
+    with contextlib.suppress(AttributeError):  # the FAIL lines quote PR text, which a cp1252 console can't print
+        sys.stderr.reconfigure(errors="replace")
+    reason = launch_problem(tool, given, cwd, event) if tool.endswith(LAUNCHES) else check(given.get("command") or "", cwd, event)
     if reason:
         print(reason, file=sys.stderr)
         return 2
