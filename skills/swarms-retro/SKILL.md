@@ -56,3 +56,7 @@ Write `<tasks>/retro/<date>.md`, run `python3 $T tasks sync`, and give the file 
 ```
 
 Then ask me with the question tool which proposals to make. For each one I approve, work in a new worktree of the skills repo (`Kpeguero16/skills`), make the change, run `python3 scripts/check_skills.py` and `python3 -m unittest discover -s tests`, run the test the proposal named, and open a PR with `file-pr`.
+
+## Council decisions
+
+Each week match Kye's closes to item.json through the ledger. Compare his reason with each seat's verdict, evidence and outcome on the approved revision. Report recurring misses by seat and propose a specific brief change. Count missing records separately. After two weeks compare Kye's closes with all code PRs he decided. If the share exceeds 12%, return direction approval to Khalil until the briefs are fixed.

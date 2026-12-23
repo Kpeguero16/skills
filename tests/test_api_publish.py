@@ -49,7 +49,7 @@ class FakeGh:
         if args[0] == "api" and "/issues/" in args[1] and "-X" not in args:
             return {"state": "open", "labels": [{"name": n} for n in PR_1185["labels"]]}
         if args[:2] == ("pr", "view"):
-            return {"state": self.docs_state}
+            return {"state": self.docs_state, "body": "Closes #1172"}
         if args[:2] in (("pr", "list"), ("issue", "list")):
             return self.issues
         if args[:2] == ("pr", "create"):
@@ -84,6 +84,8 @@ class ApiPublish(unittest.TestCase):
 
     def approve(self, *flags, claim="\npublic_api: false [api]"):
         """Approve with a text gate question that shows the title and body, and Khalil's answer."""
+        from _load import approved_item
+        approved_item(self.task, "api", "security" if self.manifest.get("security") else "1172")
         question = Path(self.tmp.name) / "question.md"
         names = [n for pr in self.manifest["prs"] for n in (pr["title"], pr["body"])]
         question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8") for n in names) + claim
@@ -172,6 +174,17 @@ class ApiPublish(unittest.TestCase):
         (self.task / "pr_body.md").write_text(BODY.replace("Docs: checked, no update needed", docs_line), encoding="utf-8")
         self.manifest["prs"][1:] = [{"id": "docs", "repo": API_DOCS, "head": "Kpeguero16:docs/log-500", "sha": "a" * 40,
                                      "title": "docs_title.txt", "body": "docs_body.md"}]
+
+    def test_named_api_pr_must_link_the_recorded_issue(self):
+        self.add_docs_pr(opening=f"Docs for {API}#1203. Merge after it.")
+
+        class WrongIssue(FakeGh):
+            def __call__(self, *args, **kwargs):
+                if args[:2] == ("pr", "view"):
+                    return {"body": "Closes #1173", "state": "OPEN"}
+                return super().__call__(*args, **kwargs)
+
+        self.assertTrue(any("recorded issue #1172" in line for line in self.check(WrongIssue(PR_1185["files"]))))
 
     def test_a_docs_pr_goes_with_the_api_pr_and_the_body_links_it(self):
         self.add_docs_pr()
@@ -286,6 +299,13 @@ class ApiPublish(unittest.TestCase):
 
         self.assertIn(f"PASS [api] already posted from the approved head as {opened['url']}; post resumes after it",
                       self.check(fake=Stopped(PR_1185["files"])))
+        (self.task / "spec.md").write_text("changed direction")
+        stale = Stopped(PR_1185["files"])
+        with mock.patch.object(swarms, "gh", stale), contextlib.redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(swarms.main(["publish", "post", str(self.task), "--target", "api"]), 1)
+            self.assertIn("proof", report.getvalue())
+        self.assertFalse(any(c[:2] == ("pr", "create") for c in stale.calls))
+        self.approve()
         fake, out = Stopped(), io.StringIO()
         with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
             m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
@@ -348,6 +368,8 @@ class ApiPublish(unittest.TestCase):
                          f"{PR_1185['body'].splitlines()[-1]}\n", encoding="utf-8")
 
         def run(*flags, fake):
+            from _load import approved_item
+            approved_item(self.task, "api", "new", draft, "docs" if "docs" in flags else "code")
             with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()) as out:
                 code = swarms.main(["open-issue", str(draft), "--target", "api", *flags])
             return code, out.getvalue(), [c for c in fake.calls if c[:2] == ("issue", "create")]
@@ -360,8 +382,9 @@ class ApiPublish(unittest.TestCase):
         code, out, created = run("--repo", "docs", fake=FakeGh(permission="pull"))
         self.assertEqual((code, created[0][3]), (0, "The-Swarm-Corporation/swarms-api-docs"), out)
         title = draft.read_text(encoding="utf-8").splitlines()[0][2:]
-        code, out, created = run(fake=FakeGh(issues=[{"title": title, "url": "u"}]))
-        self.assertEqual((code, created, out.strip()), (0, [], "EXISTS u"))
+        code, out, created = run(fake=FakeGh(issues=[{"title": title, "url": "x/issues/7",
+                                          "body": draft.read_text(encoding="utf-8").partition("\n")[2].strip()}]))
+        self.assertEqual((code, created, out.strip()), (0, [], "EXISTS x/issues/7"))
 
 
 if __name__ == "__main__":

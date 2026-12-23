@@ -47,6 +47,7 @@ SKILLS_DIR = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 try:
     import target
+    import council
     TARGETS = target.load()
 except ImportError as e:
     raise SystemExit(f"FAIL swarms.py can't import target.py from {SCRIPT_DIR} ({e}); it reads swarms/profiles/ "
@@ -2992,14 +2993,18 @@ def render(text: str, posted: dict[str, dict], pending: str = "(linked in a mome
     return REF.sub(sub, text)
 
 
+def issue_pattern(t: Target) -> re.Pattern:
+    words = "|".join(re.escape(w).replace("\\ ", r"\s+") for w in t.issue_link)
+    return re.compile(rf"(?i)\b(?:{words})\s+#(\d+)\b")
+
+
 def issue_ref(t: Target, text: str) -> re.Match | None:
     """The body's link to its issue, in one of the profile's `issue_link` words and, when the profile sets
     `issue_link_lines`, within that many first non-blank lines."""
-    words = "|".join(re.escape(w).replace("\\ ", r"\s+") for w in t.issue_link)
     lines = t.issue_link_lines
     if lines:
         text = "\n".join([line for line in text.splitlines() if line.strip()][:lines])
-    return re.search(rf"(?i)\b(?:{words})\s+#(\d+)", text)
+    return issue_pattern(t).search(text)
 
 
 # The API's PR template puts a `Docs:` line under "## Docs". It links the docs PR, or says no docs change is needed.
@@ -3117,7 +3122,7 @@ def docs_checks(t: Target, task: Path, m: dict) -> list[str]:
     return lines
 
 
-def issue_checks(t: Target, task: Path, m: dict) -> list[str]:
+def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) -> list[str]:
     """Each code PR closes an open issue, and each docs PR names it. A security fix gets no public issue."""
     if m.get("security"):
         return []
@@ -3129,13 +3134,28 @@ def issue_checks(t: Target, task: Path, m: dict) -> list[str]:
     code = t.code.repo
     for pr in (p for p in m["prs"] if p["repo"] == code):
         for name in texts(pr)[1:]:
-            found = issue_ref(t, strip_code(read(name)))
+            body = strip_code(read(name))
+            found = issue_ref(t, body)
             where = f" in its first {t.issue_link_lines} lines" if t.issue_link_lines else ""
             if found:
-                numbers.add(int(found.group(1)))
+                numbers.update(map(int, issue_pattern(t).findall(body)))
             else:
                 lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
                              "or Part of #N for one PR of a split")
+    if recorded:
+        if numbers - {recorded}:
+            lines.append(f"FAIL code PR must name recorded issue #{recorded}")
+        numbers.add(recorded)
+        if t.docs_linked:
+            for pr in m["prs"]:
+                if pr["repo"] != t.docs.repo:
+                    continue
+                match = re.match(rf"Docs for {re.escape(code)}#(\d+)\.", read(pr["body"]).lstrip())
+                if match:
+                    body = gh("pr", "view", match[1], "--repo", code, "--json", "body").get("body") or ""
+                    body = strip_code(body)
+                    if not issue_ref(t, body) or set(issue_pattern(t).findall(body)) != {str(recorded)}:
+                        lines.append(f"FAIL code PR #{match[1]} must name recorded issue #{recorded}")
     if len(numbers) > 1:
         return lines + [f"FAIL the {t.code.label} bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
     for number in numbers:
@@ -3146,8 +3166,12 @@ def issue_checks(t: Target, task: Path, m: dict) -> list[str]:
         except GhError as e:
             lines.append(f"FAIL could not read issue #{number}: {e}")
         for pr in (p for p in m["prs"] if p["repo"] != code and not t.docs_linked):  # a linked one names its code PR
-            if not re.search(rf"{re.escape(code)}(?:#|/issues/){number}\b", read(pr["body"])):
-                lines.append(f"FAIL [{pr['id']}] {pr['body']} doesn't name {code}#{number}")
+            for name in texts(pr)[1:]:
+                refs = re.findall(rf"(?<![\w.-]){re.escape(code)}(?:#|/issues/)(\d+)\b", read(name), re.I)
+                if str(number) not in refs:
+                    lines.append(f"FAIL [{pr['id']}] {name} doesn't name {code}#{number}")
+                elif set(refs) != {str(number)}:
+                    lines.append(f"FAIL [{pr['id']}] {name} names another issue alongside {code}#{number}")
     return lines
 
 
@@ -3211,14 +3235,18 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
     if not approved.exists():
         say("FAIL", "no approved.sha256: run `publish approve` after Khalil approves the text")
     else:
-        want = dict(line.split("  ", 1)[::-1] for line in approved.read_text(encoding="utf-8").splitlines() if "  " in line)
-        bad = [f for f in approved_files(m) if f not in want or not (task / f).exists() or sha256(task / f) != want[f]]
+        bad = approval_changes(task, m)
         say("FAIL" if bad else "PASS", f"approved text changed or missing: {', '.join(bad)}" if bad else "approved text and publish.json unchanged")
     if not (m.get("approval") or {}).get("answer"):  # only Khalil approves PR text; Sol's APPROVE is not an answer
         say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
                     "`publish approve --question <file> --answer <his reply>`")
     lines += upstream_checks(t, task, m)
-    lines += issue_checks(t, task, m)
+    try:
+        item = publication_item(t, task, m)
+        if "legacy" not in item:
+            lines += issue_checks(t, task, m, item.get("number"))
+    except (SystemExit, GhError) as e:
+        say("FAIL", str(e).removeprefix("FAIL "))
     lines += docs_checks(t, task, m)
     for pr in m["prs"]:
         repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
@@ -3431,6 +3459,9 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
                 add_labels(pr, found["number"])
                 print(check_labels(pr, found["number"]), flush=True)
             continue
+        if (task / "item.json").exists() and existing_pr_legacy(council.load(task)):
+            print("FAIL existing legacy PR cannot open a new PR")
+            return 1
         body_file = scratch / f"{pr['id']}.md"
         body_file.write_text(render((task / pr["body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
         try:
@@ -4417,6 +4448,90 @@ def cmd_doctor(a):
     return 1 if fails else 0
 
 
+def manifest_prs(m):
+    return [{k: pr[k] for k in ("id", "repo", "head", "base")} for pr in m["prs"]]
+
+
+def mark_legacy(task, t, prs):
+    council.require(not (task / "item.json").exists(), f"{task} already has an item or verdict")
+    council.write(task, dict(target=t.name, legacy=prs))
+    print(f"Marked {task} legacy")
+
+
+def approval_changes(task, m):
+    want = dict(line.split("  ", 1)[::-1] for line in council.read(task / "approved.sha256").splitlines()
+                if "  " in line)
+    return [f for f in approved_files(m) if f not in want or not (task / f).is_file() or sha256(task / f) != want[f]]
+
+
+def task_access(task: Path, message=None):
+    """Only folders inside the configured tasks root participate in sync."""
+    root = tasks_dir().resolve()
+    if task.resolve().is_relative_to(root):
+        if message:
+            return tasks_write(message)
+        tasks_pull(root)
+    return contextlib.nullcontext()
+
+
+def cmd_council(a):
+    message = None if a.action in ("status", "check") else f"Council {a.action} for {a.task.name}"
+    with task_access(a.task, message):
+        return run_council(a)
+
+
+def run_council(a):
+    if a.action == "migrate":
+        council.require(a.task.is_dir(), "give an existing tasks root")
+        conflicts = []
+        for approval in a.task.rglob("approved.sha256"):
+            task = approval.parent
+            if not (task / "publish.json").exists():
+                print(f"Skipped {task}, missing publish.json")
+                continue
+            m, t = load_manifest(task, a.t, a.target_given)
+            if (m.get("approval") or {}).get("answer") and not approval_changes(task, m):
+                try:
+                    mark_legacy(task, t, manifest_prs(m))
+                except SystemExit as conflict:
+                    conflicts.append(str(conflict))
+            else:
+                print(f"Skipped {task}, invalid approval")
+        if conflicts:
+            raise SystemExit("\n".join(conflicts))
+    elif a.action == "legacy":
+        council.require(len(a.args) == 1 and a.args[0].isdigit(), "give PR number")
+        repo = a.t.repo_for(a.repo).repo
+        pr = gh("pr", "view", a.args[0], "--repo", repo, "--json", "state,author")
+        council.require(pr["state"] == "OPEN" and pr["author"]["login"] == USER, "expected my open PR")
+        mark_legacy(a.task, a.t, [dict(repo=repo, number=int(a.args[0]))])
+    else:
+        council.run(a)
+
+
+def existing_pr_legacy(item):
+    return any("number" in pr for pr in item.get("legacy", []))
+
+
+def publication_item(t, task, m):
+    item = council.load(task)
+    council.require(item["target"] == t.name, "item target mismatch")
+    if "legacy" in item:
+        allowed = item["legacy"]
+        if existing_pr_legacy(item):
+            pr = m["prs"][0]
+            found = posted_pr(pr) if len(m["prs"]) == 1 and pr["repo"] == allowed[0]["repo"] else None
+            council.require(found and found["number"] == allowed[0]["number"] and found["state"] == "OPEN",
+                            "legacy covers only the existing PR")
+        else:
+            council.require(allowed == manifest_prs(m), "legacy covers only the approved manifest PRs")
+    else:
+        council.check(item, council.revision(task, item), push=True)
+        council.require((item["mode"] == "security") == bool(m.get("security")), "security exemption mismatch")
+        council.require(item["repo"] == "code", "expected the code repo's issue")
+    return item
+
+
 def cmd_publish(a):
     task = Path(a.task).resolve()
     if a.action == "init":
@@ -4444,8 +4559,10 @@ def cmd_publish(a):
         print(f"wrote {task / 'publish.json'}; fill in competition terms{' and labels' if at_create else ''}, "
               "then write the text files it names")
         return 0
-    m, t = load_manifest(task, a.t, a.target_given)
+    with task_access(task):
+        m, t = load_manifest(task, a.t, a.target_given)
     if a.action == "approve":
+        publication_item(t, task, m)
         missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
         if missing:
             raise SystemExit(f"FAIL missing {', '.join(missing)}")
@@ -4502,22 +4619,21 @@ def cmd_rules(a):
     return 0
 
 
-def draft_problems(t: Target, draft: Path) -> list[str]:
+def draft_problems(t: Target, text: str) -> list[str]:
     """What keeps an issue draft from opening: a placeholder, or a disclosure line the target refuses."""
-    text = draft.read_text(encoding="utf-8")
     holes = sorted(set(PLACEHOLDER.findall(strip_code(text))))
     return [p for p in (disclosure_problem(t, text, line_start=True),
                         holes and f"still has placeholders: {' '.join(holes)}") if p]
 
 
-def open_draft(t: Target, draft: Path, repo: str, labels: list[str]) -> tuple[list[str], str]:
+def open_draft(t: Target, text: str, repo: str, labels: list[str]) -> tuple[list[str], str]:
     """Check an issue draft and open it on `repo`, unless I have an open issue with its title there.
     Returns (problems, "OPENED <url>" or "EXISTS <url>"); with problems, nothing is opened."""
     # A draft holds the title on its first line, after an optional "# ", then the body.
-    title, _, body = draft.read_text(encoding="utf-8").partition("\n")
+    title, _, body = text.partition("\n")
     title, body = title.removeprefix("# ").strip(), body.strip() + "\n"
     fails = ([] if title.startswith("[") else ["the first line must be the [TYPE][Symbol][Description] title"]) \
-        + draft_problems(t, draft)
+        + draft_problems(t, text)
     if labels and fails == []:
         # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
         if not can_label(repo):
@@ -4526,10 +4642,12 @@ def open_draft(t: Target, draft: Path, repo: str, labels: list[str]) -> tuple[li
     if fails:
         return fails, ""
     mine = gh("issue", "list", "--repo", repo, "--author", USER, "--state", "open", "--limit", "300",
-              "--json", "title,url") or []
-    same = next((i["url"] for i in mine if i["title"].strip() == title), None)
+              "--json", "title,url,body") or []
+    same = next((i for i in mine if i["title"].strip() == title), None)
     if same:  # a retry after a dropped connection, say
-        return [], f"EXISTS {same}"
+        if (same.get("body") or "").replace("\r\n", "\n").rstrip("\n") != body.rstrip("\n"):
+            return ["open issue with same title has a different body"], ""
+        return [], f"EXISTS {same['url']}"
     out = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-",
              *(arg for label in labels for arg in ("--label", label)), input=body, json_out=False, tries=1)
     return [], f"OPENED {out.strip().splitlines()[-1]}"
@@ -4540,10 +4658,37 @@ def can_label(repo: str) -> bool:
     return any(rights.get(p) for p in LABELERS)
 
 
+class IssueRejected(Exception):
+    """Leave the tasks write without committing a failed issue attempt."""
+
+
 def cmd_open_issue(a):
-    fails, done = open_draft(a.t, Path(a.draft), a.t.repo_for(a.repo).repo, a.label or [])
-    print("\n".join(f"FAIL {a.draft} {f}" for f in fails) or done)
-    return 1 if fails else 0
+    draft = Path(a.draft)
+    task = draft.parent
+    try:
+        with task_access(task, f"Record issue for {task.name}"):
+            return open_task_issue(a, task, draft)
+    except IssueRejected as e:
+        print(e)
+        return 1
+
+
+def open_task_issue(a, task, draft):
+    item = council.load(task)
+    t = recorded_target(item["target"], a.t, a.target_given, task / "item.json")
+    council.require(item.get("mode") == "new" and not item.get("number") and item["repo"] == a.repo,
+                    "item needs no new issue in this repo")
+    council.check(item, council.revision(task, item))
+    text = council.read(draft)
+    revision = council.digest(text)
+    council.require(council.answer(item, "issue", revision) == "approve", f"missing issue approval on {revision}")
+    fails, done = open_draft(t, text, t.repo_for(a.repo).repo, a.label or [])
+    if fails:
+        raise IssueRejected("\n".join(f"FAIL {a.draft} {f}" for f in fails))
+    item.update(number=int(done.rstrip("/").rsplit("/", 1)[1]), opened=revision)
+    council.write(task, item)
+    print(done)
+    return 0
 
 
 def change_under_review(a):
@@ -4813,6 +4958,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", help="read-only checks: gh, clones, venv, tasks folder")
     p.set_defaults(func=cmd_doctor)
+
+    council.parser(sub, cmd_council)
 
     p = sub.add_parser("publish", help="init, approve, check or post a task folder's PRs")
     p.add_argument("action", choices=["init", "approve", "check", "post"])

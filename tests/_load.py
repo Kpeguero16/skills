@@ -28,3 +28,20 @@ def script(name: str, path: Path):
 
 swarms = script("swarms_cli", SCRIPTS / "swarms.py")
 __all__ = ["ROOT", "script", "swarms", "target"]
+
+
+def approved_item(task, target="framework", mode="1", draft=None, repo="code"):
+    """A task after the four seats approved its spec, before the text gate."""
+    council = swarms.council
+    (task / "spec.md").write_text("Fix lookup", encoding="utf-8")
+    item = dict(item=task.name, target=target, owner="astra", source="lead", repo=repo, mode=mode,
+                ask=False, triggers=[], changes={}, decisions=[], runs=[])
+    if mode.isdigit():
+        item["number"] = int(mode)
+    rev = council.revision(task, item)
+    for seat, models in council.MODELS.items():
+        item["runs"].append(dict(seat=seat, round=1, model=models[0], verdict="APPROVE",
+                                 revision=rev, blocker=False, reply="APPROVE"))
+    if draft:
+        item["decisions"].append(dict(kind="issue", result="approve", revision=council.digest(council.read(draft))))
+    council.write(task, item)

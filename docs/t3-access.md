@@ -1,0 +1,158 @@
+# T3 access from a separate client
+
+[Issue #90](https://github.com/Kpeguero16/skills/issues/90) leaves #91 in
+`needs-info`. On Windows and macOS a separate client could list two empty projects by
+path. We still need to find known threads across machines, reopen them and
+classify questions safely. [The spec](https://github.com/Kpeguero16/skills/issues/89)
+also requires the #95 baseline. Khalil accepted [ADR-0002](adr/0002-board-hosting-and-card-identity.md)
+for #97. This investigation grants no rollout approval.
+
+## Repeat the Windows check
+
+On 2026-12-22 I used Python 3.12 and the standalone Windows executable from
+[the T3 CLI package](https://www.npmjs.com/package/t3/v/0.1.9). The installed
+desktop executable reported 0.1.9.0. The probe needs permission to execute
+the binary, write a temporary directory and bind loopback. The Windows
+sandbox denied access to new temporary directories, so I ran it outside
+that sandbox as the local user. No pairing, provider credentials, agent
+session API or custom bridge was needed.
+
+With Node installed, run these commands in PowerShell from the repo root.
+The first command installs the pinned runtime in the npm launcher's cache.
+
+```powershell
+npx.cmd --yes t3@0.1.9 --help
+$cli = "$HOME/.t3/runtime/versions/0.1.9/t3.exe"
+& $cli thread --help
+& $cli thread list --help
+& $cli thread start --help
+python3 scripts/t3_access.py $cli
+```
+
+Use the standalone binary, since the probe gives each run a fresh home and
+an empty PATH. The Windows check passed with the original probe at
+`854b020` and again with the first-add retry on Python 3.12.10 and T3 0.1.9.
+
+## Repeat the macOS check
+
+The remote agent tested the probe on macOS 27.2.1
+arm64 with Node 24.5.0, npm 11.18.0 and Python 3.14.7. It used a temporary
+HOME and npm cache. To repeat the latest run, copy
+`scripts/t3_access.py` to `probe.py` in a temporary
+directory. In a subshell with HOME and npm_config_cache set to fresh
+directories, run the following commands there.
+
+```sh
+npx --yes t3@0.1.9 --help
+cli="$HOME/.t3/runtime/versions/0.1.9/t3"
+"$cli" --version
+python3 -B probe.py "$cli"
+```
+
+The binary reported 0.1.9. At `854b020` the first add failed once for
+an unknown reason. At `764d5cd` the server sometimes accepted TCP
+connections before the CLI could add a project. The first add exited 78
+with an ownership error. With the retry below, the remote agent reported
+three consecutive passes in the same environment. A separate instrumented
+run confirmed that the probe retried the first add.
+
+## What the probe checks
+
+The probe starts `t3 serve` on 127.0.0.1 with a temporary base directory.
+Separate CLI processes use that same directory. They add empty directories
+a and b with `project add`, then run `thread list --project PATH --json`
+twice per project. Finally `thread show probe-90-missing --json` tries an
+invented ID. The probe discards raw output and stops the server on exit.
+A startup attempt with port 0 exited early. The probe now selects a free
+port. At `854b020` it waited three seconds and checked whether the process
+was still running. The revised probe waits up to 20 seconds for a loopback
+connection while checking for early exit. A listening port alone cannot
+prove that T3 can add a project. Only the first add can retry. It must
+exit 78 and print both `ServerAlreadyRunningError: A T3 Code server already owns`
+and `server-owner.sqlite is the ownership lock` on stdout. The probe waits
+100 ms between attempts while the server runs. All attempts share the
+first add's 20-second deadline.
+It exits zero only for the following sequence.
+
+```text
+a added
+b added
+a empty
+b empty
+a empty
+b empty
+missing thread show exit 1
+```
+
+| Observation | Windows | macOS |
+| --- | --- | --- |
+| Add a and b | Pass, both commands exited 0 | Pass, both succeeded in three consecutive runs with the revised probe |
+| List by path | Pass, both returned [] | Pass, both returned [] |
+| Repeat in fresh client processes | Pass, both returned [] again | Pass, both returned [] again |
+| Read an absent thread | Failed as expected, exit 1 | Failed as expected, exit 1 |
+
+Exit 1 alone gives no reason for the failed read.
+
+## What remains unproven
+
+The CLI listed only `list`, `start`, `send` and `show` under `thread`.
+List help exposed no cursor. Start requires a message for an agent.
+I had no authorized populated fixtures and did not start a provider,
+contact a live project or answer a prompt. Help describes this CLI version
+only. It cannot establish what another interface supports.
+
+Each row below gives a separate check to run on both machines in a dedicated
+test environment. Use only synthetic records and test accounts. Keep IDs,
+messages and credentials out of the report.
+
+| Operation and next check | Windows | macOS |
+| --- | --- | --- |
+| Find seeded threads in two projects on both hosts | Untested | Untested |
+| Force a second page and recover the last seed | Untested | Untested |
+| Compare environment IDs after reconnect | Untested | Untested |
+| Compare project IDs after reconnect | Untested | Untested |
+| Compare thread IDs after reconnect | Untested | Untested |
+| Open a saved link and verify the original seed | Untested | Untested |
+| Read a pending ordinary question and its request ID | Untested | Untested |
+| Separate it from a synthetic gate on the same mechanism | Untested | Untested |
+| Answer only the classified ordinary request by ID | Untested | Untested |
+| Observe resolution on a fresh read | Untested | Untested |
+| Replay the stale request ID and verify rejection | Untested | Untested |
+| Detect a known permission separately and leave it pending | Untested | Untested |
+| Send a unique marker to a busy test thread and observe queue acceptance | Untested | Untested |
+| Verify receipt in the intended thread alone | Untested | Untested |
+| Verify a matching worker response | Untested | Untested |
+| Drop the acknowledgement and count copies before any retry | Untested | Untested |
+| Compare due times with starts within ten minutes | Untested | Untested |
+| Omit a start with complete history and detect the miss | Untested | Untested |
+| Deny history access and verify unknown status | Untested | Untested |
+| Compare an agent reply with a test owner's identical reply | Untested | Untested |
+| Verify a separate decision store accepts the test owner | Untested | Untested |
+| Verify the same store rejects an agent | Untested | Untested |
+| Reserve an enforceable maximum before launch | Untested | Untested |
+| Reconcile measured parent spend with billing | Untested | Untested |
+| Reconcile proof worker charges separately | Untested | Untested |
+| Reconcile each retry separately | Untested | Untested |
+| Reconcile Sol charges separately | Untested | Untested |
+| Count every child start against an independent launch log | Untested | Untested |
+| Time out the caller while a worker keeps running | Untested | Untested |
+| Stop that worker at its deadline | Untested | Untested |
+| Confirm termination independently after reconnect | Untested | Untested |
+
+## Consequences
+
+Keep each affected feature in `needs-info` until a check passes or the
+owner changes scope. All proposed fallbacks below remain untested.
+
+- #91 and later work need discovery and links. Keep inline replies off.
+  Handle gates and ambiguous questions in T3. Show permission status as
+  unavailable even when the ordinary queue is empty. Offer links once verified.
+- Hold #91 follow-ups and #92 group sends. Treat uncertain delivery as
+  unknown and reconcile before retrying.
+- Show schedule history as unknown in #91. Hold automatic catch-up in #93
+  and #94 pending verified history or an independent schedule log.
+- Disable #92 outage exceptions and #94 board approvals. Keep the existing
+  manual gate. An agent's account of a reply cannot authenticate the owner.
+- Claim no monetary cap for #93 or #94. Count and duration limits require
+  explicit selection and proof of child accounting and termination.
+  Hold unattended starts. A caller timeout proves neither shutdown nor spend.

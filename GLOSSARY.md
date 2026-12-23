@@ -73,8 +73,22 @@ The written statement of an item's proven problem, the exact change, its limits 
 _Avoid_: brief, plan, handoff
 
 **Direction gate**:
-Khalil's approval of an item spec and its issue text. Coding starts only after it.
-_Avoid_: issue approval, spec approval, gate 1
+Approval of the current direction revision before coding or opening an issue. Four approvals or Khalil's decision on a qualifying split pass it. Escalations also need his approval.
+
+**Council**:
+Four independent reviewers who judge an item's direction.
+
+**Seat**:
+One review assignment, Proof, Kye's seat, Minimalist or Portfolio. Sol names a model.
+
+**Direction revision**:
+The hash of the whole spec and item facts, including target, base and estimated lines. Recording a new issue's number leaves it unchanged. The issue text revision hashes the draft separately.
+
+**Council record**:
+The item file, dispatches, saved verdicts and Khalil's decisions in the task folder.
+
+**Escalation**:
+A separate request for Khalil to approve a direction after council review because of cost, risk or an explicit request.
 
 **Text gate**:
 Khalil's approval of a PR's exact title and body. Posting happens only after it.

@@ -670,6 +670,8 @@ class PublishFlow(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.task = Path(self.tmp.name) / "task"
         self.task.mkdir()
+        from _load import approved_item
+        approved_item(self.task)
         files = {
             "pr_title.txt": "[FEAT][X.arun][Add an awaitable entry point]\n",
             "pr_body.md": "Labels: enhancement, ai-generated\n\nCloses #1.\n\nDocs: {{docs.url}}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n",
@@ -810,6 +812,74 @@ class PublishFlow(unittest.TestCase):
         swarms.gh = answer
         return swarms.publish_checks(FW, self.task, swarms.load_manifest(self.task, FW)[0], on)
 
+    def test_migration_skips_missing_manifest_and_marks_valid_task(self):
+        import contextlib
+        import io
+
+        self.approve()
+        item = self.task / "item.json"
+        item.unlink()
+        root = self.task.parent
+        (root / "approved.sha256").touch()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            swarms.main(["council", "migrate", str(root)])
+        self.assertIn(f"Skipped {root}, missing publish.json", out.getvalue())
+        self.assertFalse((root / "item.json").exists())
+        self.assertTrue(json.loads(item.read_text())["legacy"])
+
+    def test_recorded_issue_and_migration(self):
+        self.approve()
+        item = self.task / "item.json"
+        item.unlink()
+        self.assertTrue(any("item.json" in line for line in self.checks()))
+        swarms.main(["council", "migrate", str(self.task)])
+        self.assertFalse([line for line in self.checks() if line.startswith("FAIL")])
+        self.manifest["prs"][0]["head"] = "Kpeguero16:other"
+        (self.task / "publish.json").write_text(json.dumps(self.manifest))
+        with self.assertRaisesRegex(SystemExit, "legacy"):
+            self.approve()
+
+    def test_legacy_pr_thread_never_opens_a_companion(self):
+        self.approve()
+        (self.task / "item.json").unlink()
+        swarms.gh = lambda *args, **kwargs: {"state": "OPEN", "author": {"login": "Kpeguero16"}}
+        swarms.main(["council", "legacy", str(self.task), "42", "--target", "framework"])
+        self.checks()
+        with mock.patch.object(swarms, "gh", wraps=swarms.gh) as fake:
+            self.assertEqual(swarms.main(["publish", "post", str(self.task), "--target", "framework"]), 1)
+            self.assertFalse(any(c.args[:2] == ("pr", "create") for c in fake.call_args_list))
+
+    def test_missing_issue_and_wrong_framework_docs(self):
+        self.approve()
+        (self.task / "docs_body.md").write_text("kyegomez/swarms#2")
+        self.assertTrue(any("doesn't name kyegomez/swarms#1" in line for line in self.checks()))
+        from _load import approved_item
+        approved_item(self.task, mode="new")
+        with self.assertRaisesRegex(SystemExit, "missing recorded issue"):
+            self.approve()
+        self.assertTrue(any("missing recorded issue" in line for line in self.checks()))
+
+    def test_every_framework_docs_body_names_only_the_recorded_issue(self):
+        docs = self.manifest["prs"][1]
+        docs["relabel_body"] = "docs_relabel.md"
+        (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest))
+        (self.task / "docs_body.md").write_text("kyegomez/swarms#1 and https://github.com/kyegomez/swarms/issues/2")
+        (self.task / "docs_relabel.md").write_text("No issue")
+        lines = self.checks()
+        for name in ("docs_body.md", "docs_relabel.md"):
+            self.assertTrue(any(name in line and "kyegomez/swarms#1" in line for line in lines), lines)
+
+    def test_recorded_issue_controls_every_body(self):
+        self.approve()
+        for link in ("Closes", "Part of", "Part of #1. Closes"):
+            for name in ("pr_body.md", "pr_body_relabel.md"):
+                (self.task / name).write_text(f"{link} #2.")
+            self.assertTrue(any("recorded issue #1" in line for line in self.checks()))
+        (self.task / "spec.md").write_text("new direction")
+        with self.assertRaisesRegex(SystemExit, "proof"):
+            self.approve()
+        self.assertEqual(swarms.main(["publish", "post", str(self.task)]), 1)
+
     def test_checks_pass_on_approved_text(self):
         self.approve()
         lines = self.checks()
@@ -921,14 +991,20 @@ class PublishFlow(unittest.TestCase):
         swarms.gh = lambda *args, **kwargs: calls.append(args) or (mine if args[1] == "list" else "https://x/issues/7\n")
         draft = self.task / "1-x.issue.md"
         draft.write_text("# [BUG][X.run][Drops img]\n\nSee <the input>.\n", encoding="utf-8")
+        from _load import approved_item
+        approved_item(self.task, mode="new", draft=draft)
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 1)
         draft.write_text("# [BUG][X.run][Drops img]\n\nIt needs a 🤖 Generated with line.\n", encoding="utf-8")
+        approved_item(self.task, mode="new", draft=draft)
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 1)
         self.assertEqual(calls, [])
         draft.write_text("# [BUG][X.run][Drops img]\n\nIt drops img.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
+        approved_item(self.task, mode="new", draft=draft)
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 0)
         self.assertEqual(calls[-1][:6], ("issue", "create", "--repo", FW.code.repo, "--title", "[BUG][X.run][Drops img]"))
-        mine.append({"title": "[BUG][X.run][Drops img]", "url": "u"})
+        approved_item(self.task, mode="new", draft=draft)
+        mine.append({"title": "[BUG][X.run][Drops img]", "url": "x/issues/7",
+                     "body": draft.read_text(encoding="utf-8").partition("\n")[2].strip()})
         swarms.main(["open-issue", str(draft)])
         self.assertEqual([c[1] for c in calls], ["list", "create", "list"])
 
