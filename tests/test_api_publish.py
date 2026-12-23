@@ -175,6 +175,17 @@ class ApiPublish(unittest.TestCase):
         self.manifest["prs"][1:] = [{"id": "docs", "repo": API_DOCS, "head": "Kpeguero16:docs/log-500", "sha": "a" * 40,
                                      "title": "docs_title.txt", "body": "docs_body.md"}]
 
+    def test_named_api_pr_must_link_the_recorded_issue(self):
+        self.add_docs_pr(opening=f"Docs for {API}#1203. Merge after it.")
+
+        class WrongIssue(FakeGh):
+            def __call__(self, *args, **kwargs):
+                if args[:2] == ("pr", "view"):
+                    return {"body": "Closes #1173", "state": "OPEN"}
+                return super().__call__(*args, **kwargs)
+
+        self.assertTrue(any("recorded issue #1172" in line for line in self.check(WrongIssue(PR_1185["files"]))))
+
     def test_a_docs_pr_goes_with_the_api_pr_and_the_body_links_it(self):
         self.add_docs_pr()
         lines = self.check()
@@ -288,6 +299,13 @@ class ApiPublish(unittest.TestCase):
 
         self.assertIn(f"PASS [api] already posted from the approved head as {opened['url']}; post resumes after it",
                       self.check(fake=Stopped(PR_1185["files"])))
+        (self.task / "spec.md").write_text("changed direction")
+        stale = Stopped(PR_1185["files"])
+        with mock.patch.object(swarms, "gh", stale), contextlib.redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(swarms.main(["publish", "post", str(self.task), "--target", "api"]), 1)
+            self.assertIn("proof", report.getvalue())
+        self.assertFalse(any(c[:2] == ("pr", "create") for c in stale.calls))
+        self.approve()
         fake, out = Stopped(), io.StringIO()
         with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
             m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])

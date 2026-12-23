@@ -36,6 +36,7 @@ The tasks root is a clone of the private repo `Kpeguero16/swarms-tasks`, one per
 | --- | --- | --- |
 | `pr-status/<date>.md` | `swarms-status` | The verdicts, with the raw facts in `<date>.json` |
 | `daily-opportunities/<date>.md` | `swarms-picks` | The day's report, and `<date>-watch-<HHMM>.md` for each issue watch |
+| `meeting-YYYY-MM-DD.md` | `swarms-picks` | Kye's requests and priority changes for the Eastern date, or a note that no meeting occurred or the lookup failed |
 | `leads/<date>/` | `swarms-picks` | One lead per item, and fuzz and bench scripts |
 | `<slug>/` | `swarms-own` | The council record in item.json, the item spec, the issue draft, the PR text, `publish.json`, the approval hash, `evidence/`, and `DROPPED.md` when the thread drops the item |
 | `ledger/<machine>.tsv` | `swarms-tools` | This machine's ledger rows. Reads take the union of every machine's file |

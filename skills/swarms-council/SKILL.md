@@ -22,7 +22,7 @@ Common brief
 
 > Judge independently. No edits, posts or delegation. Echo the header exactly on line one. On line two write APPROVE or CHANGES. Each finding gets one line starting with blocker, should or nit and must cite file:line or a command in backticks. Use lines starting with note for context. On a rerun mark each of your earlier findings resolved or still open in notes. Repeat every open finding at its severity. Only you can resolve your findings.
 
-Save each full reply outside the seat inputs and run `python3 $T council save D <reply-file>`. Nits alone count as approval. Answer objections with evidence or edit the spec. Adopt a smaller alternative or refute it with file and line. Give each returning seat its own prior findings and answers. On an unchanged spec rerun only seats with open blockers or shoulds. After a spec edit run all four on the next revision. Record the cumulative changes with `python3 $T council update D --changes "<one line>"`. Use `python3 $T council status D` for revisions and the council line.
+Save each full reply outside the seat inputs and run `python3 $T council save D <reply-file>`. Nits alone count as approval. Answer objections with evidence or edit the spec. Adopt a smaller alternative or refute it with file and line. Give each returning seat its own prior findings and answers. On an unchanged spec rerun only seats with open blockers or shoulds. After a spec edit run all four on the next revision. Start at round one for a rework or a new trigger after approval. A requested revision uses the next round number. Record the cumulative changes with `python3 $T council update D --changes "<one line>"`. Use `python3 $T council status D` for revisions and the council line.
 
 ## Decisions
 

@@ -11,7 +11,8 @@ MODELS = {"proof": ("sol", "hydrogen"), "kye": ("opus", "sonnet"),
 def parser(sub, command):
     p = sub.add_parser("council", help="record and check direction in a task folder")
     p.set_defaults(func=command)
-    p.add_argument("action", choices=["init", "dispatch", "save", "check", "update", "status", "decide", "retry", "legacy", "migrate"])
+    p.add_argument("action", choices=["init", "dispatch", "save", "check", "update", "status",
+                                      "decide", "retry", "legacy", "migrate"])
     p.add_argument("task", type=Path)
     p.add_argument("args", nargs="*")
     p.add_argument("--source")
@@ -66,27 +67,32 @@ def latest(item, rev):
 def dispatch(item, rev, seat, number, model):
     require(seat in MODELS and model in MODELS[seat] and model != item["owner"], f"invalid model for {seat}")
     previous = latest(item, rev).get(seat)
-    if previous and "reply" not in previous:
-        require(False, "pending dispatch, use retry")
+    require(not previous or "reply" in previous, "pending dispatch, use retry")
     runs = item["runs"]
     last = runs[-1] if runs else {}
     current = last.get("round", 0)
     ruling = number == "ruling"
     if ruling:
         require(current == 3 and previous and previous["round"] == 3 and previous.get("blocker")
-                and not previous["ruling"], "only a new round 3 blocker gets a ruling")
+                and not previous["ruling"] and not previous["standing"], "only a new round 3 blocker gets a ruling")
         n = 3
     else:
         require(number.isdecimal(), "invalid round")
         n = int(number)
         if last.get("revision") != rev:
-            require(n == current + 1, "new revision needs the next round")
+            prior = last.get("revision")
+            if current and n == 1:
+                # Rework or a trigger discovered during coding starts a fresh council.
+                check(dict(item, ask=False, triggers=[]), prior)
+            else:
+                require(n == current + 1, "new revision needs the next round")
             if n > 3:
-                require(answer(item, "split", last["revision"]) == "change", "revision needs Khalil's change request")
+                require(answer(item, "split", prior) == "change" or answer(item, "escalation", prior) == "change",
+                        "revision needs Khalil's change request")
         else:
             require(n in (current, current + 1) and n <= max(3, current), "invalid round")
             if n > current:
-                require(complete(latest(item, rev)), "missing seat")
+                require(round_finished(latest(item, rev)), "missing seat")
             if previous:
                 require(previous["round"] < n and previous.get("verdict") == "CHANGES",
                         "only seats with open findings rerun")
@@ -138,8 +144,15 @@ def complete(votes):
     return len(votes) == len(MODELS) and all("verdict" in v for v in votes.values())
 
 
+def round_finished(votes):
+    if not complete(votes):
+        return False
+    current = max(v["round"] for v in votes.values())
+    return all(v["round"] == current or v["verdict"] == "APPROVE" for v in votes.values())
+
+
 def split(votes):
-    return (complete(votes) and max(v["round"] for v in votes.values()) >= 3
+    return (round_finished(votes) and max(v["round"] for v in votes.values()) >= 3
             and not any(v["blocker"] for v in votes.values())
             and any(v["verdict"] == "CHANGES" for v in votes.values()))
 
@@ -179,7 +192,8 @@ def decide(a, item, rev):
     require(kind in ("split", "escalation", "issue") and result in ("approve", "change", "drop"), "bad decision")
     votes = latest(item, rev)
     if kind == "split":
-        last_blocker = complete(votes) and any(v["round"] == 3 and v["blocker"] and not v["standing"]
+        require(answer(item, kind, rev) != "change", "revise the spec first")
+        last_blocker = round_finished(votes) and any(v["round"] == 3 and v["blocker"] and not v["standing"]
                                                for v in votes.values())
         require(split(votes) or (last_blocker and result != "approve"), "not a qualifying split")
     else:
@@ -204,7 +218,12 @@ def run(a):
         require(a.source and a.owner and a.issue, "give --source --owner --issue")
         if (task / "item.json").exists():
             require("legacy" in load(task), "item already exists")
-        item = dict(item=task.name, target=a.t.name, source=a.source, owner=a.owner.lower(),
+        owner = a.owner.strip().lower()
+        for family in sorted({model for pair in MODELS.values() for model in pair}):
+            if re.search(rf"\b{family}\b", owner):
+                owner = family
+                break
+        item = dict(item=task.resolve().name, target=a.t.name, source=a.source, owner=owner,
                     repo=a.repo, mode=a.issue, runs=[], decisions=[], ask=a.ask_me, triggers=a.trigger or [], changes={})
         if a.issue not in ("new", "security"):
             require(re.fullmatch("[1-9][0-9]*", a.issue), "invalid issue")

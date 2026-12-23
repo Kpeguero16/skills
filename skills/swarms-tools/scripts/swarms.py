@@ -2993,14 +2993,18 @@ def render(text: str, posted: dict[str, dict], pending: str = "(linked in a mome
     return REF.sub(sub, text)
 
 
+def issue_pattern(t: Target) -> re.Pattern:
+    words = "|".join(re.escape(w).replace("\\ ", r"\s+") for w in t.issue_link)
+    return re.compile(rf"(?i)\b(?:{words})\s+#(\d+)\b")
+
+
 def issue_ref(t: Target, text: str) -> re.Match | None:
     """The body's link to its issue, in one of the profile's `issue_link` words and, when the profile sets
     `issue_link_lines`, within that many first non-blank lines."""
-    words = "|".join(re.escape(w).replace("\\ ", r"\s+") for w in t.issue_link)
     lines = t.issue_link_lines
     if lines:
         text = "\n".join([line for line in text.splitlines() if line.strip()][:lines])
-    return re.search(rf"(?i)\b(?:{words})\s+#(\d+)", text)
+    return issue_pattern(t).search(text)
 
 
 # The API's PR template puts a `Docs:` line under "## Docs". It links the docs PR, or says no docs change is needed.
@@ -3130,10 +3134,11 @@ def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) ->
     code = t.code.repo
     for pr in (p for p in m["prs"] if p["repo"] == code):
         for name in texts(pr)[1:]:
-            found = issue_ref(t, strip_code(read(name)))
+            body = strip_code(read(name))
+            found = issue_ref(t, body)
             where = f" in its first {t.issue_link_lines} lines" if t.issue_link_lines else ""
             if found:
-                numbers.add(int(found.group(1)))
+                numbers.update(map(int, issue_pattern(t).findall(body)))
             else:
                 lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
                              "or Part of #N for one PR of a split")
@@ -3148,8 +3153,8 @@ def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) ->
                 match = re.match(rf"Docs for {re.escape(code)}#(\d+)\.", read(pr["body"]).lstrip())
                 if match:
                     body = gh("pr", "view", match[1], "--repo", code, "--json", "body").get("body") or ""
-                    ref = issue_ref(t, strip_code(body))
-                    if not ref or ref[1] != str(recorded):
+                    body = strip_code(body)
+                    if not issue_ref(t, body) or set(issue_pattern(t).findall(body)) != {str(recorded)}:
                         lines.append(f"FAIL code PR #{match[1]} must name recorded issue #{recorded}")
     if len(numbers) > 1:
         return lines + [f"FAIL the {t.code.label} bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
@@ -4458,13 +4463,20 @@ def approval_changes(task, m):
 
 def cmd_council(a):
     if a.action == "migrate":
+        council.require(a.task.is_dir(), "give an existing tasks root")
+        conflicts = []
         for approval in a.task.rglob("approved.sha256"):
             task = approval.parent
             m, t = load_manifest(task, a.t, a.target_given)
             if (m.get("approval") or {}).get("answer") and not approval_changes(task, m):
-                mark_legacy(task, t, manifest_prs(m))
+                try:
+                    mark_legacy(task, t, manifest_prs(m))
+                except SystemExit as conflict:
+                    conflicts.append(str(conflict))
             else:
                 print(f"Skipped {task}, invalid approval")
+        if conflicts:
+            raise SystemExit("\n".join(conflicts))
     elif a.action == "legacy":
         council.require(len(a.args) == 1 and a.args[0].isdigit(), "give PR number")
         repo = a.t.repo_for(a.repo).repo
@@ -4580,22 +4592,21 @@ def cmd_rules(a):
     return 0
 
 
-def draft_problems(t: Target, draft: Path) -> list[str]:
+def draft_problems(t: Target, text: str) -> list[str]:
     """What keeps an issue draft from opening: a placeholder, or a disclosure line the target refuses."""
-    text = draft.read_text(encoding="utf-8")
     holes = sorted(set(PLACEHOLDER.findall(strip_code(text))))
     return [p for p in (disclosure_problem(t, text, line_start=True),
                         holes and f"still has placeholders: {' '.join(holes)}") if p]
 
 
-def open_draft(t: Target, draft: Path, repo: str, labels: list[str]) -> tuple[list[str], str]:
+def open_draft(t: Target, text: str, repo: str, labels: list[str]) -> tuple[list[str], str]:
     """Check an issue draft and open it on `repo`, unless I have an open issue with its title there.
     Returns (problems, "OPENED <url>" or "EXISTS <url>"); with problems, nothing is opened."""
     # A draft holds the title on its first line, after an optional "# ", then the body.
-    title, _, body = draft.read_text(encoding="utf-8").partition("\n")
+    title, _, body = text.partition("\n")
     title, body = title.removeprefix("# ").strip(), body.strip() + "\n"
     fails = ([] if title.startswith("[") else ["the first line must be the [TYPE][Symbol][Description] title"]) \
-        + draft_problems(t, draft)
+        + draft_problems(t, text)
     if labels and fails == []:
         # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
         if not can_label(repo):
@@ -4628,9 +4639,10 @@ def cmd_open_issue(a):
     council.require(item.get("mode") == "new" and not item.get("number") and item["repo"] == a.repo,
                     "item needs no new issue in this repo")
     council.check(item, council.revision(task, item))
-    revision = council.digest(council.read(draft))
+    text = council.read(draft)
+    revision = council.digest(text)
     council.require(council.answer(item, "issue", revision) == "approve", f"missing issue approval on {revision}")
-    fails, done = open_draft(t, draft, t.repo_for(a.repo).repo, a.label or [])
+    fails, done = open_draft(t, text, t.repo_for(a.repo).repo, a.label or [])
     if not fails:
         item.update(number=int(done.rstrip("/").rsplit("/", 1)[1]), opened=revision)
         council.write(task, item)

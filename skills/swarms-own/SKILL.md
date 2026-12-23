@@ -1,6 +1,6 @@
 ---
 name: swarms-own
-description: Take one swarms lead or PR from start to ready for Kye. The thread proves the problem, writes an item spec and runs swarms-council before coding and asks Khalil at the text gate for his approval of the exact PR text before it posts. "Own it, full stop" and "own it, full send" run the same flow. Use when the user says "own it", as "own it, full stop" or "own it, full send", with a lead path from tasks/leads or a PR number.
+description: Take one swarms lead or PR from start to ready for Kye. The thread proves the problem, writes an item spec and runs swarms-council before coding. Khalil approves the exact PR text at the text gate. "Own it, full stop" and "own it, full send" run the same flow. Use when the user says "own it", as "own it, full stop" or "own it, full send", with a lead path from tasks/leads or a PR number.
 ---
 
 # Own it

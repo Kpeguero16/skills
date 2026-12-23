@@ -21,7 +21,9 @@ class Council(unittest.TestCase):
         self.spec.write_text("Issue: new\nFix lookup")
         self.draft = self.task / "issue.md"
         self.draft.write_text("[FIX][lookup][Fails]\nBroken lookup")
-        self.gh = self.enterContext(patch.object(swarms, "gh"))
+        fake = patch.object(swarms, "gh")
+        self.gh = fake.start()
+        self.addCleanup(fake.stop)
         self.init()
 
     def cli(self, *args, fail=None):
@@ -155,7 +157,7 @@ class Council(unittest.TestCase):
 
     def test_ask_me_and_model_conflict(self):
         (self.task / "item.json").unlink()
-        self.init("--ask-me", owner="sol")
+        self.init("--ask-me", owner="GPT Sol")
         self.dispatch("proof", fail="model")
         self.decision("escalation", fail="proof")
         self.save(self.dispatch("proof", model="hydrogen"))
@@ -166,9 +168,6 @@ class Council(unittest.TestCase):
         self.council("check")
         self.council("check", "--push", fail="issue")
         self.spec.write_text("revise")
-        self.approve_with_fallback()
-
-    def approve_with_fallback(self):
         for seat in SEATS:
             self.save(self.dispatch(seat, 2, "hydrogen" if seat == "proof" else None))
         self.council("check", fail="escalation")
@@ -184,3 +183,50 @@ class Council(unittest.TestCase):
         header = self.council("retry", "kye", "sonnet")
         self.save(header)
         self.council("check", fail="proof")
+
+    def test_a_split_cannot_skip_an_open_seat_in_the_last_round(self):
+        objection = "CHANGES\nshould x.py:1 smaller change"
+        self.approve(kye=objection, proof=objection)
+        for seat in ("kye", "proof"):
+            self.save(self.dispatch(seat, 2), objection)
+        self.save(self.dispatch("proof", 3), objection)
+        self.decision("split", fail="split")
+        self.save(self.dispatch("kye", 3))
+        self.decision("split", "drop")
+        self.council("check", fail="drop")
+
+    def test_after_three_rounds_a_new_escalation_starts_fresh(self):
+        for n in (1, 2, 3):
+            self.spec.write_text(str(n))
+            self.approve(n)
+        self.council("update", "--trigger", "size")
+        self.spec.write_text("larger change")
+        self.approve()
+        self.council("check", fail="escalation")
+
+    def test_question_must_show_revision(self):
+        self.approve()
+        q = self.task / "question"
+        q.write_text(self.draft.read_text())
+        self.council("decide", "issue", "approve", "--question", q, "--answer", "yes", fail="revision")
+
+    def test_requested_revision_drops_a_blocker_or_returns_a_split(self):
+        objection = "CHANGES\nshould x.py:1 smaller"
+        self.approve(proof=objection)
+        for n in (2, 3):
+            self.save(self.dispatch("proof", n), objection)
+        self.decision("split", "change")
+        self.spec.write_text("first request")
+        self.approve(4, proof=objection)
+        self.council("check", fail="proof")
+        self.decision("split", "change")
+        self.spec.write_text("second request")
+        self.approve(5, kye="CHANGES\nblocker x.py:2 broken")
+        self.decision("split", fail="split")
+        self.council("check", fail="drop")
+
+    def test_cannot_create_a_verdict_or_cite_an_unsupported_claim(self):
+        self.save("no dispatch", fail="dispatch")
+        header = self.dispatch("portfolio")
+        self.save(header, "CHANGES\nshould duplicate", fail="command")
+        self.save(header, "CHANGES", fail="findings")

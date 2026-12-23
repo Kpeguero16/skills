@@ -824,9 +824,29 @@ class PublishFlow(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "legacy"):
             self.approve()
 
+    def test_legacy_pr_thread_never_opens_a_companion(self):
+        self.approve()
+        (self.task / "item.json").unlink()
+        swarms.gh = lambda *args, **kwargs: {"state": "OPEN", "author": {"login": "Kpeguero16"}}
+        swarms.main(["council", "legacy", str(self.task), "42", "--target", "framework"])
+        self.checks()
+        with mock.patch.object(swarms, "gh", wraps=swarms.gh) as fake:
+            self.assertEqual(swarms.main(["publish", "post", str(self.task), "--target", "framework"]), 1)
+            self.assertFalse(any(c.args[:2] == ("pr", "create") for c in fake.call_args_list))
+
+    def test_missing_issue_and_wrong_framework_docs(self):
+        self.approve()
+        (self.task / "docs_body.md").write_text("kyegomez/swarms#2")
+        self.assertTrue(any("doesn't name kyegomez/swarms#1" in line for line in self.checks()))
+        from _load import approved_item
+        approved_item(self.task, mode="new")
+        with self.assertRaisesRegex(SystemExit, "missing recorded issue"):
+            self.approve()
+        self.assertTrue(any("missing recorded issue" in line for line in self.checks()))
+
     def test_recorded_issue_controls_every_body(self):
         self.approve()
-        for link in ("Closes", "Part of"):
+        for link in ("Closes", "Part of", "Part of #1. Closes"):
             for name in ("pr_body.md", "pr_body_relabel.md"):
                 (self.task / name).write_text(f"{link} #2.")
             self.assertTrue(any("recorded issue #1" in line for line in self.checks()))
