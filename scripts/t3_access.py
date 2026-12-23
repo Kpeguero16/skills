@@ -4,11 +4,28 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def probe(cli):
+def wait_for_server(server, port, timeout):
+    deadline = time.monotonic() + timeout
+    while server.poll() is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "server readiness timed out"
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=min(0.25, remaining)):
+                if server.poll() is None:
+                    return None
+                break
+        except OSError:
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+    return "server failed"
+
+
+def probe(cli, startup_timeout=20):
     with TemporaryDirectory() as home:
         base = str(Path(home) / "data")
         env = {k: home for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR")}
@@ -22,9 +39,9 @@ def probe(cli):
         with subprocess.Popen([*cli, "serve", "--host", "127.0.0.1", "--port", port,
                                "--base-dir", base], stdout=subprocess.DEVNULL, **options) as server:
             try:
-                server.wait(timeout=3)
-                return ["server failed"]
-            except subprocess.TimeoutExpired:
+                error = wait_for_server(server, port, startup_timeout)
+                if error:
+                    return [error]
                 results = []
                 for action in ("add", "list", "list"):
                     for name in ("a", "b"):
@@ -57,4 +74,13 @@ def probe(cli):
 
 
 if __name__ == "__main__":
-    print(*probe([str(Path(sys.argv[1]).resolve())]), sep="\n")
+    if len(sys.argv) != 2:
+        sys.exit("usage: t3_access.py PATH_TO_T3")
+    try:
+        results = probe([str(Path(sys.argv[1]).resolve())])
+    except subprocess.TimeoutExpired:
+        sys.exit("client timed out")
+    except OSError:
+        sys.exit("probe failed")
+    print(*results, sep="\n")
+    sys.exit(0 if results[-1] == "missing thread show exit 1" else 1)
