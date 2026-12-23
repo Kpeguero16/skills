@@ -20,6 +20,7 @@ Posts one PR, or a code PR with its docs PR, to any target, whose exact text I a
 | `pr_title.txt`, `pr_body.md` | The approved text |
 | `pr_body_relabel.md` | The same body with one real wording change, used once if the labeler's AI label doesn't appear. Only for a target whose profile has one (`labels.ai`) |
 | `docs_title.txt`, `docs_body.md` | The docs PR's text, when there is one |
+| `item.json` | Current council record with the issue number or security exemption, or the exact legacy PRs |
 | `text-gate.md` | The text gate question I answered, copied in by `publish approve` |
 | `approved.sha256` | Written by `publish approve` when I approve |
 
