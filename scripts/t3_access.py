@@ -9,6 +9,17 @@ from urllib.parse import unquote
 from uuid import uuid4
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
+
+
+class ThreadIdentity(NamedTuple):
+    project_id: str
+    thread_id: str
+    link: str
+
+
+class Report(list):
+    success = False
 
 
 def wait_for_server(server, port, timeout):
@@ -29,7 +40,7 @@ def wait_for_server(server, port, timeout):
 
 def populated(client, projects):
     """Check only records tied to this run's add and failed start results."""
-    results = []
+    results = Report()
     threads = {}
     expected = {path: [uuid4().hex] for path in projects}
 
@@ -40,11 +51,11 @@ def populated(client, projects):
         return data
 
     def identity(row):
-        return row["projectId"], row["threadId"], row["link"]
+        return ThreadIdentity(row["projectId"], row["threadId"], row["link"])
 
     def verify(path, data=None):
         if data is None:
-            data = read("show", threads[path][1], "--messages", "100")
+            data = read("show", threads[path].thread_id, "--messages", "100")
         if identity(data["thread"]) != threads[path]:
             raise ValueError
         actual = [message["text"] for message in data["messages"] if message["role"] == "user"]
@@ -60,23 +71,23 @@ def populated(client, projects):
                     not start["error"].startswith("Failed to open codex provider session")):
                 raise ValueError
             row, = read("list", "--project", path)
-            pid, tid, link = identity(row)
-            prefix, environment, encoded = link.rsplit("/", 2)
-            if (not project or pid != project or not tid or tid != start["threadId"]
+            thread = identity(row)
+            prefix, environment, encoded = thread.link.rsplit("/", 2)
+            if (not project or thread.project_id != project or not thread.thread_id
+                    or thread.thread_id != start["threadId"]
                     or row["providerInstanceId"] != "codex" or row["model"] != "probe-invalid"
                     or row["status"] != "failed" or prefix != "https://app.t3.codes/threads"
-                    or not environment or unquote(encoded) != tid):
+                    or not environment or unquote(encoded) != thread.thread_id):
                 raise ValueError
-            threads[path] = pid, tid, link
+            threads[path] = thread
             verify(path)
             results.append(f"{Path(path).name} provider failed, seed recovered")
 
         stage = "reconnect"
         target, control = threads
-        project, tid, link = threads[target]
-        other_project, other_tid, other_link = threads[control]
-        if (project == other_project or tid == other_tid or
-                link.rsplit("/", 1)[0] != other_link.rsplit("/", 1)[0]):
+        thread, other = threads[target], threads[control]
+        if (thread.project_id == other.project_id or thread.thread_id == other.thread_id or
+                thread.link.rsplit("/", 1)[0] != other.link.rsplit("/", 1)[0]):
             raise ValueError
         for path in projects:
             row, = read("list", "--project", projects[path])
@@ -85,7 +96,7 @@ def populated(client, projects):
             verify(path)
         results.append("project and thread IDs and links stable")
         stage = "link read"
-        code, data = client("show", link)
+        code, data = client("show", thread.link)
         if code == 0:
             if not data:
                 raise ValueError
@@ -95,9 +106,10 @@ def populated(client, projects):
         for discard in (False, True):
             stage = "lost acknowledgement" if discard else "send"
             marker = uuid4().hex
-            code, ack = client("send", tid, marker, discard=discard)
+            code, ack = client("send", thread.thread_id, marker, discard=discard)
             if not discard:
-                if code or ack["threadId"] != tid or not ack["messageId"] or ack["delivery"] != "started":
+                if (code or ack["threadId"] != thread.thread_id or
+                        not ack["messageId"] or ack["delivery"] != "started"):
                     raise ValueError
                 results.append("send started")
             expected[target].append(marker)
@@ -107,6 +119,8 @@ def populated(client, projects):
                            "marker only in a")
     except (KeyError, TypeError, ValueError, AttributeError, subprocess.TimeoutExpired):
         results.append(f"{stage} failed")
+    else:
+        results.success = True
     return results
 
 
@@ -126,8 +140,8 @@ def probe(cli, startup_timeout=20, *, seed=False):
             try:
                 error = wait_for_server(server, port, startup_timeout)
                 if error:
-                    return [error]
-                results = []
+                    return Report([error])
+                results = Report()
                 projects = {}
                 for action in ("add", "list", "list"):
                     for name in ("a", "b"):
@@ -149,11 +163,11 @@ def probe(cli, startup_timeout=20, *, seed=False):
                                 break
                             time.sleep(0.1)
                         if result.returncode:
-                            return results + [f"{name} {action} failed"]
+                            return Report(results + [f"{name} {action} failed"])
                         if seed and action == "add":
                             words = result.stdout.decode("utf-8", "replace").split()
                             if len(words) < 3 or words[:2] != ["Added", "project"]:
-                                return results + ["missing project ID"]
+                                return Report(results + ["missing project ID"])
                             projects[str(project)] = words[2]
                         status = "added"
                         if action == "list":
@@ -162,7 +176,7 @@ def probe(cli, startup_timeout=20, *, seed=False):
                             except ValueError:
                                 empty = False
                             if not empty:
-                                return results + [f"{name} unexpected"]
+                                return Report(results + [f"{name} unexpected"])
                             status = "empty"
                         results.append(f"{name} {status}")
                 missing = subprocess.run(
@@ -170,6 +184,7 @@ def probe(cli, startup_timeout=20, *, seed=False):
                     stdout=subprocess.DEVNULL, timeout=20, **options)
                 results.append(f"missing thread show exit {missing.returncode}")
                 if not seed or missing.returncode != 1:
+                    results.success = missing.returncode == 1
                     return results
 
                 def client(*args, discard=False):
@@ -179,9 +194,14 @@ def probe(cli, startup_timeout=20, *, seed=False):
                         timeout=30, **options)
                     if discard:
                         return None, None
+                    if result.returncode and args[0] == "show" and args[1].startswith("https://"):
+                        return result.returncode, None
                     return result.returncode, json.loads(result.stdout) if result.stdout else None
 
-                return results + populated(client, projects)
+                details = populated(client, projects)
+                results.extend(details)
+                results.success = details.success
+                return results
             finally:
                 if server.poll() is None:
                     server.terminate()
@@ -198,5 +218,4 @@ if __name__ == "__main__":
     except OSError:
         sys.exit("probe failed")
     print(*results, sep="\n")
-    success = "discarded acknowledgement, one copy only in a" if seed else "missing thread show exit 1"
-    sys.exit(0 if results[-1] == success else 1)
+    sys.exit(0 if results.success else 1)

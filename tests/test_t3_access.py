@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 import time
@@ -153,6 +154,30 @@ class PopulatedTest(unittest.TestCase):
         self.messages = {}
         self.projects = {"a": "p-a", "b": "p-b"}
 
+    def test_plain_text_error_on_link_read_still_allows_messaging(self):
+        def run(argv, **kwargs):
+            command, key, *rest = argv[4:]
+            if command == "add":
+                output = f"Added project p-{Path(key).name}".encode()
+                return subprocess.CompletedProcess(argv, 0, output)
+            if key == "probe-90-missing" or key.startswith("https://"):
+                return subprocess.CompletedProcess(argv, 1, b"Thread not found")
+            if command == "list" and not self.messages:
+                return subprocess.CompletedProcess(argv, 0, b"[]")
+            if command == "start":
+                key = Path(key).name
+            if command == "list":
+                rest[0] = Path(rest[0]).name
+            discard = kwargs["stdout"] == subprocess.DEVNULL
+            code, data = self.client(command, key, *rest, discard=discard)
+            return subprocess.CompletedProcess(argv, code or 0, None if discard else json.dumps(data).encode())
+
+        with patch("subprocess.run", side_effect=run):
+            report = probe([sys.executable, "-c", SERVER], seed=True)
+        self.assertIn("show by link exit 1", report)
+        self.assertEqual(len(self.messages["a"]), 3)
+        self.assertTrue(report.success)
+
     def test_failed_runs_leave_reopenable_threads_and_separate_receipts(self):
         from scripts.t3_access import populated
         self.assertEqual(populated(self.client, self.projects), [
@@ -181,7 +206,9 @@ class PopulatedTest(unittest.TestCase):
                 self.messages["a"].append(args[2])
             return result
 
-        self.assertEqual(populated(duplicate, self.projects)[-1], "lost acknowledgement failed")
+        report = populated(duplicate, self.projects)
+        self.assertEqual(report[-1], "lost acknowledgement failed")
+        self.assertFalse(report.success)
         self.assertEqual(len(self.messages["a"]), 4)
 
     def test_wrong_seed_on_link_read_fails_even_if_ids_match(self):
