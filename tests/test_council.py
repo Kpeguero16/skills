@@ -304,6 +304,32 @@ class Council(unittest.TestCase):
         self.approve()
         self.council("check", fail="escalation")
 
+    def test_a_security_pr_passes_with_an_exemption_or_an_issue_that_was_already_public(self):
+        body = self.task / "pr_body.md"
+        pr = dict(id="framework", repo="kyegomez/swarms", title="pr_title.txt", body="pr_body.md", relabel_body=None)
+        t = swarms.TARGETS["framework"]
+        self.gh.return_value = {"state": "open"}
+        for issue, security, passes in (("security", True, True), ("security", False, False), ("7", True, True),
+                                        ("7", False, True), ("new", True, False)):
+            with self.subTest(issue=issue, security=security):
+                (self.task / "item.json").unlink()
+                self.init(issue=issue)
+                self.approve()
+                if issue == "new":
+                    item = json.loads((self.task / "item.json").read_text())
+                    (self.task / "item.json").write_text(json.dumps(dict(item, number=7)))
+                m = dict(security=security, prs=[pr])
+                if not passes:
+                    with self.assertRaisesRegex(SystemExit, "security exemption mismatch"):
+                        swarms.publication_item(t, self.task, m)
+                    continue
+                recorded = swarms.publication_item(t, self.task, m).get("number")
+                body.write_text("Closes #8\n")
+                fails = [line for line in swarms.issue_checks(t, self.task, m, recorded) if line.startswith("FAIL")]
+                self.assertEqual(bool(fails), issue == "7", fails)
+                body.write_text("Closes #7\n")
+                self.assertFalse([line for line in swarms.issue_checks(t, self.task, m, recorded) if line.startswith("FAIL")])
+
     def test_question_must_show_revision(self):
         self.approve()
         q = self.task / "question"
