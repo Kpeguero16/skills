@@ -1,7 +1,7 @@
 # T3 access from a separate client
 
 [Issue #90](https://github.com/Kpeguero16/skills/issues/90) leaves #91 in
-`needs-info`. On Windows a separate client could list two empty projects by
+`needs-info`. On Windows and macOS a separate client could list two empty projects by
 path. We still need to find known threads across machines, reopen them and
 classify questions safely. [The spec](https://github.com/Kpeguero16/skills/issues/89)
 also requires #95 and #97 before #91. This investigation grants no rollout approval.
@@ -29,9 +29,31 @@ python3 scripts/t3_access.py $cli
 ```
 
 Use the standalone binary, since the probe gives each run a fresh home and
-an empty PATH. On macOS the corresponding binary is
-`~/.t3/runtime/versions/0.1.9/t3`. I had no dedicated Mac test environment
-in this worktree. All Mac steps remain untested.
+an empty PATH. The Windows check passed with the original probe at
+`854b020` and again with the revised probe below.
+
+## Repeat the macOS check
+
+The remote agent tested the exact probe at `854b020` on macOS 27.2.1
+arm64 with Node 24.5.0, npm 11.18.0 and Python 3.14.7. It used a temporary
+HOME and npm cache. To repeat that run, save
+`git show 854b020:scripts/t3_access.py` as `probe.py` in a temporary
+directory. In a subshell with HOME and npm_config_cache set to fresh
+directories, run the following commands there.
+
+```sh
+npx --yes t3@0.1.9 --help
+cli="$HOME/.t3/runtime/versions/0.1.9/t3"
+"$cli" --version
+python3 -B probe.py "$cli"
+```
+
+The binary reported 0.1.9. The first run reported `a add failed`. The
+cause is unknown. A diagnostic run and subsequent retries of the unmodified
+probe passed. The agent verified cleanup of the temporary files. The
+revised probe has yet to run on macOS.
+
+## What the probe checks
 
 The probe starts `t3 serve` on 127.0.0.1 with a temporary base directory.
 Separate CLI processes use that same directory. They add empty directories
@@ -39,14 +61,30 @@ a and b with `project add`, then run `thread list --project PATH --json`
 twice per project. Finally `thread show probe-90-missing --json` tries an
 invented ID. The probe discards raw output and stops the server on exit.
 A startup attempt with port 0 exited early. The probe now selects a free
-port and allows three seconds for startup.
+port. At `854b020` it waited three seconds and checked whether the process
+was still running. The revised probe waits up to 20 seconds for a loopback
+connection while checking for early exit. A listening port alone cannot
+prove that T3 can add a project. The probe tries each add once.
+It exits zero only for the following sequence.
+
+```text
+a added
+b added
+a empty
+b empty
+a empty
+b empty
+missing thread show exit 1
+```
 
 | Observation | Windows | macOS |
 | --- | --- | --- |
-| Add a and b | Pass, both commands exited 0 | Untested |
-| List by path | Pass, both returned [] | Untested |
-| Repeat in fresh client processes | Pass, both returned [] again | Untested |
-| Read an absent thread | Fail to read, exit 1 as expected. The code alone gives no reason. | Untested |
+| Add a and b | Pass, both commands exited 0 | First add failed once. Both passed on retry. |
+| List by path | Pass, both returned [] | Pass, both returned [] |
+| Repeat in fresh client processes | Pass, both returned [] again | Pass, both returned [] again |
+| Read an absent thread | Failed as expected, exit 1 | Failed as expected, exit 1 |
+
+Exit 1 alone gives no reason for the failed read.
 
 ## What remains unproven
 
