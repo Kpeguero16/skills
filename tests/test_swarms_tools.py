@@ -921,14 +921,20 @@ class PublishFlow(unittest.TestCase):
         swarms.gh = lambda *args, **kwargs: calls.append(args) or (mine if args[1] == "list" else "https://x/issues/7\n")
         draft = self.task / "1-x.issue.md"
         draft.write_text("# [BUG][X.run][Drops img]\n\nSee <the input>.\n", encoding="utf-8")
+        from _load import approved_item
+        approved_item(self.task, mode="new", draft=draft)
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 1)
         draft.write_text("# [BUG][X.run][Drops img]\n\nIt needs a 🤖 Generated with line.\n", encoding="utf-8")
+        approved_item(self.task, mode="new", draft=draft)
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 1)
         self.assertEqual(calls, [])
         draft.write_text("# [BUG][X.run][Drops img]\n\nIt drops img.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
+        approved_item(self.task, mode="new", draft=draft)
         self.assertEqual(swarms.main(["open-issue", str(draft)]), 0)
         self.assertEqual(calls[-1][:6], ("issue", "create", "--repo", FW.code.repo, "--title", "[BUG][X.run][Drops img]"))
-        mine.append({"title": "[BUG][X.run][Drops img]", "url": "u"})
+        approved_item(self.task, mode="new", draft=draft)
+        mine.append({"title": "[BUG][X.run][Drops img]", "url": "x/issues/7",
+                     "body": draft.read_text(encoding="utf-8").partition("\n")[2].strip()})
         swarms.main(["open-issue", str(draft)])
         self.assertEqual([c[1] for c in calls], ["list", "create", "list"])
 

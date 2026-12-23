@@ -17,6 +17,7 @@ def parser(sub, command):
     p.add_argument("--source")
     p.add_argument("--owner")
     p.add_argument("--issue")
+    p.add_argument("--repo", choices=["code", "docs"], default="code")
     p.add_argument("--ask-me", action="store_true")
     p.add_argument("--trigger", action="append", choices=["public-api", "dependency", "size", "security"])
     p.add_argument("--question", type=Path)
@@ -188,7 +189,7 @@ def run(a):
         require(a.source and a.owner and a.issue, "give --source --owner --issue")
         require(not (task / "item.json").exists(), "item already exists")
         item = dict(item=task.name, target=a.t.name, source=a.source, owner=a.owner.lower(),
-                    mode=a.issue, runs=[], decisions=[], ask=a.ask_me, triggers=a.trigger or [], changes={})
+                    repo=a.repo, mode=a.issue, runs=[], decisions=[], ask=a.ask_me, triggers=a.trigger or [], changes={})
         if a.issue not in ("new", "security"):
             require(re.fullmatch("[1-9][0-9]*", a.issue), "invalid issue")
             item["number"] = int(a.issue)

@@ -74,7 +74,7 @@ class Council(unittest.TestCase):
 
     def decision(self, kind, result="approve", fail=None):
         q = self.task / "question"
-        q.write_text(self.council("status") + "\n" + self.draft.read_text())
+        q.write_text(self.council("status") + "\n" + self.draft.read_text(encoding="utf-8"), encoding="utf-8")
         self.council("decide", kind, result, "--question", q, "--answer", "My reply", fail=fail)
 
     def test_split_and_escalation_are_independent(self):
@@ -113,3 +113,23 @@ class Council(unittest.TestCase):
         self.decision("split", fail="split")
         self.save(self.dispatch("proof", "ruling"), "CHANGES\nblocker x.py:1 broken")
         self.council("check", fail="drop")
+
+    def test_issue_wording_and_adoption(self):
+        self.draft.write_text("[BUG][X][Fails]\nBroken\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
+        self.approve()
+        self.cli("open-issue", self.draft, fail="approval")
+        self.decision("issue")
+        self.draft.write_text(self.draft.read_text(encoding="utf-8").replace("Broken", "Fails"), encoding="utf-8")
+        self.council("check")
+        self.cli("open-issue", self.draft, fail="approval")
+        self.gh.assert_not_called()
+        self.decision("issue")
+        issue = dict(title="[BUG][X][Fails]", body="Different", url="https://github.com/kyegomez/swarms/issues/9")
+        self.gh.return_value = [issue]
+        self.cli("open-issue", self.draft, fail="body")
+        issue["body"] = self.draft.read_text(encoding="utf-8").partition("\n")[2]
+        self.assertIn("EXISTS", self.cli("open-issue", self.draft))
+        self.spec.write_text("Issue: #9\nFix lookup")
+        self.council("check", "--push")
+        self.cli("open-issue", self.draft, fail="new issue")
+        self.assertTrue(all(call.args[1] == "list" for call in self.gh.call_args_list))

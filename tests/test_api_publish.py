@@ -348,6 +348,8 @@ class ApiPublish(unittest.TestCase):
                          f"{PR_1185['body'].splitlines()[-1]}\n", encoding="utf-8")
 
         def run(*flags, fake):
+            from _load import approved_item
+            approved_item(self.task, "api", "new", draft, "docs" if "docs" in flags else "code")
             with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()) as out:
                 code = swarms.main(["open-issue", str(draft), "--target", "api", *flags])
             return code, out.getvalue(), [c for c in fake.calls if c[:2] == ("issue", "create")]
@@ -360,8 +362,9 @@ class ApiPublish(unittest.TestCase):
         code, out, created = run("--repo", "docs", fake=FakeGh(permission="pull"))
         self.assertEqual((code, created[0][3]), (0, "The-Swarm-Corporation/swarms-api-docs"), out)
         title = draft.read_text(encoding="utf-8").splitlines()[0][2:]
-        code, out, created = run(fake=FakeGh(issues=[{"title": title, "url": "u"}]))
-        self.assertEqual((code, created, out.strip()), (0, [], "EXISTS u"))
+        code, out, created = run(fake=FakeGh(issues=[{"title": title, "url": "x/issues/7",
+                                          "body": draft.read_text(encoding="utf-8").partition("\n")[2].strip()}]))
+        self.assertEqual((code, created, out.strip()), (0, [], "EXISTS x/issues/7"))
 
 
 if __name__ == "__main__":

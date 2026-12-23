@@ -4531,10 +4531,12 @@ def open_draft(t: Target, draft: Path, repo: str, labels: list[str]) -> tuple[li
     if fails:
         return fails, ""
     mine = gh("issue", "list", "--repo", repo, "--author", USER, "--state", "open", "--limit", "300",
-              "--json", "title,url") or []
-    same = next((i["url"] for i in mine if i["title"].strip() == title), None)
+              "--json", "title,url,body") or []
+    same = next((i for i in mine if i["title"].strip() == title), None)
     if same:  # a retry after a dropped connection, say
-        return [], f"EXISTS {same}"
+        if (same.get("body") or "").replace("\r\n", "\n").rstrip("\n") != body.rstrip("\n"):
+            return ["open issue with same title has a different body"], ""
+        return [], f"EXISTS {same['url']}"
     out = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-",
              *(arg for label in labels for arg in ("--label", label)), input=body, json_out=False, tries=1)
     return [], f"OPENED {out.strip().splitlines()[-1]}"
@@ -4546,7 +4548,19 @@ def can_label(repo: str) -> bool:
 
 
 def cmd_open_issue(a):
-    fails, done = open_draft(a.t, Path(a.draft), a.t.repo_for(a.repo).repo, a.label or [])
+    draft = Path(a.draft)
+    task = draft.parent
+    item = council.load(task)
+    t = recorded_target(item["target"], a.t, a.target_given, task / "item.json")
+    council.require(item.get("mode") == "new" and not item.get("number") and item["repo"] == a.repo,
+                    "item needs no new issue in this repo")
+    council.check(item, council.revision(task, item))
+    revision = council.digest(council.read(draft))
+    council.require(council.answer(item, "issue", revision) == "approve", f"missing issue approval on {revision}")
+    fails, done = open_draft(t, draft, t.repo_for(a.repo).repo, a.label or [])
+    if not fails:
+        item.update(number=int(done.rstrip("/").rsplit("/", 1)[1]), opened=revision)
+        council.write(task, item)
     print("\n".join(f"FAIL {a.draft} {f}" for f in fails) or done)
     return 1 if fails else 0
 
