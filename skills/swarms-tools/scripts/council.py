@@ -64,13 +64,22 @@ def latest(item, rev):
     return {r["seat"]: r for r in item["runs"] if r["revision"] == rev}
 
 
+def require_active(item, finishing=None):
+    require(not any(d["result"] == "drop" for d in item["decisions"]), "dropped item")
+    for run in item["runs"]:
+        if run.get("standing") and finishing != (run["revision"], str(run["round"])):
+            raise SystemExit(f"FAIL drop item, standing blocker from {run['seat']}")
+
+
 def dispatch(item, rev, seat, number, model):
+    require_active(item, (rev, number))
     require(seat in MODELS and model in MODELS[seat] and model != item["owner"], f"invalid model for {seat}")
     previous = latest(item, rev).get(seat)
     require(not previous or "reply" in previous, "pending dispatch, use retry")
     runs = item["runs"]
     last = runs[-1] if runs else {}
     current = last.get("round", 0)
+    requested = last.get("requested", False)
     ruling = number == "ruling"
     if ruling:
         require(current == 3 and previous and previous["round"] == 3 and previous.get("blocker")
@@ -81,22 +90,26 @@ def dispatch(item, rev, seat, number, model):
         n = int(number)
         if last.get("revision") != rev:
             prior = last.get("revision")
-            if current and n == 1:
+            requested = any(answer(item, kind, prior) == "change" for kind in ("split", "escalation"))
+            if requested:
+                require(n == current + 1, "requested revision needs the next round")
+                require(not latest(item, rev), "requested revision needs a new spec")
+            elif current and n == 1:
                 # Rework or a trigger discovered during coding starts a fresh council.
                 check(dict(item, ask=False, triggers=[]), prior)
             else:
                 require(n == current + 1, "new revision needs the next round")
-            if n > 3:
-                require(answer(item, "split", prior) == "change" or answer(item, "escalation", prior) == "change",
-                        "revision needs Khalil's change request")
+                require(current < 3 and not last.get("requested"), "revision needs Khalil's change request")
         else:
-            require(n in (current, current + 1) and n <= max(3, current), "invalid round")
+            require(not any(answer(item, kind, rev) == "change" for kind in ("split", "escalation")),
+                    "revise the spec first")
+            require(n == current or (not requested and n == current + 1 and n <= 3), "invalid round")
             if n > current:
                 require(round_finished(latest(item, rev)), "missing seat")
             if previous:
                 require(previous["round"] < n and previous.get("verdict") == "CHANGES",
                         "only seats with open findings rerun")
-    run = dict(seat=seat, round=n, ruling=ruling, model=model, revision=rev)
+    run = dict(seat=seat, round=n, requested=requested, ruling=ruling, model=model, revision=rev)
     header = f"{item['item']} {seat} {number} {model} {rev}"
     require(all(r["header"] != header for r in item["runs"]), "duplicate dispatch")
     item["runs"].append(dict(run, header=header))
@@ -135,8 +148,12 @@ def save(item, reply):
     require(changes == (verdict == "CHANGES") or levels and set(levels) == {"nit"}, "invalid findings")
     prior = [r for r in item["runs"] if r["seat"] == run["seat"] and r["revision"] == run["revision"]
              and "reply" in r]
-    run["standing"] = "blocker" in levels and (run["round"] > 3 or run["ruling"]
-                                               or bool(prior and prior[-1]["blocker"]))
+    previous = {line for line in prior[-1]["reply"].splitlines() if line.startswith("blocker ")} if prior else set()
+    resolved = {line.removeprefix("note resolved ") for line in findings if line.startswith("note resolved ")}
+    upheld = previous - resolved or previous.intersection(findings)
+    run["standing"] = "blocker" in levels and (
+        run.get("requested") or run["round"] > 3 or run["ruling"] or bool(upheld)
+    )
     run.update(reply=reply, verdict="CHANGES" if changes else "APPROVE", blocker="blocker" in levels)
 
 
@@ -152,7 +169,7 @@ def round_finished(votes):
 
 
 def split(votes):
-    return (round_finished(votes) and max(v["round"] for v in votes.values()) >= 3
+    return (round_finished(votes) and any(v["round"] >= 3 or v.get("requested") for v in votes.values())
             and not any(v["blocker"] for v in votes.values())
             and any(v["verdict"] == "CHANGES" for v in votes.values()))
 
@@ -171,11 +188,9 @@ def summary(item, rev):
 
 def check(item, rev, push=False):
     votes = latest(item, rev)
-    require(not any(d["result"] == "drop" for d in item["decisions"]), "dropped item")
-    for seat, vote in votes.items():
-        require(not vote.get("standing"), f"drop item, standing blocker from {seat}")
+    require_active(item)
     decision = answer(item, "split", rev)
-    require(decision != "change", "change requested")
+    require(decision != "change" and answer(item, "escalation", rev) != "change", "change requested")
     if not (split(votes) and decision == "approve"):
         for seat in MODELS:
             require(votes.get(seat, {}).get("verdict") == "APPROVE", f"{seat} missing approval on {rev}")

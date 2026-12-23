@@ -844,6 +844,16 @@ class PublishFlow(unittest.TestCase):
             self.approve()
         self.assertTrue(any("missing recorded issue" in line for line in self.checks()))
 
+    def test_every_framework_docs_body_names_only_the_recorded_issue(self):
+        docs = self.manifest["prs"][1]
+        docs["relabel_body"] = "docs_relabel.md"
+        (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest))
+        (self.task / "docs_body.md").write_text("kyegomez/swarms#1 and https://github.com/kyegomez/swarms/issues/2")
+        (self.task / "docs_relabel.md").write_text("No issue")
+        lines = self.checks()
+        for name in ("docs_body.md", "docs_relabel.md"):
+            self.assertTrue(any(name in line and "kyegomez/swarms#1" in line for line in lines), lines)
+
     def test_recorded_issue_controls_every_body(self):
         self.approve()
         for link in ("Closes", "Part of", "Part of #1. Closes"):

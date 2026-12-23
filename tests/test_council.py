@@ -108,6 +108,56 @@ class Council(unittest.TestCase):
         self.approve(4)
         self.council("check")
 
+    def test_upheld_blocker_ends_review_even_after_an_edit(self):
+        blocker = "CHANGES\nblocker x.py:1 broken"
+        self.approve(proof=blocker)
+        self.save(self.dispatch("proof", 2), blocker)
+        self.dispatch("proof", 3, fail="drop")
+        self.spec.write_text("changed")
+        self.dispatch("kye", 3, fail="drop")
+        self.council("check", fail="drop")
+
+    def test_escalation_change_gets_one_full_round(self):
+        self.council("update", "--ask-me")
+        self.approve()
+        self.decision("escalation", "change")
+        self.spec.write_text("requested")
+        self.dispatch("proof", fail="next round")
+        self.approve(2, kye="CHANGES\nshould x.py:1 smaller")
+        self.dispatch("kye", 3, fail="invalid round")
+        self.decision("split")
+        self.decision("escalation")
+        self.council("check")
+
+    def test_early_requested_blocker_is_terminal(self):
+        self.council("update", "--ask-me")
+        self.approve()
+        self.decision("escalation", "change")
+        self.spec.write_text("requested")
+        self.approve(2, proof="CHANGES\nblocker x.py:1 broken")
+        self.council("check", fail="drop")
+        self.dispatch("proof", 3, fail="drop")
+
+    def test_escalation_change_after_unanimous_third_round(self):
+        self.council("update", "--ask-me")
+        for n in (1, 2, 3):
+            self.spec.write_text(str(n))
+            self.approve(n)
+        self.decision("escalation", "change")
+        self.spec.write_text("requested")
+        self.dispatch("proof", fail="next round")
+        self.approve(4, proof="CHANGES\nblocker x.py:1 broken")
+        self.council("check", fail="drop")
+
+    def test_resolved_blocker_and_new_blocker_get_one_ruling(self):
+        self.approve(proof="CHANGES\nshould x.py:1 smaller")
+        self.save(self.dispatch("proof", 2), "CHANGES\nblocker x.py:2 missing check")
+        self.save(self.dispatch("proof", 3),
+                  "CHANGES\nnote resolved blocker x.py:2 missing check\nblocker x.py:3 wrong result")
+        self.save(self.dispatch("proof", "ruling"))
+        self.dispatch("proof", "ruling", fail="ruling")
+        self.council("check")
+
     def test_last_blocker(self):
         for n in (1, 2, 3):
             self.spec.write_text(str(n))
@@ -115,6 +165,35 @@ class Council(unittest.TestCase):
         self.decision("split", fail="split")
         self.save(self.dispatch("proof", "ruling"), "CHANGES\nblocker x.py:1 broken")
         self.council("check", fail="drop")
+
+    def test_managed_records_sync_before_reads_and_after_writes(self):
+        record = self.task / "item.json"
+        with (patch.object(swarms, "tasks_dir", return_value=self.task),
+              patch.object(swarms, "tasks_pull") as pull,
+              patch.object(swarms, "synced_clone", return_value=True),
+              patch.object(swarms, "commit_all") as commit,
+              patch.object(swarms, "tasks_push") as push):
+            self.council("status")
+            pull.assert_called_once()
+            push.assert_not_called()
+            self.dispatch("proof")
+            self.assertEqual(pull.call_count, 2)
+            commit.assert_called_once()
+            push.assert_called_once_with(self.task)
+            self.assertIn("proof", record.read_text())
+            self.dispatch("proof", fail="pending")
+            push.assert_called_once()
+            for action in ("approve", "check", "post"):
+                pull.reset_mock()
+                self.cli("publish", action, self.task, fail="publish.json")
+                pull.assert_called_once()
+
+    def test_private_folder_skips_tasks_sync(self):
+        with patch.object(swarms, "tasks_pull") as pull, patch.object(swarms, "tasks_write") as write:
+            self.council("status")
+            self.dispatch("proof")
+            pull.assert_not_called()
+            write.assert_not_called()
 
     def test_issue_wording_and_adoption(self):
         self.draft.write_text("[BUG][X][Fails]\nBroken\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
@@ -128,9 +207,19 @@ class Council(unittest.TestCase):
         self.decision("issue")
         issue = dict(title="[BUG][X][Fails]", body="Different", url="https://github.com/kyegomez/swarms/issues/9")
         self.gh.return_value = [issue]
-        self.cli("open-issue", self.draft, fail="body")
-        issue["body"] = self.draft.read_text(encoding="utf-8").partition("\n")[2]
-        self.assertIn("EXISTS", self.cli("open-issue", self.draft))
+        with (patch.object(swarms, "tasks_dir", return_value=self.task),
+              patch.object(swarms, "tasks_pull") as pull,
+              patch.object(swarms, "synced_clone", return_value=True),
+              patch.object(swarms, "commit_all") as commit,
+              patch.object(swarms, "tasks_push") as push):
+            self.cli("open-issue", self.draft, fail="body")
+            push.assert_not_called()
+            pull.reset_mock()
+            issue["body"] = self.draft.read_text(encoding="utf-8").partition("\n")[2]
+            self.assertIn("EXISTS", self.cli("open-issue", self.draft))
+            pull.assert_called_once()
+            commit.assert_called_once()
+            push.assert_called_once_with(self.task)
         self.spec.write_text("Issue: #9\nFix lookup")
         self.council("check", "--push")
         self.cli("open-issue", self.draft, fail="new issue")

@@ -3166,8 +3166,12 @@ def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) ->
         except GhError as e:
             lines.append(f"FAIL could not read issue #{number}: {e}")
         for pr in (p for p in m["prs"] if p["repo"] != code and not t.docs_linked):  # a linked one names its code PR
-            if not re.search(rf"{re.escape(code)}(?:#|/issues/){number}\b", read(pr["body"])):
-                lines.append(f"FAIL [{pr['id']}] {pr['body']} doesn't name {code}#{number}")
+            for name in texts(pr)[1:]:
+                refs = re.findall(rf"(?<![\w.-]){re.escape(code)}(?:#|/issues/)(\d+)\b", read(name), re.I)
+                if str(number) not in refs:
+                    lines.append(f"FAIL [{pr['id']}] {name} doesn't name {code}#{number}")
+                elif set(refs) != {str(number)}:
+                    lines.append(f"FAIL [{pr['id']}] {name} names another issue alongside {code}#{number}")
     return lines
 
 
@@ -3455,7 +3459,7 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
                 add_labels(pr, found["number"])
                 print(check_labels(pr, found["number"]), flush=True)
             continue
-        if (task / "item.json").exists() and any("number" in p for p in council.load(task).get("legacy", [])):
+        if (task / "item.json").exists() and existing_pr_legacy(council.load(task)):
             print("FAIL existing legacy PR cannot open a new PR")
             return 1
         body_file = scratch / f"{pr['id']}.md"
@@ -4461,7 +4465,23 @@ def approval_changes(task, m):
     return [f for f in approved_files(m) if f not in want or not (task / f).is_file() or sha256(task / f) != want[f]]
 
 
+def task_access(task: Path, message=None):
+    """Only folders inside the configured tasks root participate in sync."""
+    root = tasks_dir().resolve()
+    if task.resolve().is_relative_to(root):
+        if message:
+            return tasks_write(message)
+        tasks_pull(root)
+    return contextlib.nullcontext()
+
+
 def cmd_council(a):
+    message = None if a.action in ("status", "check") else f"Council {a.action} for {a.task.name}"
+    with task_access(a.task, message):
+        return run_council(a)
+
+
+def run_council(a):
     if a.action == "migrate":
         council.require(a.task.is_dir(), "give an existing tasks root")
         conflicts = []
@@ -4487,12 +4507,16 @@ def cmd_council(a):
         council.run(a)
 
 
+def existing_pr_legacy(item):
+    return any("number" in pr for pr in item.get("legacy", []))
+
+
 def publication_item(t, task, m):
     item = council.load(task)
     council.require(item["target"] == t.name, "item target mismatch")
     if "legacy" in item:
         allowed = item["legacy"]
-        if "number" in allowed[0]:
+        if existing_pr_legacy(item):
             pr = m["prs"][0]
             found = posted_pr(pr) if len(m["prs"]) == 1 and pr["repo"] == allowed[0]["repo"] else None
             council.require(found and found["number"] == allowed[0]["number"] and found["state"] == "OPEN",
@@ -4533,7 +4557,8 @@ def cmd_publish(a):
         print(f"wrote {task / 'publish.json'}; fill in competition terms{' and labels' if at_create else ''}, "
               "then write the text files it names")
         return 0
-    m, t = load_manifest(task, a.t, a.target_given)
+    with task_access(task):
+        m, t = load_manifest(task, a.t, a.target_given)
     if a.action == "approve":
         publication_item(t, task, m)
         missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
@@ -4631,9 +4656,22 @@ def can_label(repo: str) -> bool:
     return any(rights.get(p) for p in LABELERS)
 
 
+class IssueRejected(Exception):
+    """Leave the tasks write without committing a failed issue attempt."""
+
+
 def cmd_open_issue(a):
     draft = Path(a.draft)
     task = draft.parent
+    try:
+        with task_access(task, f"Record issue for {task.name}"):
+            return open_task_issue(a, task, draft)
+    except IssueRejected as e:
+        print(e)
+        return 1
+
+
+def open_task_issue(a, task, draft):
     item = council.load(task)
     t = recorded_target(item["target"], a.t, a.target_given, task / "item.json")
     council.require(item.get("mode") == "new" and not item.get("number") and item["repo"] == a.repo,
@@ -4643,11 +4681,12 @@ def cmd_open_issue(a):
     revision = council.digest(text)
     council.require(council.answer(item, "issue", revision) == "approve", f"missing issue approval on {revision}")
     fails, done = open_draft(t, text, t.repo_for(a.repo).repo, a.label or [])
-    if not fails:
-        item.update(number=int(done.rstrip("/").rsplit("/", 1)[1]), opened=revision)
-        council.write(task, item)
-    print("\n".join(f"FAIL {a.draft} {f}" for f in fails) or done)
-    return 1 if fails else 0
+    if fails:
+        raise IssueRejected("\n".join(f"FAIL {a.draft} {f}" for f in fails))
+    item.update(number=int(done.rstrip("/").rsplit("/", 1)[1]), opened=revision)
+    council.write(task, item)
+    print(done)
+    return 0
 
 
 def change_under_review(a):
