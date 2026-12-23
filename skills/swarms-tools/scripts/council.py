@@ -116,16 +116,20 @@ def dispatch(item, rev, seat, number, model):
     print(header)
 
 
-def retry(item, rev, seat, model):
+def retry(item, rev, seat, model, words=None):
     previous = latest(item, rev).get(seat)
     require(previous and "reply" not in previous, "no pending dispatch")
     count = previous.get("attempt", 1) + 1
-    expected = previous["model"] if count == 2 else MODELS[seat][1]
-    require(count <= 3 and model == expected and model != item["owner"]
-            and (count == 2 or previous["model"] != model), "no such retry, stop and ask Khalil")
+    if words:
+        # Khalil named a model outside the seat's pair, so keep his words with the run.
+        require(re.fullmatch("[a-z]+", model) and model != item["owner"], f"invalid model for {seat}")
+    else:
+        expected = previous["model"] if count == 2 else MODELS[seat][1]
+        require(count <= 3 and model == expected and model != item["owner"]
+                and (count == 2 or previous["model"] != model), "no such retry, stop and ask Khalil")
     previous["failed"] = True
     header = f"{item['item']} {seat} retry-{count} {previous['round']} {model} {rev}"
-    item["runs"].append(dict(previous, failed=False, header=header, model=model, attempt=count))
+    item["runs"].append(dict(previous, failed=False, header=header, model=model, attempt=count, substitute=words))
     print(header)
 
 
@@ -181,7 +185,8 @@ def answer(item, kind, rev):
 
 def summary(item, rev):
     votes = latest(item, rev)
-    seats = ", ".join(f"{s} {v.get('verdict', 'pending')} ({v['model']}, round {v['round']})"
+    named = {s: " on Khalil's word" if v.get("substitute") else "" for s, v in votes.items()}
+    seats = ", ".join(f"{s} {v.get('verdict', 'pending')} ({v['model']}{named[s]}, round {v['round']})"
                       for s, v in votes.items())
     return f"Council {seats}. Changes: {item['changes'].get(rev, 'none')}"
 
@@ -266,7 +271,7 @@ def run(a):
             decide(a, item, rev)
         elif a.action == "retry":
             require(len(a.args) == 2, "give seat model")
-            retry(item, rev, *a.args)
+            retry(item, rev, *a.args, (a.answer or "").strip() or None)
         elif a.action == "dispatch":
             require(len(a.args) == 3, "give seat round model")
             dispatch(item, rev, *a.args)
