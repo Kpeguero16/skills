@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,7 +24,49 @@ if 'serve' in sys.argv:
 """
 
 
+OWNER = "ServerAlreadyRunningError: A T3 Code server already owns this server."
+LOCK = "server-owner.sqlite is the ownership lock"
+
+
+def fail_once(project="a", code=78, message=f"{OWNER} {LOCK}"):
+    return SERVER + f"""
+elif 'add' in sys.argv and Path(sys.argv[3]).name == {project!r} and not Path('attempt').exists():
+    Path('attempt').touch()
+    print({message!r})
+    sys.exit({code})
+elif 'list' in sys.argv:
+    print('[]')
+elif 'show' in sys.argv:
+    sys.exit(1)
+"""
+
+
 class AccessTest(unittest.TestCase):
+    def test_first_add_recovers_when_listener_precedes_cli_readiness(self):
+        self.assertEqual(probe([sys.executable, "-c", fail_once()]),
+                         ["a added", "b added", "a empty", "b empty", "a empty", "b empty",
+                          "missing thread show exit 1"])
+
+    def test_first_add_requires_exit_78_and_both_ownership_markers_to_retry(self):
+        for fake in (fail_once(code=1), fail_once(message=OWNER), fail_once(message=LOCK)):
+            with self.subTest(cli=fake):
+                self.assertEqual(probe([sys.executable, "-c", fake]), ["a add failed"])
+
+    def test_second_add_never_retries_ownership_error(self):
+        self.assertEqual(probe([sys.executable, "-c", fail_once(project="b")]),
+                         ["a added", "b add failed"])
+
+    def test_first_add_stops_when_retry_would_exceed_deadline(self):
+        run = subprocess.run
+        with patch("scripts.t3_access.time", wraps=time) as clock:
+            def slow_add(*args, **kwargs):
+                result = run(*args, **kwargs)
+                clock.monotonic.return_value = time.monotonic() + 19.99
+                return result
+
+            with patch("subprocess.run", side_effect=slow_add):
+                self.assertEqual(probe([sys.executable, "-c", fail_once()]), ["a add failed"])
+
     def test_failed_server_does_not_expose_client_output_or_inherit_credentials(self):
         with TemporaryDirectory() as directory:
             cli = Path(directory) / "fake.py"

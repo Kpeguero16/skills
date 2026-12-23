@@ -49,8 +49,19 @@ def probe(cli, startup_timeout=20):
                         project.mkdir(exist_ok=True)
                         args = (["project", "add", str(project)] if action == "add" else
                                 ["thread", "list", "--project", str(project), "--json"])
-                        result = subprocess.run([*cli, *args, "--base-dir", base],
-                                                stdout=subprocess.PIPE, timeout=20, **options)
+                        deadline = time.monotonic() + 20
+                        while True:
+                            result = subprocess.run(
+                                [*cli, *args, "--base-dir", base], stdout=subprocess.PIPE,
+                                timeout=max(0, deadline - time.monotonic()), **options)
+                            if (results or action != "add" or result.returncode != 78
+                                    or b"ServerAlreadyRunningError: A T3 Code server already owns "
+                                    not in result.stdout
+                                    or b"server-owner.sqlite is the ownership lock" not in result.stdout
+                                    or server.poll() is not None
+                                    or time.monotonic() + 0.1 >= deadline):
+                                break
+                            time.sleep(0.1)
                         if result.returncode:
                             return results + [f"{name} {action} failed"]
                         status = "added"
