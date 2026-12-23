@@ -38,7 +38,7 @@ an empty PATH. The Windows check passed with the original probe at
 
 The remote agent tested the probe on macOS 27.2.1
 arm64 with Node 24.5.0, npm 11.18.0 and Python 3.14.7. It used a temporary
-HOME and npm cache. To repeat the latest run, copy
+HOME and npm cache. To repeat the empty-project check, copy
 `scripts/t3_access.py` to `probe.py` in a temporary
 directory. In a subshell with HOME and npm_config_cache set to fresh
 directories, run the following commands there.
@@ -129,6 +129,38 @@ the probe compares the ordered user messages in both threads with the
 expected messages. It never retries a send. This simulates a lost client
 acknowledgement, without interrupting the server or testing a network fault.
 
+## macOS follow-up for #90
+
+One agent ran `npx --yes t3@0.1.9 --help` with a disposable HOME and npm
+cache, then used the standalone binary with an empty PATH. The server
+listened on loopback. Every command used the same temporary `--base-dir`,
+including after the agent restarted the server.
+
+The agent ran `project add <path>` for a and b, then tried
+`thread start <path> "hello a" --provider offline-probe --model dummy --json`
+for a and the equivalent command with `"hello b"` for b. Both starts
+rejected the disabled provider, exited 1 and created no thread. The
+diagnostics gave distinct project IDs that stayed the same across the
+restart. Before and after the restart, `thread list --project <path or id> --json`
+returned `[]` for each project by both path and ID. The CLI rejected
+`thread list --limit 1` and `thread list --cursor 1` in separate attempts.
+
+Another agent ran the `--populated` probe at `0cde73e` twice under
+`sandbox-exec` with loopback allowed and external network access denied.
+Both runs exited 1 before seeding any threads and printed the same output.
+
+```text
+a added
+b added
+a list failed
+```
+
+The diagnostic reported `spawn EPERM` in `OpenCodeServerLedger.make`.
+A separate attempt to run `/bin/ps` also failed with permission denied
+even when the sandbox restricted only network access. Neither agent
+opened a provider session. Discovery of populated threads on macOS
+remains untested.
+
 ## Results and remaining checks
 
 On Windows, `thread --help` listed only list, start, send and show.
@@ -137,7 +169,7 @@ count on show limits transcript history. It cannot select a thread page.
 `environment list --json` returned an empty list of linked environments.
 The two saved URLs shared a stable path segment before the encoded thread
 ID. The thread JSON supplied no separate environment ID to compare with it.
-The probe never opened a browser, restarted the server or linked machines.
+The Windows probe never opened a browser, restarted the server or linked machines.
 
 | Operation | Windows | macOS |
 | --- | --- | --- |
@@ -145,7 +177,7 @@ The probe never opened a browser, restarted the server or linked machines.
 | Discover across hosts | Untested | Untested |
 | Force a second page and recover the last seed | Untested | Untested |
 | Compare explicit environment IDs after reconnect | Untested | Untested |
-| Compare project IDs after reconnect | Pass, both matched add and resolved by ID | Untested |
+| Compare project IDs after reconnect | Pass, both matched add and resolved by ID | Both IDs stayed distinct and stable across a server restart with empty projects |
 | Compare thread IDs after reconnect | Pass, both matched start | Untested |
 | Compare saved links after reconnect | Pass, both unchanged | Untested |
 | Reopen by thread ID | Pass, both seed messages matched | Untested |
