@@ -2,8 +2,9 @@
 
 [Issue #90](https://github.com/Kpeguero16/skills/issues/90) leaves #91 in
 `needs-info`. On Windows and macOS a separate client could list two empty projects by
-path. We still need to find known threads across machines, reopen them and
-classify questions safely. [The spec](https://github.com/Kpeguero16/skills/issues/89)
+path. Windows also recovered two synthetic threads after provider failures.
+Cross-machine discovery, opening saved links and question classification
+remain unproven. [The spec](https://github.com/Kpeguero16/skills/issues/89)
 also requires the #95 baseline. Khalil accepted [ADR-0002](adr/0002-board-hosting-and-card-identity.md)
 for #97. This investigation grants no rollout approval.
 
@@ -72,7 +73,7 @@ exit 78 and print both `ServerAlreadyRunningError: A T3 Code server already owns
 and `server-owner.sqlite is the ownership lock` on stdout. The probe waits
 100 ms between attempts while the server runs. All attempts share the
 first add's 20-second deadline.
-It exits zero only for the following sequence.
+Without optional flags it exits zero only for the following sequence.
 
 ```text
 a added
@@ -93,26 +94,63 @@ missing thread show exit 1
 
 Exit 1 alone gives no reason for the failed read.
 
-## What remains unproven
+## Repeat the populated check
 
-The CLI listed only `list`, `start`, `send` and `show` under `thread`.
-List help exposed no cursor. Start requires a message for an agent.
-I had no authorized populated fixtures and did not start a provider,
-contact a live project or answer a prompt. Help describes this CLI version
-only. It cannot establish what another interface supports.
+Use the same standalone 0.1.9 executable and script on either host. Append
+`--populated` to the Python command above. On macOS the copied script still
+uses the name `probe.py`. On Windows I ran this twice on 2026-12-22.
 
-Each row below gives a separate check to run on both machines in a dedicated
-test environment. Use only synthetic records and test accounts. Keep IDs,
-messages and credentials out of the report.
+```powershell
+python3 scripts/t3_access.py $cli --populated
+```
 
-| Operation and next check | Windows | macOS |
+Use only a disposable home with no provider executable or credentials
+available to T3. The script supplies a fresh home, an empty PATH and an
+allowlist of environment variables. It does not enforce network isolation.
+An invented provider instance left the list empty in a separate Windows
+trial. The repeatable check uses `thread start PATH SEED --provider codex
+--model probe-invalid --wait --json` after the empty checks. It requires
+exit 1, a failed run and a Codex session-open error. No provider session
+opened for either seed. Each project gets a different random message.
+
+Each CLI invocation reconnects to the same running server. The probe
+matches the ID printed by `project add` and the thread ID returned by
+`start` against the sole row from `thread list --project PATH --json`.
+It reads the seed with `thread show ID --messages 100 --json`, lists
+again by project ID and checks both transcripts again. It also tries
+`thread show URL --json` with the first saved link. A nonzero URL exit
+is a reported observation and does not stop the messaging checks.
+Exit zero for the script means the checks reached the final copy count.
+
+For the first follow-up, `thread send ID MARKER --json` must return the
+target ID, a message ID and `delivery` of `started`. For a different marker,
+the client discards stdout and ignores the exit status. After each send,
+the probe compares the ordered user messages in both threads with the
+expected messages. It never retries a send. This simulates a lost client
+acknowledgement, without interrupting the server or testing a network fault.
+
+## Results and remaining checks
+
+On Windows, `thread --help` listed only list, start, send and show.
+`thread list --help` offered no cursor, offset or page size. The message
+count on show limits transcript history. It cannot select a thread page.
+`environment list --json` returned an empty list of linked environments.
+The two saved URLs shared a stable path segment before the encoded thread
+ID. The thread JSON supplied no separate environment ID to compare with it.
+The probe never opened a browser, restarted the server or linked machines.
+
+| Operation | Windows | macOS |
 | --- | --- | --- |
-| Find seeded threads in two projects on both hosts | Untested | Untested |
+| Discover one seeded thread per local project | Pass, both survived failed starts | Untested |
+| Discover across hosts | Untested | Untested |
 | Force a second page and recover the last seed | Untested | Untested |
-| Compare environment IDs after reconnect | Untested | Untested |
-| Compare project IDs after reconnect | Untested | Untested |
-| Compare thread IDs after reconnect | Untested | Untested |
-| Open a saved link and verify the original seed | Untested | Untested |
+| Compare explicit environment IDs after reconnect | Untested | Untested |
+| Compare project IDs after reconnect | Pass, both matched add and resolved by ID | Untested |
+| Compare thread IDs after reconnect | Pass, both matched start | Untested |
+| Compare saved links after reconnect | Pass, both unchanged | Untested |
+| Reopen by thread ID | Pass, both seed messages matched | Untested |
+| Open the saved URL with thread show | Fail, exit 1 on the first URL | Untested |
+| Open the original thread in the app by link | Untested | Untested |
 | Read a pending ordinary question and its request ID | Untested | Untested |
 | Separate it from a synthetic gate on the same mechanism | Untested | Untested |
 | Answer only the classified ordinary request by ID | Untested | Untested |
@@ -120,9 +158,11 @@ messages and credentials out of the report.
 | Replay the stale request ID and verify rejection | Untested | Untested |
 | Detect a known permission separately and leave it pending | Untested | Untested |
 | Send a unique marker to a busy test thread and observe queue acceptance | Untested | Untested |
-| Verify receipt in the intended thread alone | Untested | Untested |
+| Send to a failed test thread | Pass, CLI reported started | Untested |
+| Read the marker in thread history | Pass, once in a and absent from b | Untested |
+| Verify worker receipt | Untested | Untested |
 | Verify a matching worker response | Untested | Untested |
-| Drop the acknowledgement and count copies before any retry | Untested | Untested |
+| Drop the acknowledgement and count copies before any retry | Pass, once in a and absent from b | Untested |
 | Compare due times with starts within ten minutes | Untested | Untested |
 | Omit a start with complete history and detect the miss | Untested | Untested |
 | Deny history access and verify unknown status | Untested | Untested |
