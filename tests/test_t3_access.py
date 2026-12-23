@@ -74,7 +74,7 @@ class AccessTest(unittest.TestCase):
 import os, sys
 from pathlib import Path
 print('sensitive', file=sys.stderr)
-if 'T3_ACCESS_SECRET' not in os.environ and Path.home() == Path.cwd():
+if 'T3_ACCESS_SECRET' not in os.environ and Path.home().samefile(Path.cwd()):
     Path(__file__).with_suffix('.ok').touch()
 sys.exit(1)
 """)
