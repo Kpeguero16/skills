@@ -3118,7 +3118,7 @@ def docs_checks(t: Target, task: Path, m: dict) -> list[str]:
     return lines
 
 
-def issue_checks(t: Target, task: Path, m: dict) -> list[str]:
+def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) -> list[str]:
     """Each code PR closes an open issue, and each docs PR names it. A security fix gets no public issue."""
     if m.get("security"):
         return []
@@ -3137,6 +3137,20 @@ def issue_checks(t: Target, task: Path, m: dict) -> list[str]:
             else:
                 lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
                              "or Part of #N for one PR of a split")
+    if recorded:
+        if numbers - {recorded}:
+            lines.append(f"FAIL code PR must name recorded issue #{recorded}")
+        numbers.add(recorded)
+        if t.docs_linked:
+            for pr in m["prs"]:
+                if pr["repo"] != t.docs.repo:
+                    continue
+                match = re.match(rf"Docs for {re.escape(code)}#(\d+)\.", read(pr["body"]).lstrip())
+                if match:
+                    body = gh("pr", "view", match[1], "--repo", code, "--json", "body").get("body") or ""
+                    ref = issue_ref(t, strip_code(body))
+                    if not ref or ref[1] != str(recorded):
+                        lines.append(f"FAIL code PR #{match[1]} must name recorded issue #{recorded}")
     if len(numbers) > 1:
         return lines + [f"FAIL the {t.code.label} bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
     for number in numbers:
@@ -3212,14 +3226,18 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
     if not approved.exists():
         say("FAIL", "no approved.sha256: run `publish approve` after Khalil approves the text")
     else:
-        want = dict(line.split("  ", 1)[::-1] for line in approved.read_text(encoding="utf-8").splitlines() if "  " in line)
-        bad = [f for f in approved_files(m) if f not in want or not (task / f).exists() or sha256(task / f) != want[f]]
+        bad = approval_changes(task, m)
         say("FAIL" if bad else "PASS", f"approved text changed or missing: {', '.join(bad)}" if bad else "approved text and publish.json unchanged")
     if not (m.get("approval") or {}).get("answer"):  # only Khalil approves PR text; Sol's APPROVE is not an answer
         say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
                     "`publish approve --question <file> --answer <his reply>`")
     lines += upstream_checks(t, task, m)
-    lines += issue_checks(t, task, m)
+    try:
+        item = publication_item(t, task, m)
+        if "legacy" not in item:
+            lines += issue_checks(t, task, m, item.get("number"))
+    except (SystemExit, GhError) as e:
+        say("FAIL", str(e).removeprefix("FAIL "))
     lines += docs_checks(t, task, m)
     for pr in m["prs"]:
         repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
@@ -3432,6 +3450,9 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
                 add_labels(pr, found["number"])
                 print(check_labels(pr, found["number"]), flush=True)
             continue
+        if (task / "item.json").exists() and any("number" in p for p in council.load(task).get("legacy", [])):
+            print("FAIL existing legacy PR cannot open a new PR")
+            return 1
         body_file = scratch / f"{pr['id']}.md"
         body_file.write_text(render((task / pr["body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
         try:
@@ -4418,8 +4439,59 @@ def cmd_doctor(a):
     return 1 if fails else 0
 
 
+def manifest_prs(m):
+    return [{k: pr[k] for k in ("id", "repo", "head", "base")} for pr in m["prs"]]
+
+
+def mark_legacy(task, t, prs):
+    council.require(not (task / "item.json").exists() and not list(task.rglob("*verdict*")),
+                    f"{task} already has an item or verdict")
+    council.write(task, dict(target=t.name, legacy=prs))
+    print(f"Marked {task} legacy")
+
+
+def approval_changes(task, m):
+    want = dict(line.split("  ", 1)[::-1] for line in council.read(task / "approved.sha256").splitlines()
+                if "  " in line)
+    return [f for f in approved_files(m) if f not in want or not (task / f).is_file() or sha256(task / f) != want[f]]
+
+
 def cmd_council(a):
-    council.run(a)
+    if a.action == "migrate":
+        for approval in a.task.rglob("approved.sha256"):
+            task = approval.parent
+            m, t = load_manifest(task, a.t, a.target_given)
+            if (m.get("approval") or {}).get("answer") and not approval_changes(task, m):
+                mark_legacy(task, t, manifest_prs(m))
+            else:
+                print(f"Skipped {task}, invalid approval")
+    elif a.action == "legacy":
+        council.require(len(a.args) == 1 and a.args[0].isdigit(), "give PR number")
+        repo = a.t.repo_for(a.repo).repo
+        pr = gh("pr", "view", a.args[0], "--repo", repo, "--json", "state,author")
+        council.require(pr["state"] == "OPEN" and pr["author"]["login"] == USER, "expected my open PR")
+        mark_legacy(a.task, a.t, [dict(repo=repo, number=int(a.args[0]))])
+    else:
+        council.run(a)
+
+
+def publication_item(t, task, m):
+    item = council.load(task)
+    council.require(item["target"] == t.name, "item target mismatch")
+    if "legacy" in item:
+        allowed = item["legacy"]
+        if "number" in allowed[0]:
+            pr = m["prs"][0]
+            found = posted_pr(pr) if len(m["prs"]) == 1 and pr["repo"] == allowed[0]["repo"] else None
+            council.require(found and found["number"] == allowed[0]["number"] and found["state"] == "OPEN",
+                            "legacy covers only the existing PR")
+        else:
+            council.require(allowed == manifest_prs(m), "legacy covers only the approved manifest PRs")
+    else:
+        council.check(item, council.revision(task, item), push=True)
+        council.require((item["mode"] == "security") == bool(m.get("security")), "security exemption mismatch")
+        council.require(item["repo"] == "code", "expected the code repo's issue")
+    return item
 
 
 def cmd_publish(a):
@@ -4451,6 +4523,7 @@ def cmd_publish(a):
         return 0
     m, t = load_manifest(task, a.t, a.target_given)
     if a.action == "approve":
+        publication_item(t, task, m)
         missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
         if missing:
             raise SystemExit(f"FAIL missing {', '.join(missing)}")

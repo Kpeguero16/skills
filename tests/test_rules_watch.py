@@ -89,6 +89,8 @@ class RulesWatch(unittest.TestCase):
     def test_check_fails_when_guidance_changed_after_the_approval(self):
         task = Path(self.tmp.name, "task")
         task.mkdir()
+        from _load import approved_item
+        approved_item(task)
         (task / "t.txt").write_text("[FIX][a][b]\n", encoding="utf-8")
         (task / "b.md").write_text("Labels: bug, ai-generated\n\nCloses #1.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         (task / "publish.json").write_text(json.dumps({"target": "framework", "prs": [

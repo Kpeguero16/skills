@@ -49,7 +49,7 @@ class FakeGh:
         if args[0] == "api" and "/issues/" in args[1] and "-X" not in args:
             return {"state": "open", "labels": [{"name": n} for n in PR_1185["labels"]]}
         if args[:2] == ("pr", "view"):
-            return {"state": self.docs_state}
+            return {"state": self.docs_state, "body": "Closes #1172"}
         if args[:2] in (("pr", "list"), ("issue", "list")):
             return self.issues
         if args[:2] == ("pr", "create"):
@@ -84,6 +84,8 @@ class ApiPublish(unittest.TestCase):
 
     def approve(self, *flags, claim="\npublic_api: false [api]"):
         """Approve with a text gate question that shows the title and body, and Khalil's answer."""
+        from _load import approved_item
+        approved_item(self.task, "api", "security" if self.manifest.get("security") else "1172")
         question = Path(self.tmp.name) / "question.md"
         names = [n for pr in self.manifest["prs"] for n in (pr["title"], pr["body"])]
         question.write_text("\n\n".join((self.task / n).read_text(encoding="utf-8") for n in names) + claim

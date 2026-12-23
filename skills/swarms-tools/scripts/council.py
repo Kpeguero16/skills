@@ -11,7 +11,7 @@ MODELS = {"proof": ("sol", "hydrogen"), "kye": ("opus", "sonnet"),
 def parser(sub, command):
     p = sub.add_parser("council", help="record and check direction in a task folder")
     p.set_defaults(func=command)
-    p.add_argument("action", choices=["init", "dispatch", "save", "check", "update", "status", "decide"])
+    p.add_argument("action", choices=["init", "dispatch", "save", "check", "update", "status", "decide", "retry", "legacy", "migrate"])
     p.add_argument("task", type=Path)
     p.add_argument("args", nargs="*")
     p.add_argument("--source")
@@ -66,6 +66,8 @@ def latest(item, rev):
 def dispatch(item, rev, seat, number, model):
     require(seat in MODELS and model in MODELS[seat] and model != item["owner"], f"invalid model for {seat}")
     previous = latest(item, rev).get(seat)
+    if previous and "reply" not in previous:
+        require(False, "pending dispatch, use retry")
     runs = item["runs"]
     last = runs[-1] if runs else {}
     current = last.get("round", 0)
@@ -95,11 +97,24 @@ def dispatch(item, rev, seat, number, model):
     print(header)
 
 
+def retry(item, rev, seat, model):
+    previous = latest(item, rev).get(seat)
+    require(previous and "reply" not in previous, "no pending dispatch")
+    count = previous.get("attempt", 1) + 1
+    expected = previous["model"] if count == 2 else MODELS[seat][1]
+    require(count <= 3 and model == expected and model != item["owner"]
+            and (count == 2 or previous["model"] != model), "no such retry, stop and ask Khalil")
+    previous["failed"] = True
+    header = f"{item['item']} {seat} retry-{count} {previous['round']} {model} {rev}"
+    item["runs"].append(dict(previous, failed=False, header=header, model=model, attempt=count))
+    print(header)
+
+
 def save(item, reply):
     lines = reply.strip().splitlines()
     require(len(lines) >= 2, "missing dispatch or verdict")
     header, verdict, *findings = lines
-    run = next((r for r in item["runs"] if r["header"] == header and "reply" not in r), None)
+    run = next((r for r in item["runs"] if r["header"] == header and "reply" not in r and not r.get("failed")), None)
     require(run, "no matching dispatch")
     require(verdict in ("APPROVE", "CHANGES"), "expected APPROVE or CHANGES")
     levels = []
@@ -107,7 +122,7 @@ def save(item, reply):
         if line.startswith("note "):
             continue
         level = line.split(" ")[0]
-        require(level in ("blocker", "should", "nit") and re.search(r"\S+:\d+\b|" + chr(96) + r".+" + chr(96), line),
+        require(level in ("blocker", "should", "nit") and re.search(r"\S+:\d+\b|`.+`", line),
                 "finding needs severity and command or file:line")
         levels.append(level)
     changes = bool({"blocker", "should"}.intersection(levels))
@@ -187,7 +202,8 @@ def run(a):
     task = a.task
     if a.action == "init":
         require(a.source and a.owner and a.issue, "give --source --owner --issue")
-        require(not (task / "item.json").exists(), "item already exists")
+        if (task / "item.json").exists():
+            require("legacy" in load(task), "item already exists")
         item = dict(item=task.name, target=a.t.name, source=a.source, owner=a.owner.lower(),
                     repo=a.repo, mode=a.issue, runs=[], decisions=[], ask=a.ask_me, triggers=a.trigger or [], changes={})
         if a.issue not in ("new", "security"):
@@ -195,6 +211,7 @@ def run(a):
             item["number"] = int(a.issue)
     else:
         item = load(task)
+        require("legacy" not in item, "legacy PR only, use init for a rework")
         require(not a.target_given or item["target"] == a.t.name, "target mismatch")
         if a.action == "update":
             item["triggers"] = sorted(set(item["triggers"] + (a.trigger or [])))
@@ -213,6 +230,9 @@ def run(a):
             return
         if a.action == "decide":
             decide(a, item, rev)
+        elif a.action == "retry":
+            require(len(a.args) == 2, "give seat model")
+            retry(item, rev, *a.args)
         elif a.action == "dispatch":
             require(len(a.args) == 3, "give seat round model")
             dispatch(item, rev, *a.args)

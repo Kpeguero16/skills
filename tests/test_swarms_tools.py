@@ -670,6 +670,8 @@ class PublishFlow(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.task = Path(self.tmp.name) / "task"
         self.task.mkdir()
+        from _load import approved_item
+        approved_item(self.task)
         files = {
             "pr_title.txt": "[FEAT][X.arun][Add an awaitable entry point]\n",
             "pr_body.md": "Labels: enhancement, ai-generated\n\nCloses #1.\n\nDocs: {{docs.url}}\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n",
@@ -809,6 +811,29 @@ class PublishFlow(unittest.TestCase):
 
         swarms.gh = answer
         return swarms.publish_checks(FW, self.task, swarms.load_manifest(self.task, FW)[0], on)
+
+    def test_recorded_issue_and_migration(self):
+        self.approve()
+        item = self.task / "item.json"
+        item.unlink()
+        self.assertTrue(any("item.json" in line for line in self.checks()))
+        swarms.main(["council", "migrate", str(self.task)])
+        self.assertFalse([line for line in self.checks() if line.startswith("FAIL")])
+        self.manifest["prs"][0]["head"] = "Kpeguero16:other"
+        (self.task / "publish.json").write_text(json.dumps(self.manifest))
+        with self.assertRaisesRegex(SystemExit, "legacy"):
+            self.approve()
+
+    def test_recorded_issue_controls_every_body(self):
+        self.approve()
+        for link in ("Closes", "Part of"):
+            for name in ("pr_body.md", "pr_body_relabel.md"):
+                (self.task / name).write_text(f"{link} #2.")
+            self.assertTrue(any("recorded issue #1" in line for line in self.checks()))
+        (self.task / "spec.md").write_text("new direction")
+        with self.assertRaisesRegex(SystemExit, "proof"):
+            self.approve()
+        self.assertEqual(swarms.main(["publish", "post", str(self.task)]), 1)
 
     def test_checks_pass_on_approved_text(self):
         self.approve()

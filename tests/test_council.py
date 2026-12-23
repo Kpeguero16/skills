@@ -133,3 +133,54 @@ class Council(unittest.TestCase):
         self.council("check", "--push")
         self.cli("open-issue", self.draft, fail="new issue")
         self.assertTrue(all(call.args[1] == "list" for call in self.gh.call_args_list))
+
+    def test_pr_thread_legacy_requires_open_owned_pr_and_empty_record(self):
+        self.gh.return_value = dict(state="OPEN", author={"login": "Kpeguero16"})
+        self.council("legacy", 11, fail="already")
+        (self.task / "item.json").unlink()
+        for state, login in (("CLOSED", "Kpeguero16"), ("OPEN", "another")):
+            self.gh.return_value = dict(state=state, author={"login": login})
+            self.council("legacy", 11, fail="my open PR")
+        self.gh.return_value = dict(state="OPEN", author={"login": "Kpeguero16"})
+        self.council("legacy", 11)
+        self.init(issue="8")
+        self.council("check", fail="proof")
+
+    def test_existing_and_security_do_not_open_issues(self):
+        for mode in ("security", "4"):
+            (self.task / "item.json").unlink()
+            self.init(issue=mode)
+            self.cli("open-issue", self.draft, fail="new issue")
+        self.gh.assert_not_called()
+
+    def test_ask_me_and_model_conflict(self):
+        (self.task / "item.json").unlink()
+        self.init("--ask-me", owner="sol")
+        self.dispatch("proof", fail="model")
+        self.decision("escalation", fail="proof")
+        self.save(self.dispatch("proof", model="hydrogen"))
+        for seat in list(SEATS)[1:]:
+            self.save(self.dispatch(seat))
+        self.council("check", fail="escalation")
+        self.decision("escalation")
+        self.council("check")
+        self.council("check", "--push", fail="issue")
+        self.spec.write_text("revise")
+        self.approve_with_fallback()
+
+    def approve_with_fallback(self):
+        for seat in SEATS:
+            self.save(self.dispatch(seat, 2, "hydrogen" if seat == "proof" else None))
+        self.council("check", fail="escalation")
+
+    def test_edit_during_dispatch_and_retry(self):
+        header = self.dispatch("proof")
+        self.spec.write_text("changed during review")
+        self.save(header)
+        self.council("check", fail="proof")
+        self.dispatch("kye", 2)
+        self.dispatch("kye", 2, model="sonnet", fail="retry")
+        self.council("retry", "kye", "opus")
+        header = self.council("retry", "kye", "sonnet")
+        self.save(header)
+        self.council("check", fail="proof")
