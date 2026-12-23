@@ -1,15 +1,15 @@
 # Keep one private card record per project across machines
 
-Proposed for [#97](https://github.com/Kpeguero16/skills/issues/97), pending Khalil's review.
+Accepted by Khalil for [#97](https://github.com/Kpeguero16/skills/issues/97).
 [The spec](https://github.com/Kpeguero16/skills/issues/89) requires acceptance,
 the #95 baseline and verified access before [#91](https://github.com/Kpeguero16/skills/issues/91).
 
 ## Access still blocks #91
 
-The [#90 probe at 854b020](https://github.com/Kpeguero16/skills/blob/854b020588f1204ca77132021568c227554d2e8b/docs/t3-access.md) listed empty projects by path
-through the standalone T3 0.1.9 CLI on Windows over loopback. The Mac
-candidate is the same CLI against its local T3 server. Even two successful
-empty lists cannot prove that either client sees all the work.
+The [#90 access report](../t3-access.md) confirms that the standalone
+T3 0.1.9 CLI listed two empty projects by path on both Windows and macOS.
+Each client used its own local server over loopback. These checks leave
+discovery of existing threads unproven.
 
 Keep #91 in `needs-info`. On both machines, find known threads in two
 populated test projects across page boundaries, verify environment,

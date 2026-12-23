@@ -4,7 +4,8 @@
 `needs-info`. On Windows and macOS a separate client could list two empty projects by
 path. We still need to find known threads across machines, reopen them and
 classify questions safely. [The spec](https://github.com/Kpeguero16/skills/issues/89)
-also requires #95 and #97 before #91. This investigation grants no rollout approval.
+also requires the #95 baseline. Khalil accepted [ADR-0002](adr/0002-board-hosting-and-card-identity.md)
+for #97. This investigation grants no rollout approval.
 
 ## Repeat the Windows check
 
@@ -30,14 +31,14 @@ python3 scripts/t3_access.py $cli
 
 Use the standalone binary, since the probe gives each run a fresh home and
 an empty PATH. The Windows check passed with the original probe at
-`854b020` and again with the revised probe below.
+`854b020` and again with the first-add retry on Python 3.12.10 and T3 0.1.9.
 
 ## Repeat the macOS check
 
-The remote agent tested the exact probe at `854b020` on macOS 27.2.1
+The remote agent tested the probe on macOS 27.2.1
 arm64 with Node 24.5.0, npm 11.18.0 and Python 3.14.7. It used a temporary
-HOME and npm cache. To repeat that run, save
-`git show 854b020:scripts/t3_access.py` as `probe.py` in a temporary
+HOME and npm cache. To repeat the latest run, copy
+`scripts/t3_access.py` to `probe.py` in a temporary
 directory. In a subshell with HOME and npm_config_cache set to fresh
 directories, run the following commands there.
 
@@ -48,10 +49,12 @@ cli="$HOME/.t3/runtime/versions/0.1.9/t3"
 python3 -B probe.py "$cli"
 ```
 
-The binary reported 0.1.9. The first run reported `a add failed`. The
-cause is unknown. A diagnostic run and subsequent retries of the unmodified
-probe passed. The agent verified cleanup of the temporary files. The
-revised probe has yet to run on macOS.
+The binary reported 0.1.9. At `854b020` the first add failed once for
+an unknown reason. At `764d5cd` the server sometimes accepted TCP
+connections before the CLI could add a project. The first add exited 78
+with an ownership error. With the retry below, the remote agent reported
+three consecutive passes in the same environment. A separate instrumented
+run confirmed that the probe retried the first add.
 
 ## What the probe checks
 
@@ -64,7 +67,11 @@ A startup attempt with port 0 exited early. The probe now selects a free
 port. At `854b020` it waited three seconds and checked whether the process
 was still running. The revised probe waits up to 20 seconds for a loopback
 connection while checking for early exit. A listening port alone cannot
-prove that T3 can add a project. The probe tries each add once.
+prove that T3 can add a project. Only the first add can retry. It must
+exit 78 and print both `ServerAlreadyRunningError: A T3 Code server already owns`
+and `server-owner.sqlite is the ownership lock` on stdout. The probe waits
+100 ms between attempts while the server runs. All attempts share the
+first add's 20-second deadline.
 It exits zero only for the following sequence.
 
 ```text
@@ -79,7 +86,7 @@ missing thread show exit 1
 
 | Observation | Windows | macOS |
 | --- | --- | --- |
-| Add a and b | Pass, both commands exited 0 | First add failed once. Both passed on retry. |
+| Add a and b | Pass, both commands exited 0 | Pass, both succeeded in three consecutive runs with the revised probe |
 | List by path | Pass, both returned [] | Pass, both returned [] |
 | Repeat in fresh client processes | Pass, both returned [] again | Pass, both returned [] again |
 | Read an absent thread | Failed as expected, exit 1 | Failed as expected, exit 1 |
