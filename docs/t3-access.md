@@ -129,6 +129,25 @@ the probe compares the ordered user messages in both threads with the
 expected messages. It never retries a send. This simulates a lost client
 acknowledgement, without interrupting the server or testing a network fault.
 
+## Windows follow-up with project defaults for #90
+
+This separate check skipped `--populated`. It used standalone T3 0.1.9
+and Codex CLI 0.179.0 with two fresh temporary project folders in a
+disposable local T3 base directory. The setup referenced the existing
+Codex sign-in without reading any secrets.
+
+Both `thread start` attempts relied on project defaults. Neither project
+had a default model, so both commands exited 1 before creating a thread.
+Listing threads by project path and by project ID returned `[]` for both
+projects. The CLI help confirmed the flags for a retry. Specify
+`--provider codex --model <available slug>` explicitly. These attempts
+provide no evidence that a live worker received or answered a message.
+
+Both project IDs and the local environment ID stayed the same after a
+server restart with the same base directory. This leaves open whether
+the local environment ID matches the segment in a saved URL or stays
+stable in a populated environment.
+
 ## macOS follow-up for #90
 
 One agent ran `npx --yes t3@0.1.9 --help` with a disposable HOME and npm
@@ -169,15 +188,16 @@ count on show limits transcript history. It cannot select a thread page.
 `environment list --json` returned an empty list of linked environments.
 The two saved URLs shared a stable path segment before the encoded thread
 ID. The thread JSON supplied no separate environment ID to compare with it.
-The Windows probe never opened a browser, restarted the server or linked machines.
+The Windows `--populated` probe never opened a browser, restarted the
+server or linked machines.
 
 | Operation | Windows | macOS |
 | --- | --- | --- |
 | Discover one seeded thread per local project | Pass, both survived failed starts | Untested |
 | Discover across hosts | Untested | Untested |
 | Force a second page and recover the last seed | Untested | Untested |
-| Compare explicit environment IDs after reconnect | Untested | Untested |
-| Compare project IDs after reconnect | Pass, both matched add and resolved by ID | Both IDs stayed distinct and stable across a server restart with empty projects |
+| Compare explicit environment IDs after reconnect | Local ID survived a restart with empty projects. Populated environment untested. | Untested |
+| Compare project IDs after reconnect | Both matched add and resolved by ID. Both also survived a separate restart with empty projects. | Both IDs stayed distinct and stable across a server restart with empty projects |
 | Compare thread IDs after reconnect | Pass, both matched start | Untested |
 | Compare saved links after reconnect | Pass, both unchanged | Untested |
 | Reopen by thread ID | Pass, both seed messages matched | Untested |
