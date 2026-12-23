@@ -47,6 +47,7 @@ SKILLS_DIR = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 try:
     import target
+    import council
     TARGETS = target.load()
 except ImportError as e:
     raise SystemExit(f"FAIL swarms.py can't import target.py from {SCRIPT_DIR} ({e}); it reads swarms/profiles/ "
@@ -4417,6 +4418,10 @@ def cmd_doctor(a):
     return 1 if fails else 0
 
 
+def cmd_council(a):
+    council.run(a)
+
+
 def cmd_publish(a):
     task = Path(a.task).resolve()
     if a.action == "init":
@@ -4813,6 +4818,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", help="read-only checks: gh, clones, venv, tasks folder")
     p.set_defaults(func=cmd_doctor)
+
+    council.parser(sub, cmd_council)
 
     p = sub.add_parser("publish", help="init, approve, check or post a task folder's PRs")
     p.add_argument("action", choices=["init", "approve", "check", "post"])

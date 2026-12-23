@@ -1,0 +1,223 @@
+"""The owner writes the record. Each reply echoes its dispatch, even if the spec changed."""
+import hashlib
+import json
+import re
+from pathlib import Path
+
+MODELS = {"proof": ("sol", "hydrogen"), "kye": ("opus", "sonnet"),
+          "minimalist": ("hydrogen", "sol"), "portfolio": ("sonnet", "opus")}
+
+
+def parser(sub, command):
+    p = sub.add_parser("council", help="record and check direction in a task folder")
+    p.set_defaults(func=command)
+    p.add_argument("action", choices=["init", "dispatch", "save", "check", "update", "status", "decide"])
+    p.add_argument("task", type=Path)
+    p.add_argument("args", nargs="*")
+    p.add_argument("--source")
+    p.add_argument("--owner")
+    p.add_argument("--issue")
+    p.add_argument("--ask-me", action="store_true")
+    p.add_argument("--trigger", action="append", choices=["public-api", "dependency", "size", "security"])
+    p.add_argument("--question", type=Path)
+    p.add_argument("--answer")
+    p.add_argument("--push", action="store_true")
+    p.add_argument("--changes", help="what the council changed in the spec")
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit("FAIL " + message)
+
+
+def read(path):
+    require(path.is_file(), f"missing {path}")
+    return path.read_text(encoding="utf-8")
+
+
+def load(task):
+    return json.loads(read(task / "item.json"))
+
+
+def write(task, item):
+    tmp = task / "item.json.tmp"
+    tmp.write_text(json.dumps(item, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(task / "item.json")
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def revision(task, item):
+    spec = read(task / "spec.md")
+    require(spec.strip(), "empty spec")
+    if item["mode"] == "new" and item.get("number"):
+        spec = re.sub(rf"(?im)^Issue: #{item['number']}$", "Issue: new", spec, count=1)
+    facts = {k: v for k, v in item.items() if k not in ("runs", "decisions", "number", "opened", "changes")}
+    return digest(json.dumps(facts, sort_keys=True) + "\n" + spec)
+
+
+def latest(item, rev):
+    return {r["seat"]: r for r in item["runs"] if r["revision"] == rev}
+
+
+def dispatch(item, rev, seat, number, model):
+    require(seat in MODELS and model in MODELS[seat] and model != item["owner"], f"invalid model for {seat}")
+    previous = latest(item, rev).get(seat)
+    runs = item["runs"]
+    last = runs[-1] if runs else {}
+    current = last.get("round", 0)
+    ruling = number == "ruling"
+    if ruling:
+        require(current == 3 and previous and previous["round"] == 3 and previous.get("blocker")
+                and not previous["ruling"], "only a new round 3 blocker gets a ruling")
+        n = 3
+    else:
+        require(number.isdecimal(), "invalid round")
+        n = int(number)
+        if last.get("revision") != rev:
+            require(n == current + 1, "new revision needs the next round")
+            if n > 3:
+                require(answer(item, "split", last["revision"]) == "change", "revision needs Khalil's change request")
+        else:
+            require(n in (current, current + 1) and n <= max(3, current), "invalid round")
+            if n > current:
+                require(complete(latest(item, rev)), "missing seat")
+            if previous:
+                require(previous["round"] < n and previous.get("verdict") == "CHANGES",
+                        "only seats with open findings rerun")
+    run = dict(seat=seat, round=n, ruling=ruling, model=model, revision=rev)
+    header = f"{item['item']} {seat} {number} {model} {rev}"
+    require(all(r["header"] != header for r in item["runs"]), "duplicate dispatch")
+    item["runs"].append(dict(run, header=header))
+    print(header)
+
+
+def save(item, reply):
+    lines = reply.strip().splitlines()
+    require(len(lines) >= 2, "missing dispatch or verdict")
+    header, verdict, *findings = lines
+    run = next((r for r in item["runs"] if r["header"] == header and "reply" not in r), None)
+    require(run, "no matching dispatch")
+    require(verdict in ("APPROVE", "CHANGES"), "expected APPROVE or CHANGES")
+    levels = []
+    for line in findings:
+        if line.startswith("note "):
+            continue
+        level = line.split(" ")[0]
+        require(level in ("blocker", "should", "nit") and re.search(r"\S+:\d+\b|" + chr(96) + r".+" + chr(96), line),
+                "finding needs severity and command or file:line")
+        levels.append(level)
+    changes = bool({"blocker", "should"}.intersection(levels))
+    require(changes == (verdict == "CHANGES") or levels and set(levels) == {"nit"}, "invalid findings")
+    prior = [r for r in item["runs"] if r["seat"] == run["seat"] and r["revision"] == run["revision"]
+             and "reply" in r]
+    run["standing"] = "blocker" in levels and (run["round"] > 3 or run["ruling"]
+                                               or bool(prior and prior[-1]["blocker"]))
+    run.update(reply=reply, verdict="CHANGES" if changes else "APPROVE", blocker="blocker" in levels)
+
+
+def complete(votes):
+    return len(votes) == len(MODELS) and all("verdict" in v for v in votes.values())
+
+
+def split(votes):
+    return (complete(votes) and max(v["round"] for v in votes.values()) >= 3
+            and not any(v["blocker"] for v in votes.values())
+            and any(v["verdict"] == "CHANGES" for v in votes.values()))
+
+
+def answer(item, kind, rev):
+    return next((d["result"] for d in reversed(item["decisions"])
+                 if d["kind"] == kind and d["revision"] == rev), None)
+
+
+def summary(item, rev):
+    votes = latest(item, rev)
+    seats = ", ".join(f"{s} {v.get('verdict', 'pending')} ({v['model']}, round {v['round']})"
+                      for s, v in votes.items())
+    return f"Council {seats}. Changes: {item['changes'].get(rev, 'none')}"
+
+
+def check(item, rev, push=False):
+    votes = latest(item, rev)
+    require(not any(d["result"] == "drop" for d in item["decisions"]), "dropped item")
+    for seat, vote in votes.items():
+        require(not vote.get("standing"), f"drop item, standing blocker from {seat}")
+    decision = answer(item, "split", rev)
+    require(decision != "change", "change requested")
+    if not (split(votes) and decision == "approve"):
+        for seat in MODELS:
+            require(votes.get(seat, {}).get("verdict") == "APPROVE", f"{seat} missing approval on {rev}")
+    if item["ask"] or item["triggers"]:
+        require(answer(item, "escalation", rev) == "approve", f"missing escalation approval on {rev}")
+    if push:
+        require(item.get("number") or item["mode"] == "security", "missing recorded issue")
+    return summary(item, rev)
+
+
+def decide(a, item, rev):
+    require(len(a.args) == 2 and a.question and (a.answer or "").strip(), "give kind result --question --answer")
+    kind, result = a.args
+    require(kind in ("split", "escalation", "issue") and result in ("approve", "change", "drop"), "bad decision")
+    votes = latest(item, rev)
+    if kind == "split":
+        last_blocker = complete(votes) and any(v["round"] == 3 and v["blocker"] and not v["standing"]
+                                               for v in votes.values())
+        require(split(votes) or (last_blocker and result != "approve"), "not a qualifying split")
+    else:
+        if kind == "escalation":
+            require(answer(item, kind, rev) != "change", "revise the spec first")
+            check(dict(item, ask=False, triggers=[]), rev)
+        else:
+            check(item, rev)
+            require(item["mode"] == "new" and not item.get("number"), "not a new issue")
+            draft = read(a.task / "issue.md")
+            rev = digest(draft)
+    question = read(a.question)
+    require(rev in question, f"question must show revision {rev}")
+    if kind == "issue":
+        require(draft.strip() in question, "show the whole issue draft")
+    item["decisions"].append(dict(kind=kind, result=result, revision=rev, question=question, answer=a.answer))
+
+
+def run(a):
+    task = a.task
+    if a.action == "init":
+        require(a.source and a.owner and a.issue, "give --source --owner --issue")
+        require(not (task / "item.json").exists(), "item already exists")
+        item = dict(item=task.name, target=a.t.name, source=a.source, owner=a.owner.lower(),
+                    mode=a.issue, runs=[], decisions=[], ask=a.ask_me, triggers=a.trigger or [], changes={})
+        if a.issue not in ("new", "security"):
+            require(re.fullmatch("[1-9][0-9]*", a.issue), "invalid issue")
+            item["number"] = int(a.issue)
+    else:
+        item = load(task)
+        require(not a.target_given or item["target"] == a.t.name, "target mismatch")
+        if a.action == "update":
+            item["triggers"] = sorted(set(item["triggers"] + (a.trigger or [])))
+            item["ask"] |= a.ask_me
+    if a.action == "save":
+        require(len(a.args) == 1, "give reply file")
+        save(item, read(Path(a.args[0])))
+    else:
+        rev = revision(task, item)
+        if a.changes:
+            item["changes"][rev] = a.changes
+        if a.action == "status":
+            print(rev, summary(item, rev))
+            if (task / "issue.md").exists():
+                print("Issue", digest(read(task / "issue.md")))
+            return
+        if a.action == "decide":
+            decide(a, item, rev)
+        elif a.action == "dispatch":
+            require(len(a.args) == 3, "give seat round model")
+            dispatch(item, rev, *a.args)
+        elif a.action == "check":
+            print(check(item, rev, a.push), rev)
+            return
+        else:
+            print(rev)
+    write(task, item)
