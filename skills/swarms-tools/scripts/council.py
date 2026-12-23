@@ -130,7 +130,7 @@ def retry(item, rev, seat, model):
 
 
 def save(item, reply):
-    lines = reply.strip().splitlines()
+    lines = [line for line in reply.strip().splitlines() if line.strip()]
     require(len(lines) >= 2, "missing dispatch or verdict")
     header, verdict, *findings = lines
     run = next((r for r in item["runs"] if r["header"] == header and "reply" not in r and not r.get("failed")), None)

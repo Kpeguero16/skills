@@ -59,6 +59,14 @@ class Council(unittest.TestCase):
         for seat in SEATS:
             self.save(self.dispatch(seat, number), votes.get(seat, "APPROVE"))
 
+    def test_blank_lines_in_verdict_survive_save(self):
+        header = self.dispatch("proof")
+        verdict = "\nCHANGES\n  \nshould lookup.py:4 check input\n"
+        self.save(header, verdict)
+        run = json.loads((self.task / "item.json").read_text())["runs"][-1]
+        self.assertEqual(run["verdict"], "CHANGES")
+        self.assertEqual(run["reply"], header + "\n" + verdict)
+
     def test_current_dispatch_required(self):
         header = self.dispatch("proof", model="hydrogen")
         self.save(header.replace(self.task.name, "another"), fail="dispatch")
@@ -226,6 +234,9 @@ class Council(unittest.TestCase):
         self.assertTrue(all(call.args[1] == "list" for call in self.gh.call_args_list))
 
     def test_pr_thread_legacy_requires_open_owned_pr_and_empty_record(self):
+        sdk = self.task / "sdk"
+        sdk.mkdir()
+        (sdk / "agent_armor_verdict.py").touch()
         self.gh.return_value = dict(state="OPEN", author={"login": "Kpeguero16"})
         self.council("legacy", 11, fail="already")
         (self.task / "item.json").unlink()

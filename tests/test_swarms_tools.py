@@ -812,6 +812,21 @@ class PublishFlow(unittest.TestCase):
         swarms.gh = answer
         return swarms.publish_checks(FW, self.task, swarms.load_manifest(self.task, FW)[0], on)
 
+    def test_migration_skips_missing_manifest_and_marks_valid_task(self):
+        import contextlib
+        import io
+
+        self.approve()
+        item = self.task / "item.json"
+        item.unlink()
+        root = self.task.parent
+        (root / "approved.sha256").touch()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            swarms.main(["council", "migrate", str(root)])
+        self.assertIn(f"Skipped {root}, missing publish.json", out.getvalue())
+        self.assertFalse((root / "item.json").exists())
+        self.assertTrue(json.loads(item.read_text())["legacy"])
+
     def test_recorded_issue_and_migration(self):
         self.approve()
         item = self.task / "item.json"

@@ -4453,8 +4453,7 @@ def manifest_prs(m):
 
 
 def mark_legacy(task, t, prs):
-    council.require(not (task / "item.json").exists() and not list(task.rglob("*verdict*")),
-                    f"{task} already has an item or verdict")
+    council.require(not (task / "item.json").exists(), f"{task} already has an item or verdict")
     council.write(task, dict(target=t.name, legacy=prs))
     print(f"Marked {task} legacy")
 
@@ -4487,6 +4486,9 @@ def run_council(a):
         conflicts = []
         for approval in a.task.rglob("approved.sha256"):
             task = approval.parent
+            if not (task / "publish.json").exists():
+                print(f"Skipped {task}, missing publish.json")
+                continue
             m, t = load_manifest(task, a.t, a.target_given)
             if (m.get("approval") or {}).get("answer") and not approval_changes(task, m):
                 try:
