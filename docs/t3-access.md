@@ -3,8 +3,11 @@
 [Issue #90](https://github.com/Kpeguero16/skills/issues/90) leaves #91 in
 `needs-info`. On Windows and macOS a separate client could list two empty projects by
 path. Windows also recovered two synthetic threads after provider failures.
-Cross-machine discovery, opening saved links and question classification
-remain unproven. [The spec](https://github.com/Kpeguero16/skills/issues/89)
+In a separate live Windows test, Codex answered both initial prompts.
+The client could read both threads by ID after a server restart.
+Live results on macOS are unknown. Cross-machine discovery, opening saved
+links in the app, live follow-ups and question handling remain unproven.
+[The spec](https://github.com/Kpeguero16/skills/issues/89)
 also requires the #95 baseline. Khalil accepted [ADR-0002](adr/0002-board-hosting-and-card-identity.md)
 for #97. This investigation grants no rollout approval.
 
@@ -144,9 +147,41 @@ projects. The CLI help confirmed the flags for a retry. Specify
 provide no evidence that a live worker received or answered a message.
 
 Both project IDs and the local environment ID stayed the same after a
-server restart with the same base directory. This leaves open whether
-the local environment ID matches the segment in a saved URL or stays
-stable in a populated environment.
+server restart with the same base directory.
+
+## Authorized live Windows test for #90
+
+The Windows agent used T3 0.1.9's bundled `t3.cmd`, the installed
+`codex.exe` on PATH and the default `CODEX_HOME`. The model catalog
+listed `gpt-6.3-astra` as supported. This test ran separately from the
+isolated probe.
+
+The agent started one local server and added two empty temporary
+directories as projects. It ran `thread start` once per project with
+a different marker and a 90-second limit per start.
+
+```text
+t3.cmd serve --host 127.0.0.1 --port <port> --base-dir <base>
+t3.cmd project add <path> --base-dir <base>
+t3.cmd thread start <path> "Reply only with ACK-<unique marker>, no tools or file access." --provider codex --model gpt-6.3-astra --wait --json --base-dir <base>
+```
+
+Both runs completed without error. Each reply matched its requested
+ACK exactly. Before and after restarting the server with the same base
+directory, the agent checked both projects.
+
+- `thread list --project <path-or-ID> --json --base-dir <base>` returned
+  only the matching thread for each project, by both path and ID.
+- `thread show <ID> --json --base-dir <base>` showed one run with exactly
+  the original prompt and the matching assistant reply.
+- `thread show <returned-URL> --json --base-dir <base>` exited 1 with
+  `Thread <URL> is no longer available.` The help documents a thread ID.
+
+The environment ID, project IDs, thread IDs and saved links stayed the
+same. Whether the environment ID matches the URL segment remains unknown.
+The agent verified cleanup. It did not open links in a browser, send
+follow-ups or answer gates. The replies confirm only that Codex received
+and answered the initial prompts.
 
 ## macOS follow-up for #90
 
@@ -193,15 +228,15 @@ server or linked machines.
 
 | Operation | Windows | macOS |
 | --- | --- | --- |
-| Discover one seeded thread per local project | Pass, both survived failed starts | Untested |
+| Discover one seeded thread per local project | Pass after failed starts and after live replies, by path and ID | Untested |
 | Discover across hosts | Untested | Untested |
 | Force a second page and recover the last seed | Untested | Untested |
-| Compare explicit environment IDs after reconnect | Local ID survived a restart with empty projects. Populated environment untested. | Untested |
-| Compare project IDs after reconnect | Both matched add and resolved by ID. Both also survived a separate restart with empty projects. | Both IDs stayed distinct and stable across a server restart with empty projects |
-| Compare thread IDs after reconnect | Pass, both matched start | Untested |
-| Compare saved links after reconnect | Pass, both unchanged | Untested |
-| Reopen by thread ID | Pass, both seed messages matched | Untested |
-| Open the saved URL with thread show | Fail, exit 1 on the first URL | Untested |
+| Compare explicit environment IDs after reconnect | Local ID survived restarts with empty and populated projects | Untested |
+| Compare project IDs after reconnect | Both matched add and resolved by ID. Both stayed stable across restarts with empty and populated projects. | Both IDs stayed distinct and stable across a server restart with empty projects |
+| Compare thread IDs after reconnect | Pass, both matched start. Both live IDs survived the restart. | Untested |
+| Compare saved links after reconnect | Pass, both unchanged, including across the live restart | Untested |
+| Reopen by thread ID | Pass, both seeds matched. Both live transcripts matched before and after restart. | Untested |
+| Open the saved URL with thread show | Exit 1 on the first synthetic URL and on live URLs before and after restart. Help specifies an ID. | Untested |
 | Open the original thread in the app by link | Untested | Untested |
 | Read a pending ordinary question and its request ID | Untested | Untested |
 | Separate it from a synthetic gate on the same mechanism | Untested | Untested |
@@ -212,8 +247,8 @@ server or linked machines.
 | Send a unique marker to a busy test thread and observe queue acceptance | Untested | Untested |
 | Send to a failed test thread | Pass, CLI reported started | Untested |
 | Read the marker in thread history | Pass, once in a and absent from b | Untested |
-| Verify worker receipt | Untested | Untested |
-| Verify a matching worker response | Untested | Untested |
+| Verify worker receipt | Both initial prompts reached Codex. Live follow-ups untested. | Unknown |
+| Verify a matching worker response | Both initial replies matched exactly. Live follow-ups untested. | Unknown |
 | Drop the acknowledgement and count copies before any retry | Pass, once in a and absent from b | Untested |
 | Compare due times with starts within ten minutes | Untested | Untested |
 | Omit a start with complete history and detect the miss | Untested | Untested |
