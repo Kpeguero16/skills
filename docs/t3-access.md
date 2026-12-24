@@ -8,7 +8,9 @@ projects. Before and after a server restart, each client found only the
 expected thread per project and read both transcripts by ID. On both
 hosts, `thread show` failed with the returned URLs. Pagination, cross-host
 discovery, opening links in a browser or the app, live follow-ups and
-question handling remain unproven.
+question handling remain unproven. The [Windows follow-up](t3-access-fixtures.md)
+verified local reads from saved links and combined Windows results with
+simulated Mac data. It found pending counts on both question threads.
 [The spec](https://github.com/Kpeguero16/skills/issues/89)
 also requires the #95 baseline. Khalil accepted [ADR-0002](adr/0002-board-hosting-and-card-identity.md)
 for #97. This investigation grants no rollout approval.
@@ -314,7 +316,7 @@ server or linked machines.
 ## Consequences
 
 Keep each affected feature in `needs-info` until a check passes or the
-owner changes scope. All proposed fallbacks below remain untested.
+owner changes scope. The local read fallback does not establish UI access.
 
 - #91 and later work need discovery and links. Keep inline replies off.
   Handle gates and ambiguous questions in T3. Show permission status as
