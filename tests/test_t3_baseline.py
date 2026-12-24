@@ -27,6 +27,15 @@ class Baseline(unittest.TestCase):
         self.assertNotIn("alpha", output)
         self.assertIn("miss alpha r1", self.path.read_text())
 
+    def test_resume_after_edit_without_final_newline(self):
+        self.path.write_text("workflow council v1\nbaseline 2030-01-01\ns 2")
+        resumed = self.cli("s\nitem alpha\ndone\n" + "".join(
+            f"baseline 2030-01-0{day}\ndone\n" for day in range(2, 6)
+        ))
+        reloaded = self.cli()
+        self.assertEqual(reloaded, resumed)
+        self.assertIn("baseline: switches=3 item-days=1", reloaded)
+
     def period(self, name="baseline", switches=10, events=""):
         month = "01" if name == "baseline" else "02"
         first = f"{name} 2030-{month}-01\ns {switches}\n{events}done\n"

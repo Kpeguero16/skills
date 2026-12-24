@@ -185,6 +185,25 @@ class PopulatedTest(unittest.TestCase):
             "project and thread IDs and links stable", "show by link exit 1",
             "send started", "marker only in a", "discarded acknowledgement, one copy only in a"])
 
+    def test_discovery_requires_canonical_thread_encoding(self):
+        from scripts.t3_access import populated
+
+        def client(command, key, *args, **kwargs):
+            code, data = self.client(command, "t-a" if key == "mcp:one" else key,
+                                     *args, **kwargs)
+            if data:
+                row = data[0] if command == "list" else data.get("thread", data)
+                if row["threadId"] == "t-a":
+                    row["threadId"] = "mcp:one"
+                    row["link"] = "https://app.t3.codes/threads/env/" + encoded
+            return code, data
+
+        for encoded in ("mcp:one", "mcp%3aone"):
+            self.assertEqual(populated(client, self.projects)[-1], "discovery failed")
+            self.assertEqual(len(self.messages["a"]), 1)
+        encoded = "mcp%3Aone"
+        self.assertTrue(populated(client, self.projects).success)
+
     def test_changed_project_on_reconnect_blocks_send(self):
         from scripts.t3_access import populated
 

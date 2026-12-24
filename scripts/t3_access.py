@@ -5,7 +5,7 @@ import socket
 import subprocess
 import sys
 import time
-from urllib.parse import unquote
+from urllib.parse import quote
 from uuid import uuid4
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -77,7 +77,7 @@ def populated(client, projects):
                     or thread.thread_id != start["threadId"]
                     or row["providerInstanceId"] != "codex" or row["model"] != "probe-invalid"
                     or row["status"] != "failed" or prefix != "https://app.t3.codes/threads"
-                    or not environment or unquote(encoded) != thread.thread_id):
+                    or not environment or encoded != quote(thread.thread_id, safe="")):
                 raise ValueError
             threads[path] = thread
             verify(path)

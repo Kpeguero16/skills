@@ -13,8 +13,16 @@ Use a manual tally. The script reads only its tally and standard input.
 ## Keep one private log
 
 Use Python 3.10 or newer. Choose a new file in a private, unsynced directory
-outside Git. Check directory permissions, especially on Windows. Run this
-command from the skills checkout in PowerShell or a Mac shell.
+outside Git. Check directory permissions, especially on Windows. Run the
+command for your machine from the skills checkout.
+
+On Windows, use PowerShell.
+
+```powershell
+py -3 scripts/t3_baseline.py "$HOME/t3-tally.txt"
+```
+
+On Mac, use Terminal.
 
 ```sh
 python3 scripts/t3_baseline.py "$HOME/t3-tally.txt"

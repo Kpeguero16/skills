@@ -34,6 +34,7 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(calls, [("list", "--project", "p"), ("show", "mcp:one")])
         calls.clear()
         for change in (dict(environment="other"), dict(project="other"),
+                       dict(url=link.replace("%3A", ":")),
                        dict(thread="other"), dict(url=link + "?redirect"),
                        dict(url=link.replace("app.t3.codes", "other.example"))):
             with self.assertRaises(ValueError):

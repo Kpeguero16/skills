@@ -116,14 +116,17 @@ def main():
     if any((parent / ".git").exists() for parent in path.parents):
         parser.error("Choose a private path outside Git.")
     try:
-        lines = path.read_text(encoding="utf8").splitlines() if path.exists() else []
+        saved = path.read_text(encoding="utf8") if path.exists() else ""
+        lines = saved.splitlines()
+        separator = "\n" if saved and not saved.endswith("\n") else ""
         result = report(lines)
         for line in sys.stdin:
             if not line.strip():
                 continue
             result = report(lines + [line])
             with open(path, "a", encoding="utf8", opener=private_file) as stream:
-                print(line.strip(), file=stream)
+                print(separator + line.strip(), file=stream)
+            separator = ""
             lines.append(line.strip())
         print(result)
     except (OSError, ValueError) as error:
