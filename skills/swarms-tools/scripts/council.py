@@ -122,7 +122,10 @@ def retry(item, rev, seat, model, words=None):
     count = previous.get("attempt", 1) + 1
     if words:
         # Khalil named a model outside the seat's pair, so keep his words with the run.
-        require(re.fullmatch("[a-z]+", model) and model != item["owner"], f"invalid model for {seat}")
+        # init keeps an owner it doesn't know as typed, so match names inside each other and refuse a bare vendor.
+        owner = item["owner"]
+        require(re.fullmatch("[a-z]+", model) and model not in owner and owner not in model
+                and model not in ("claude", "gpt", "gemini"), f"invalid model for {seat}")
     else:
         expected = previous["model"] if count == 2 else MODELS[seat][1]
         require(count <= 3 and model == expected and model != item["owner"]

@@ -293,6 +293,12 @@ class Council(unittest.TestCase):
         self.save(self.council("retry", "minimalist", "opus", "--answer", "Use opus for that seat"))
         self.assertIn("minimalist APPROVE (opus on Khalil's word, round 2)", self.council("check"))
         self.assertEqual(swarms.council.load(self.task)["runs"][-1]["substitute"], "Use opus for that seat")
+        for owner, model in (("Claude Haiku 4.5", "haiku"), ("opus5", "opus"), ("opus", "claudeopus"), ("sol", "gpt")):
+            with self.subTest(owner=owner, model=model):
+                (self.task / "item.json").unlink()
+                self.init(owner=owner)
+                self.dispatch("portfolio")
+                self.council("retry", "portfolio", model, "--answer", "Use it", fail="invalid model")
 
     def test_a_split_cannot_skip_an_open_seat_in_the_last_round(self):
         objection = "CHANGES\nshould x.py:1 smaller change"
