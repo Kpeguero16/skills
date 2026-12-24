@@ -13,7 +13,9 @@
     "tests": "tests",
     "examples": "examples",
     "noise_checks": [],
-    "guidance": ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml"]
+    "guidance": ["AGENTS.md", "CLAUDE.md", "RULES.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml",
+                 ".github/workflows/block-bounty.yml", ".github/workflows/block-payout-spam.yml"],
+    "auto_close": ["bount(y|ies)", "payout\\s*wallet|claim\\s*fees|pay\\s*pal|solana\\s*address"]
   },
   "docs": {
     "repo": "The-Swarm-Corporation/swarms-framework-docs",
@@ -22,7 +24,7 @@
     "base": "main",
     "clone": {"env": "SWARMS_DOCS_REPO", "default": "Documents/Programming/swarms-framework-docs"},
     "noise_checks": ["Bounty guard"],
-    "guidance": ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml"]
+    "guidance": ["AGENTS.md", "CLAUDE.md", "RULES.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml"]
   },
   "title_types": {"FIX": "bug", "FEAT": "enhancement", "PERF": "performance", "REFACTOR": "tech-debt",
                   "CHORE": "tech-debt", "DOCS": "documentation", "TEST": "tests"},
@@ -41,6 +43,7 @@
   "ci": "base",
   "body_edit": "gh-pr-edit",
   "test_budget": {"floor": 20},
+  "style_guide": "google",
   "disclosure": {"prefix": "🤖 Generated with", "model_id": false},
   "models": {"accepted": {"Claude Opus": "5.5", "Claude Fable": "5.2", "GPT Astra": "6.3", "Gemini Neon": "4"}, "start": "claude-opus-5-6"}
 }
