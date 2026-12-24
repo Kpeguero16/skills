@@ -3123,8 +3123,8 @@ def docs_checks(t: Target, task: Path, m: dict) -> list[str]:
 
 
 def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) -> list[str]:
-    """Each code PR closes an open issue, and each docs PR names it. A security fix gets no public issue."""
-    if m.get("security"):
+    """Each code PR closes an open issue, and each docs PR names it. A security fix needs one only when its record names one."""
+    if m.get("security") and not recorded:
         return []
     lines, numbers = [], set()
 
@@ -4527,7 +4527,8 @@ def publication_item(t, task, m):
             council.require(allowed == manifest_prs(m), "legacy covers only the approved manifest PRs")
     else:
         council.check(item, council.revision(task, item), push=True)
-        council.require((item["mode"] == "security") == bool(m.get("security")), "security exemption mismatch")
+        existing = item["mode"].isdecimal()  # Kye's own issue can be public before its security fix
+        council.require((item["mode"] == "security") == bool(m.get("security")) or existing, "security exemption mismatch")
         council.require(item["repo"] == "code", "expected the code repo's issue")
     return item
 
