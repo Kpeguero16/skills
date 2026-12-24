@@ -107,6 +107,9 @@ selecting a page. A marker missing from both lists will go undetected.
 Keep the host with each project alias so the two A projects stay separate,
 as do the two B projects.
 
+A separate local helper validated the snapshot and checked pagination.
+This repository does not include the helper.
+
 Both hosts combined the lists. On Windows, swapping the host labels failed
 the check. Removing WIN-B2 also failed, even when requesting only page 1.
 To reproduce the page order, read the table row by row, left to right,
