@@ -3004,7 +3004,16 @@ def texts(pr: dict) -> list[str]:
 
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """The hash of a text file with LF endings, so git's CRLF checkout on Windows doesn't change it."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def same_text(path: Path, want: str) -> bool:
+    """Whether want is the file's hash. Approvals saved before sha256 ignored line endings hold the hash of the
+    raw bytes, which were LF, CRLF or a mix."""
+    raw = path.read_bytes()
+    crlf = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    return want in (sha256(path), hashlib.sha256(crlf).hexdigest(), hashlib.sha256(raw).hexdigest())
 
 
 def render(text: str, posted: dict[str, dict], pending: str = "(linked in a moment)") -> str:
@@ -4487,7 +4496,7 @@ def mark_legacy(task, t, prs):
 def approval_changes(task, m):
     want = dict(line.split("  ", 1)[::-1] for line in council.read(task / "approved.sha256").splitlines()
                 if "  " in line)
-    return [f for f in approved_files(m) if f not in want or not (task / f).is_file() or sha256(task / f) != want[f]]
+    return [f for f in approved_files(m) if f not in want or not (task / f).is_file() or not same_text(task / f, want[f])]
 
 
 def task_access(task: Path, message=None):
