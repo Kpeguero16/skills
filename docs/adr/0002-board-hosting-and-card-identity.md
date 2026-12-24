@@ -6,15 +6,16 @@ the #95 baseline and verified access before [#91](https://github.com/Kpeguero16/
 
 ## Access still blocks #91
 
-The [#90 access report](../t3-access.md) confirms that the standalone
-T3 0.1.9 CLI listed two empty projects by path on both Windows and macOS.
-Each client used its own local server over loopback. These checks leave
-discovery of existing threads unproven.
+At acceptance, the [#90 access report](../t3-access.md) covered two empty
+projects per host. The standalone T3 0.1.9 CLI listed them by path over
+loopback. In [later checks](../t3-access-fixtures.md), Windows and macOS
+each found known local threads by project path and ID. Cross-host discovery
+and source pagination remain unproven.
 
-Keep #91 in `needs-info`. On both machines, find known threads in two
-populated test projects across page boundaries, verify environment,
+Keep #91 in `needs-info`. On both machines, find known threads across hosts
+and page boundaries in two populated test projects. Verify environment,
 project and thread IDs after reconnect and reopen the original threads
-by saved link. Neither machine has a verified connection for that work.
+by saved link.
 Also verify ordinary question classification, replies by request ID and
 follow-up delivery before enabling them. Missing required operations need
 a verified alternative or an explicit scope change.
