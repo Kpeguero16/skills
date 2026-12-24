@@ -51,7 +51,7 @@ What counts is merged PRs, and Kye is the only one who merges. I open 5 to 10 a 
 ## Running code
 
 - Framework: follow the `verify-swarms` skill. Never import swarms without `SWARMS_TELEMETRY_ON=false`, because an older base or PR head sends telemetry when it's unset. Prove changes offline. A real model call needs my yes for that run, under the paid-run rule in `global/AGENTS.md`.
-- API: don't start the server or run anything that loads its `.env`, since its keys bill real credits, without my yes for that run under the same rule.
+- API: starting the server, or running anything that loads its `.env`, needs my yes for that run under the same rule, because its keys bill real credits.
 
 ## T3 scheduled tasks
 

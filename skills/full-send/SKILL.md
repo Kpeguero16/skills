@@ -36,8 +36,8 @@ leave-it-to-the-user step. If a preferred method cannot prove the change,
 use a gated method under this permission.
 
 It covers only the tests needed for this task. It does not add permission
-for the steps under "Asking the user", such as production changes or data
-deletion. It also does not bypass a harness or system approval prompt if
+for the steps under "Asking the user", such as production changes, data
+deletion or a run that spends real money. It also does not bypass a harness or system approval prompt if
 one appears.
 
 ## Steps
@@ -109,8 +109,8 @@ Ask only when you cannot continue alone:
 
 - You cannot prove the change.
 - The merge gate cannot pass, and you cannot fix that yourself.
-- The next step is outside the grant above: deleting data, touching production,
-  changing things outside the repo, closing a PR, or force-pushing any other
+- The next step is outside the grant above: spending real money, deleting data,
+  touching production, changing things outside the repo, closing a PR, or force-pushing any other
   branch.
 - The goal is ambiguous in a way that changes the result.
 - Another PR makes this one obsolete.
