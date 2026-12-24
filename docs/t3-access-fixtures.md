@@ -9,7 +9,7 @@ that a listing includes every thread or that two machines can communicate.
 Use a fresh temporary directory for the projects and T3 state. Put the
 installed Codex executable on PATH with its normal sign-in. Run every T3
 command from the temporary directory with the same explicit base. Keep
-the manifest and transcripts there. Never publish them.
+all test output there. Never publish it.
 
 1. Run `t3 serve --no-browser --host 127.0.0.1 --port PORT --base-dir BASE`.
    Use a free port. Run `t3 project add PATH --base-dir BASE` for A and B.
@@ -24,8 +24,12 @@ the manifest and transcripts there. Never publish them.
    Stop the server and restart with the same base. Compare the temporary
    base's environment-id file with the prior value. This is a local
    implementation detail. Do not infer the local environment from a link.
-   Check listings by path and ID against the saved triples. Compare
-   `t3 thread show LINK --json --base-dir BASE` with the ID read below.
+   For each project, list by path and ID again. Match each row to its
+   original project ID, thread ID and link. Check the environment and
+   thread IDs in the link against the independently recorded values.
+   Run `t3 thread show ID --json --base-dir BASE` and check the returned
+   thread ID, original prompt, reply and pending count. Repeat with
+   the saved link in place of the ID and record the exit code.
 4. Stop the test server and remove the temporary directory.
 
 | Marker | Start result | After restart |
@@ -37,8 +41,9 @@ the manifest and transcripts there. Never publish them.
 
 Both listings returned the two expected rows per project. Each URL
 encoded the local environment and thread ID. All four URL reads exited 1.
-The verifier rejected a different environment for every link and recovered
-all four original prompts by ID. No browser or app navigation was tested.
+All four links failed the identity check when the expected environment
+changed. Reads by ID recovered all four original prompts.
+No browser or app navigation was tested.
 
 The installed thread help listed list, start, send and show. List rejected
 both --limit 1 and --cursor 1. The [CLI reference](https://t3.codes/docs/cli)
@@ -82,63 +87,32 @@ One `gpt-5.6-luna` start per project asked for `request_user_input`.
 MAC-A1 and MAC-B1 both completed and reported that the tool was
 unavailable in default mode. Before and after restart, list omitted the
 pending count and show returned `pendingRequestCount` of 0 for both.
-`question_policy` kept both manual in T3 with permissions unknown.
+Both runs required manual review in T3. Permission status was unknown.
 The Mac CLI rejected `--limit`. The agent made no sends.
 
-## Check the private manifest and combine aliases
+## Repeat the local pagination check
 
-Import scripts.t3_access_verify in a private local client. Supply the
-current environment ID independently and bind the callback to one local
-base. For example, with a trusted executable and temporary base path:
+After restart, each host checked its own threads against the original
+markers and read its environment ID independently. The agents exchanged
+only the project aliases and markers below by hand.
 
-```python
-import json
-import subprocess
-from scripts.t3_access_verify import snapshot
+| Host | Project A | Project B |
+| --- | --- | --- |
+| Windows | WIN-A1, WIN-A2 | WIN-B1, WIN-B2 |
+| Mac | MAC-A1 | MAC-B1 |
 
-def client(*args):
-    output = subprocess.check_output(
-        [cli, "thread", *args, "--json", "--base-dir", base], timeout=30
-    )
-    return json.loads(output)
+To repeat the check, record the expected markers before listing threads.
+Compare the full list for each host and project with that inventory before
+selecting a page. A marker missing from both lists will go undetected.
+Keep the host with each project alias so the two A projects stay separate,
+as do the two B projects.
 
-# Build saved from project add, start and list before restart.
-# Each entry has the form alias: (project_id, {marker: (thread_id, link)}).
-print(json.dumps(snapshot(client, local_environment, saved)))
-```
-
-The verifier checks the exact saved URL against the expected IDs, then
-checks the project listing and the returned transcript identity. A missing
-seed fails the check. Keep the expected seed inventory independently.
-The merger cannot detect a seed omitted from that inventory.
-
-Save each sanitized object as a separate JSON file. Windows produced
-
-```json
-{"A":["WIN-A1","WIN-A2"],"B":["WIN-B1","WIN-B2"]}
-```
-
-After restart the Mac agent ran the supplied `snapshot()` with the local
-`environment-id` read independently. The Mac export was
-
-```json
-{"A":["MAC-A1"],"B":["MAC-B1"]}
-```
-
-The agents transferred only these aliases manually. The Mac agent ran
-`merge()` with the Windows aliases. On Windows the CLI combined both
-exports and kept the two A projects and the two B projects separate.
-
-```text
-python3 scripts/t3_access_verify.py windows.json mac.json
-python3 scripts/t3_access_verify.py windows.json mac.json --page 1
-```
-
-Plain merge checks host and project labels. Swapping the files failed.
-For this six-seed run, `--page` also requires the exact inventory above.
-Removing WIN-B2 failed even on page 1. Pages 1 through 3 returned the
-Windows A pair, the Windows B pair and the Mac pair in that order.
-Page 4 returned `[]`. Reading page 2 again returned the same pair.
+Both hosts combined the lists. On Windows, swapping the host labels failed
+the check. Removing WIN-B2 also failed, even when requesting only page 1.
+To reproduce the page order, read the table row by row, left to right,
+and take two markers at a time. Pages 1 and 2 held the Windows A and B
+pairs respectively. Page 3 held both Mac markers. Page 4 returned `[]`.
+Reading page 2 again returned the same pair.
 
 These pages cover a fixed local snapshot. Neither client authenticated
 the other host, discovered remote threads or proved that T3 listed every

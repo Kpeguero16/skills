@@ -7,7 +7,7 @@ verified local reads by ID and a Windows follow-up with an exact ACK.
 Each host combined the other host's manually supplied aliases with its
 own. Windows paged the six saved seeds locally. Source pagination,
 remote discovery, browser or app handoff and safe replies remain open.
-The spec also requires the #95 baseline. Khalil accepted
+Khalil accepted
 [ADR-0002](adr/0002-board-hosting-and-card-identity.md)
 for #97. This investigation grants no rollout approval.
 
@@ -270,12 +270,12 @@ empty by path and ID, both `gpt-5.6-luna` runs reported that
 restart, list omitted the count and show returned zero for each. Keep
 questions manual in T3 and permissions unknown on both hosts.
 
-The Mac agent verified the supplied `snapshot()` after restart with an
-independent environment ID and ran `merge()` with the Windows aliases.
-The Mac CLI rejected `--limit`. The Windows verifier rejected swapped
-hosts and, in local page mode, a missing seed. It returned three stable
-pairs and an empty fourth page. See the [fixture procedure](t3-access-fixtures.md)
-for the exact inputs and the separate two-start Windows delivery check.
+After restart, the Mac agent checked the local environment ID independently
+and combined the local markers with those supplied by the Windows agent.
+The Mac CLI rejected `--limit`. On Windows, the local check caught swapped
+hosts and a missing marker before pagination. The complete list yielded
+three pairs and an empty fourth page. See the [fixture procedure](t3-access-fixtures.md)
+for the exact inputs and the separate Windows follow-up.
 
 ## Results and remaining checks
 
@@ -291,7 +291,7 @@ server or linked machines.
 | Operation | Windows | macOS |
 | --- | --- | --- |
 | Discover one seeded thread per local project | Pass after failed starts and after live replies, by path and ID | Pass, each project listed only its own thread by path and ID before and after restart. |
-| Combine manually transferred aliases | CLI merged both exports | Mac agent merged both exports |
+| Combine manually transferred aliases | Pass, combined locally | Pass, combined locally |
 | Discover across hosts automatically | Untested | Untested |
 | Force a second T3 source page and recover the last seed | Untested | Untested |
 | Compare explicit environment IDs after reconnect | Local ID survived restarts with empty and populated projects | Local ID survived the live restart |
