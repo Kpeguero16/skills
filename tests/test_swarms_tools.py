@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -986,6 +987,33 @@ class PublishFlow(unittest.TestCase):
         (self.task / "text-gate.md").write_text("Sol: APPROVE", encoding="utf-8")
         fails = [line for line in self.checks() if line.startswith("FAIL")]
         self.assertTrue(any("approved text changed or missing: text-gate.md" in f for f in fails), fails)
+
+    def test_an_approval_survives_other_line_endings_but_not_an_edit(self):
+        self.approve()
+        files = swarms.approved_files(swarms.load_manifest(self.task, FW)[0])
+        lf = {f: (self.task / f).read_bytes().replace(b"\r\n", b"\n") for f in files}
+        ends = {"LF": lf, "CRLF": {f: raw.replace(b"\n", b"\r\n") for f, raw in lf.items()}}
+        changed = lambda: swarms.approval_changes(self.task, swarms.load_manifest(self.task, FW)[0])
+        written = (self.task / "approved.sha256").read_text(encoding="utf-8")
+        approvals = {"new": written}  # and the raw-byte hashes each machine saved before
+        for name, side in ends.items():
+            approvals[name] = "".join(f"{hashlib.sha256(raw).hexdigest()}  {f}\n" for f, raw in side.items())
+        for saved, hashes in approvals.items():
+            (self.task / "approved.sha256").write_text(hashes, encoding="utf-8")
+            for here, side in ends.items():
+                with self.subTest(saved=saved, here=here):
+                    for f, raw in side.items():
+                        (self.task / f).write_bytes(raw)
+                    self.assertEqual(changed(), [])
+                    for edit in (b" ", b"\n", b"\r\n"):  # a trailing space or an added blank line is a real edit
+                        (self.task / "pr_body.md").write_bytes(side["pr_body.md"] + edit)
+                        self.assertEqual(changed(), ["pr_body.md"])
+        mixed = b"One.\r\nTwo.\n"  # a raw-byte approval of a file with both endings still holds where it was made
+        (self.task / "pr_body.md").write_bytes(mixed)
+        (self.task / "approved.sha256").write_text(
+            approvals["LF"].replace(hashlib.sha256(lf["pr_body.md"]).hexdigest(), hashlib.sha256(mixed).hexdigest()),
+            encoding="utf-8")
+        self.assertEqual(changed(), [])
 
     def test_checks_fail_a_pr_that_adds_a_copy(self):
         self.approve()
