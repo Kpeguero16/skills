@@ -3,12 +3,12 @@
 [Issue #90](https://github.com/Kpeguero16/skills/issues/90) leaves #91 in
 `needs-info`. On Windows and macOS a separate client could list two empty projects by
 path. Windows also recovered two synthetic threads after provider failures.
-In separate live tests, Codex answered both initial prompts on Windows
-and the second on macOS. The first Mac start failed before registration.
-Each local client could read its live threads by ID before and after a
-server restart. On both hosts, `thread show` failed with the returned URLs.
-Discovery in two populated Mac projects, cross-machine discovery, opening
-links in the app, live follow-ups and question handling remain unproven.
+On both hosts, Codex answered one initial prompt in each of two local
+projects. Before and after a server restart, each client found only the
+expected thread per project and read both transcripts by ID. On both
+hosts, `thread show` failed with the returned URLs. Pagination, cross-host
+discovery, opening links in a browser or the app, live follow-ups and
+question handling remain unproven.
 [The spec](https://github.com/Kpeguero16/skills/issues/89)
 also requires the #95 baseline. Khalil accepted [ADR-0002](adr/0002-board-hosting-and-card-identity.md)
 for #97. This investigation grants no rollout approval.
@@ -218,38 +218,47 @@ opened a provider session.
 
 ## Live macOS test for #90
 
-The Mac agent used T3 0.1.9 and Codex CLI 0.179.0. `codex debug models`
-confirmed that `gpt-6.3-astra` was available. The agent made exactly two
-starts with the same explicit flags and 90-second limit per start as on
-Windows. To repeat the sequence, use two fresh project directories and
-run the server in a separate terminal.
+Register both projects before starting either thread. In the first Mac
+test, the start for a failed because the project was unregistered. The
+agent then registered both projects and used the remaining start for b.
+Only b had a thread, and Codex returned its exact ACK.
+
+For the next test, the Mac agent used T3 0.1.9 and Codex CLI 0.179.0
+with `gpt-6.3-astra`. It ran the server in a separate terminal and
+registered two new empty temporary directories.
 
 ```text
 t3 serve --no-browser --host 127.0.0.1 --port <port> --base-dir <base>
-t3 thread start <path-a> "Reply only with ACK-<marker-a>, no tools or file access." --provider codex --model gpt-6.3-astra --wait --json --base-dir <base>
-```
-
-The first start failed because project a was unregistered. Only then did
-the agent register both projects. It used the remaining start for b.
-
-```text
 t3 project add <path-a> --base-dir <base>
 t3 project add <path-b> --base-dir <base>
+```
+
+The projects had distinct IDs. Before either start, the agent ran
+`thread list --project <path-or-ID> --json --base-dir <base>` by path
+and ID for each project. All four calls returned `[]`.
+
+The agent made exactly two additional authorized starts with different
+random markers. Both succeeded within the 90-second limit per start.
+
+```text
+t3 thread start <path-a> "Reply only with ACK-<marker-a>, no tools or file access." --provider codex --model gpt-6.3-astra --wait --json --base-dir <base>
 t3 thread start <path-b> "Reply only with ACK-<marker-b>, no tools or file access." --provider codex --model gpt-6.3-astra --wait --json --base-dir <base>
 ```
 
-Codex replied with exactly `ACK-<marker-b>`. The agent ran these checks
-before and after restarting the server with the same base directory.
+Before and after restarting the server with the same base directory,
+the agent checked both projects.
 
-- `thread list --project <path-or-ID> --json --base-dir <base>` returned
-  zero threads for a and one for b, by both path and project ID.
-- `thread show <thread-ID> --json --base-dir <base>` read b's thread.
-- `thread show <returned-URL> --json --base-dir <base>` failed both times
+- Listing by path and project ID returned only each project's own thread.
+- `thread show <thread-ID> --json --base-dir <base>` returned the exact
+  prompt and ACK for each thread. Neither transcript contained the other
+  project's marker.
+- Both URLs encoded the correct environment and thread IDs. All four
+  `thread show <returned-URL> --json --base-dir <base>` calls exited 1
   with `Thread <URL> is no longer available.`
 
-The environment ID, both project IDs, the thread ID and the returned
-link stayed the same. The agent verified cleanup. It did not pair hosts,
-open a browser, run `thread send` or answer gates.
+The environment ID, both project IDs, both thread IDs and both links
+stayed the same. The agent verified cleanup. It made no retries, sent no
+follow-ups and did not test browser links, cross-host access or gates.
 
 ## Results and remaining checks
 
@@ -264,15 +273,15 @@ server or linked machines.
 
 | Operation | Windows | macOS |
 | --- | --- | --- |
-| Discover one seeded thread per local project | Pass after failed starts and after live replies, by path and ID | By path and ID, a had zero threads and b had one before and after restart. Two populated projects remain unproven. |
+| Discover one seeded thread per local project | Pass after failed starts and after live replies, by path and ID | Pass, each project listed only its own thread by path and ID before and after restart. |
 | Discover across hosts | Untested | Untested |
 | Force a second page and recover the last seed | Untested | Untested |
 | Compare explicit environment IDs after reconnect | Local ID survived restarts with empty and populated projects | Local ID survived the live restart |
 | Compare project IDs after reconnect | Both matched add and resolved by ID. Both stayed stable across restarts with empty and populated projects. | Both IDs stayed stable in the offline and live restart checks |
-| Compare thread IDs after reconnect | Pass, both matched start. Both live IDs survived the restart. | The one live thread kept its ID |
-| Compare saved links after reconnect | Pass, both unchanged, including across the live restart | The one live link stayed the same |
-| Reopen by thread ID | Pass, both seeds matched. Both live transcripts matched before and after restart. | Pass for b before and after restart |
-| Open the saved URL with thread show | Exit 1 on the first synthetic URL and on live URLs before and after restart. Help specifies an ID. | Failed before and after restart with `Thread <URL> is no longer available.` |
+| Compare thread IDs after reconnect | Pass, both matched start. Both live IDs survived the restart. | Both live threads kept their IDs |
+| Compare saved links after reconnect | Pass, both unchanged, including across the live restart | Both links stayed the same and encoded the correct environment and thread IDs |
+| Reopen by thread ID | Pass, both seeds matched. Both live transcripts matched before and after restart. | Both prompts and ACKs matched before and after restart. Neither transcript contained the other marker. |
+| Open the saved URL with thread show | Exit 1 on the first synthetic URL and on live URLs before and after restart. Help specifies an ID. | All four lookups exited 1 before and after restart with `Thread <URL> is no longer available.` |
 | Open the original thread in the app by link | Untested | Untested |
 | Read a pending ordinary question and its request ID | Untested | Untested |
 | Separate it from a synthetic gate on the same mechanism | Untested | Untested |
@@ -283,8 +292,8 @@ server or linked machines.
 | Send a unique marker to a busy test thread and observe queue acceptance | Untested | Untested |
 | Send to a failed test thread | Pass, CLI reported started | Untested |
 | Read the marker in thread history | Pass, once in a and absent from b | Untested |
-| Verify worker receipt | Both initial prompts reached Codex. Live follow-ups untested. | Only b's initial prompt reached Codex. Live follow-ups untested. |
-| Verify a matching worker response | Both initial replies matched exactly. Live follow-ups untested. | Codex returned the exact ACK for b. Live follow-ups untested. |
+| Verify worker receipt | Both initial prompts reached Codex. Live follow-ups untested. | Both initial prompts reached Codex. Live follow-ups untested. |
+| Verify a matching worker response | Both initial replies matched exactly. Live follow-ups untested. | Both initial replies matched exactly. Live follow-ups untested. |
 | Drop the acknowledgement and count copies before any retry | Pass, once in a and absent from b | Untested |
 | Compare due times with starts within ten minutes | Untested | Untested |
 | Omit a start with complete history and detect the miss | Untested | Untested |
