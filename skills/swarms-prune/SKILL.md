@@ -82,6 +82,13 @@ Every deletion is in spring-cleaning/<date>-<machine>.txt in the tasks root, wit
 
 ## Scheduling
 
-Each machine runs this once a week from its own T3 scheduled task in that machine's swarms project, in a fresh session, with the prompt `Run swarms-prune.` They run on Mondays, staggered so two machines never prune at once: the PC at 10:00, the Mac at 10:20 and the MacBook Pro at 10:40. Every machine runs the fork pass too. A branch the first machine deleted is gone by the time the next one plans, so the second pass finds nothing to do.
+Each machine I regularly do Swarms work on runs this once a week from its own T3 scheduled task in that machine's swarms project, in a fresh session, with the prompt `Run swarms-prune.` They run on Mondays, staggered so two machines never prune at once:
 
-`SWARMS_MACHINE` names the record file and the ledger file, and it defaults to `mac` on every Mac. Before its first run, the MacBook Pro needs `SWARMS_MACHINE` set to its own name, such as `mbp`. Otherwise both Macs append to the same record file on the same Monday, and the second push stops on a rebase conflict in the tasks root.
+| Machine | Time | `SWARMS_MACHINE` |
+| --- | --- | --- |
+| Windows PC | 10:00 | `pc`, the default |
+| MacBook Air | 10:20 | `mac`, the default |
+
+The retro reads this table to find a machine that missed its cleanup, so add a row with each new job, 20 minutes after the last. T3 only lets a thread started on a machine, or over a link with full access, create that machine's schedule. Every machine runs the fork pass too. A branch the first machine deleted is gone by the time the next one plans, so the second pass finds nothing to do.
+
+`SWARMS_MACHINE` names the record file and the ledger file, and it defaults to `mac` on every Mac. A second Mac needs `SWARMS_MACHINE` set to its own name, such as `mbp`, before its first run. Otherwise both Macs append to the same record file on the same Monday, and the second push stops on a rebase conflict in the tasks root. Also check with `swarms.py doctor` that the clone it names is the one T3 opens threads from. If it isn't, set `SWARMS_REPO`, or prune never sees those worktrees.
