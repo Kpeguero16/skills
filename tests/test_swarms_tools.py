@@ -150,6 +150,31 @@ class Style(unittest.TestCase):
         self.assertIn((1, "function old has no type on parameter a, the return value"), whole)
         self.assertIn((2, "backtick in a docstring; write the name as plain words"), whole)
 
+    def test_googles_guide_counts_on_added_lines_of_a_target_that_follows_it(self):
+        text = "\n".join([
+            "def oldName(a: list = []) -> None:",           # 1  not added
+            '    """Do it."""',                              # 2
+            "def newName(a: list = [], *, b: dict = dict(), c: tuple = ()) -> None:",  # 3
+            '    """Do it."""',                              # 4
+            "    try:",                                      # 5
+            "        pass",                                  # 6
+            "    except:",                                   # 7
+            "        pass",                                  # 8
+            "    except_ = ValueError",                      # 9
+            "class bad_name:",                               # 10
+            '    """Hold it."""',                            # 11
+            "class _Good(Visitor):",                         # 12
+            "    def visit_Name(self, node: str) -> None:",  # 13 an override
+            '        """Visit it."""',                       # 14
+        ]) + "\n"
+        added = set(range(3, 15))
+        found = swarms.style_findings(FW, "swarms/x.py", text, added, [])
+        self.assertEqual([(n, msg.split(";")[0]) for n, msg in found], [
+            (3, "mutable default argument"), (3, "mutable default argument"), (3, "newName isn't a PEP 8 name"),
+            (7, "bare except"), (10, "bad_name isn't a PEP 8 name")])
+        self.assertEqual([n for n, _ in swarms.style_findings(FW, "tests/x.py", text, added, [])], [3, 3, 7])
+        self.assertEqual(swarms.style_findings(swarms.TARGETS["api"], "api/x.py", text, added, []), [])
+
     def test_added_lines_reads_new_line_numbers_and_removed_text(self):
         diff = ("diff --git a/swarms/a.py b/swarms/a.py\n--- a/swarms/a.py\n+++ b/swarms/a.py\n"
                 "@@ -3,3 +3,4 @@ def f():\n keep\n-old line\n+new line\n+++ plus\n keep\n"

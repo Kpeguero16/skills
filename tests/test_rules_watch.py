@@ -86,6 +86,16 @@ class RulesWatch(unittest.TestCase):
         self.assertIn("worktree of the skills repo", str(stop.exception))
         self.assertEqual(self.lock.read_text(encoding="utf-8"), "{}")
 
+    def test_words_upstream_closes_an_issue_or_pr_for_are_refused(self):
+        self.assertIn("'Bounty', 'PayPal'", swarms.auto_close_problem(FW.code, "[FIX][a][b]\n\nBounty, by PayPal."))
+        self.assertEqual(swarms.auto_close_problem(FW.code, "[FIX][a][Raise on an empty list]"), "")
+        self.assertEqual(swarms.auto_close_problem(FW.docs, "bounty"), "")
+        swarms.gh = mock.Mock(side_effect=AssertionError("nothing may reach GitHub"))
+        draft = "[FIX][a][b]\n\nFor the bounty.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.6)\n"
+        fails, done = swarms.open_draft(FW, draft, CODE, [])
+        self.assertEqual((len(fails), done), (1, ""))
+        self.assertIn("says 'bounty'", fails[0])
+
     def test_check_fails_when_guidance_changed_after_the_approval(self):
         task = Path(self.tmp.name, "task")
         task.mkdir()
@@ -112,7 +122,7 @@ class RulesWatch(unittest.TestCase):
                             f"rules framework {DOCS}: lock {OLD[:12]} -> main {OLD}, no change\n")
         approve(texts + self.rules(fake)[1])
 
-        def checks():
+        def checks(word="guidance"):
             def answer(*args, **kwargs):
                 try:
                     return fake(*args, **kwargs)
@@ -120,7 +130,7 @@ class RulesWatch(unittest.TestCase):
                     raise swarms.GhError("offline")
             swarms.gh = answer
             m, t = swarms.load_manifest(task, FW)
-            return [line for line in swarms.publish_checks(t, task, m, None) if "guidance" in line]
+            return [line for line in swarms.publish_checks(t, task, m, None) if word in line]
 
         self.assertEqual(checks(), [f"PASS {CODE} guidance unchanged since the approval",
                                     f"PASS {DOCS} guidance unchanged since the approval"])
@@ -128,6 +138,8 @@ class RulesWatch(unittest.TestCase):
         fake.heads[CODE] = "3" * 40
         self.assertIn(f"FAIL {CODE} changed its guidance (AGENTS.md) after Khalil approved the text; run `swarms.py rules --target "
                       "framework`, ask the text gate question again with its output, and approve again", checks())
+        (task / "t.txt").write_text("[FIX][a][Pay the bounty]\n", encoding="utf-8")
+        self.assertEqual(checks("bounty"), [f"FAIL [framework] t.txt says 'bounty', and {CODE} closes any issue or PR that does; reword it"])
 
     def test_check_says_how_to_approve_again_when_the_approval_saw_no_rules(self):
         m = {"target": "framework", "approval": {"answer": "Approve"}}

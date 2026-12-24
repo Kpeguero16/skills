@@ -40,6 +40,7 @@ class Repo:
     clone_default: str
     noise_checks: frozenset[str]
     guidance: tuple[str, ...]
+    auto_close: tuple[re.Pattern, ...] = ()  # the text its workflows close an outside contributor's issue or PR for
     package: str = ""
     marker: str = ""
     source: str = ""
@@ -80,6 +81,7 @@ class Target:
     models: dict[str, str]  # each model family the maintainer accepts -> its oldest accepted version, on both repos
     start_model: str  # the model ID a thread that works on this Target starts on
     body_sections: tuple[str, ...] = ()  # the code PR template's "## " headings, in order; none when the repo has none
+    style_guide: str = ""  # "google": new Python follows Google's guide and PEP 8; "" when upstream asks for neither
     security_docs: str = ""  # what a security fix's `Docs:` line says, since it gets no docs PR; "" when the rule has none
 
     @property
@@ -155,6 +157,7 @@ def _repo(block: dict) -> Repo:
     return Repo(repo=block["repo"], label=block["label"], short=block["short"], base=block["base"],
                 clone_env=block["clone"]["env"], clone_default=block["clone"]["default"],
                 noise_checks=frozenset(block.get("noise_checks") or ()), guidance=tuple(block.get("guidance") or ()),
+                auto_close=tuple(re.compile(p, re.I) for p in block.get("auto_close") or ()),
                 **{k: block.get(k, "") for k in ("package", "marker", "source", "tests", "examples")})
 
 
@@ -170,7 +173,7 @@ def _target(name: str, p: dict) -> Target:
         test_floor=p["test_budget"]["floor"], disclosure=p["disclosure"]["prefix"],
         disclosure_model_id=p["disclosure"]["model_id"], models=dict(p["models"]["accepted"]),
         start_model=p["models"]["start"], body_sections=tuple(p.get("body_sections") or ()),
-        security_docs=p.get("security_docs_line") or "")
+        style_guide=p.get("style_guide") or "", security_docs=p.get("security_docs_line") or "")
 
 
 def load(folder: Path = PROFILES_DIR) -> Targets:
@@ -182,7 +185,7 @@ def load(folder: Path = PROFILES_DIR) -> Targets:
     for f in sorted(folder.glob("*.json")):
         try:
             out[f.stem] = _target(f.stem, json.loads(f.read_text(encoding="utf-8")))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error) as e:
             raise ProfileError(f"the profile {f} can't be read: {type(e).__name__}: {e}") from e
     return out
 

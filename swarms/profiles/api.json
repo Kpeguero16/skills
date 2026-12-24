@@ -13,7 +13,7 @@
     "tests": "tests",
     "examples": "examples",
     "noise_checks": [],
-    "guidance": ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/pull_request_template.md", ".github/labeler.yml"]
+    "guidance": ["AGENTS.md", "CLAUDE.md", "RULES.md", "CONTRIBUTING.md", ".github/pull_request_template.md", ".github/labeler.yml"]
   },
   "docs": {
     "repo": "The-Swarm-Corporation/swarms-api-docs",
@@ -22,7 +22,7 @@
     "base": "main",
     "clone": {"env": "SWARMS_API_DOCS_REPO", "default": "Documents/Programming/swarms-api-docs"},
     "noise_checks": ["Check Accessibility", "Check External Links", "Check Internal Links", "Validate Docs Build"],
-    "guidance": ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml"]
+    "guidance": ["AGENTS.md", "CLAUDE.md", "RULES.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml"]
   },
   "title_types": {"BUGF": "bug", "FEAT": "enhancement", "IMPROVEMENT": ["enhancement", "performance"], "SECURITY": "security",
                   "CLEANUP": "cleanup", "TEST": "tests", "CI": "github_actions", "DOCS": "documentation"},

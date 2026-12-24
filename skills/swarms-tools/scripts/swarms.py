@@ -382,7 +382,9 @@ def lint_text(text: str, discord: bool = False, vocabulary: list[str] | None = N
 # arriving in PRs and keep getting removed." Only the lines a change adds are checked.
 DIVIDER = re.compile(r"#\s*[-=*#~_]{4,}")
 DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
-STYLE_KINDS = {"backtick": "backtick in a docstring", "comment": "comment", "docstring": "no docstring", "type": "no type"}
+STYLE_KINDS = {"backtick": "backtick in a docstring", "comment": "comment", "docstring": "no docstring", "type": "no type",
+               "except": "bare except", "default": "mutable default", "name": "PEP 8 name"}
+MUTABLE = (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)
 
 
 def added_lines(diff: str) -> dict[str, tuple[set[int], list[tuple[int, str]]]]:
@@ -416,7 +418,9 @@ def style_findings(t: Target, path: str, text: str, added: set[int] | None,
 
     Backticks in docstrings, comment blocks and dividers count in every file. A missing docstring or
     type hint counts under swarms/ only, and only on a definition the change adds. With added None,
-    every line counts, which is how picks finds old code to clean up.
+    every line counts, which is how picks finds old code to clean up. Where the target follows Google's
+    guide and PEP 8, a bare except and a mutable default count in every file, and a new name under the
+    source folder.
     """
     tree = ast.parse(text)
     lines = text.splitlines()
@@ -443,7 +447,17 @@ def style_findings(t: Target, path: str, text: str, added: set[int] | None,
 
     nested = {sub for node in ast.walk(tree) if isinstance(node, DEFS)
               for sub in ast.walk(node) if sub is not node and isinstance(sub, (*DEFS, ast.ClassDef))}
+    google = t.style_guide == "google"
+    # A method of a subclass may override a name its base chose, such as visit_Name or do_GET.
+    overrides = {sub for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.bases for sub in node.body}
     for node in ast.walk(tree):
+        if google and isinstance(node, ast.ExceptHandler) and node.type is None and node.lineno in added:
+            found.append((node.lineno, "bare except; name the exceptions it handles"))
+        if google and isinstance(node, (*DEFS, ast.Lambda)):
+            found += [(d.lineno, "mutable default argument; default to None and build it inside the function")
+                      for d in [*node.args.defaults, *node.args.kw_defaults] if d is not None and d.lineno in added
+                      and (isinstance(d, MUTABLE) or isinstance(d, ast.Call) and isinstance(d.func, ast.Name)
+                           and d.func.id in ("list", "dict", "set"))]
         if not isinstance(node, (ast.Module, ast.ClassDef, *DEFS)):
             continue
         first = node.body[0] if node.body else None
@@ -460,6 +474,9 @@ def style_findings(t: Target, path: str, text: str, added: set[int] | None,
                and re.search(rf"\b{keyword}\s+{re.escape(node.name)}\b", old)
                for at, old in removed if at <= node.lineno):
             continue  # already there: the change replaces its first line where it stood, at the same depth
+        if google and node not in overrides and (not re.match(r"_*[A-Z][^_]*$", node.name) if is_class
+                                                 else node.name != node.name.lower()):
+            found.append((node.lineno, f"{node.name} isn't a PEP 8 name; use {'CapWords' if is_class else 'snake_case'}"))
         accessor = any(isinstance(d, ast.Attribute) and d.attr in ("setter", "deleter") or
                        isinstance(d, ast.Name) and d.id == "overload" for d in node.decorator_list)
         if doc is None and not node.name.startswith("_") and node not in nested and not accessor:
@@ -2801,6 +2818,12 @@ def disclosure_problem(t: Target, text: str, line_start: bool = False) -> str:
     return f"{'; '.join(refused)}. {models.redo(t.models, t.start_model)}" if refused else ""
 
 
+def auto_close_problem(side: Repo | None, text: str) -> str:
+    """The words in a title or body that make the repo's workflows close it, or an empty string."""
+    hits = dict.fromkeys(m.group(0) for p in (side.auto_close if side else ()) for m in p.finditer(text))
+    return f"says {', '.join(map(repr, hits))}, and {side.repo} closes any issue or PR that does; reword it" if hits else ""
+
+
 # ---------------------------------------------------------------- models
 
 
@@ -3261,6 +3284,9 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             problem = disclosure_problem(t, text) if name != pr["title"] else ""
             if problem:
                 say("FAIL", f"{tag} {name} {problem}")
+            closes = auto_close_problem(t.side(repo), text)
+            if closes:
+                say("FAIL", f"{tag} {name} {closes}")
         if repo == t.code.repo and marks_security(title, pr["labels"]) and not m.get("security"):
             say("FAIL", f'{tag} its title or labels mark a security fix, but publish.json doesn\'t: set "security": true, '
                         "so it gets no public issue and goes only to #management or product channel")
@@ -4634,7 +4660,7 @@ def open_draft(t: Target, text: str, repo: str, labels: list[str]) -> tuple[list
     title, _, body = text.partition("\n")
     title, body = title.removeprefix("# ").strip(), body.strip() + "\n"
     fails = ([] if title.startswith("[") else ["the first line must be the [TYPE][Symbol][Description] title"]) \
-        + draft_problems(t, text)
+        + draft_problems(t, text) + [p for p in [auto_close_problem(t.side(repo), text)] if p]
     if labels and fails == []:
         # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
         if not can_label(repo):
@@ -4765,7 +4791,8 @@ def cmd_style(a):
     if total:
         print(f"FAIL {total} places break the swarms CLAUDE.md style rules, in {where}")
         return 1
-    print(f"PASS no docstring backticks, comment blocks or dividers, and no {fresh}definition under {a.t.code.source}/ "
+    google = ", bare excepts, mutable defaults or non-PEP 8 names" if a.t.style_guide == "google" else ""
+    print(f"PASS no docstring backticks, comment blocks or dividers{google}, and no {fresh}definition under {a.t.code.source}/ "
           f"without a docstring or type hints, in {where}")
     return 0
 
