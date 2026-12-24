@@ -6,15 +6,28 @@ from scripts import t3_access_verify as access
 class AccessTest(unittest.TestCase):
     def test_same_project_aliases_remain_separate(self):
         windows = {"A": ["WIN-A1", "WIN-A2"], "B": ["WIN-B1", "WIN-B2"]}
-        simulated_mac = {"A": ["MAC-A1"], "B": ["MAC-B1"]}
-        self.assertEqual(access.merge(windows, simulated_mac), {
-            "windows": windows, "mac": simulated_mac,
+        mac = {"A": ["MAC-A1"], "B": ["MAC-B1"]}
+        self.assertEqual(access.merge(windows, mac), {
+            "windows": windows, "mac": mac,
         })
         for invalid in (windows, {"A": ["MAC-A1"]},
                         {"A": ["MAC-B1"], "B": ["MAC-B1"]},
                         {"A": ["MAC-A1", "MAC-A1"], "B": ["MAC-B1"]}):
             with self.assertRaises(ValueError):
                 access.merge(windows, invalid)
+
+    def test_fixture_pages_are_stable_and_require_all_six_seeds(self):
+        windows = {"B": ["WIN-B2", "WIN-B1"], "A": ["WIN-A2", "WIN-A1"]}
+        mac = {"B": ["MAC-B1"], "A": ["MAC-A1"]}
+        combined = access.merge(windows, mac)
+        for page, expected in [(2, ["WIN-B1", "WIN-B2"]), (1, ["WIN-A1", "WIN-A2"]),
+                               (3, ["MAC-A1", "MAC-B1"]), (4, []), (2, ["WIN-B1", "WIN-B2"])]:
+            self.assertEqual(access.fixture_page(combined, page), expected)
+        with self.assertRaises(ValueError):
+            access.fixture_page(combined, 0)
+        windows["B"].remove("WIN-B2")
+        with self.assertRaises(ValueError):
+            access.fixture_page(access.merge(windows, mac), 1)
 
     def test_saved_link_requires_fresh_local_identity_before_and_after_show(self):
         link = "https://app.t3.codes/threads/local/mcp%3Aone"
