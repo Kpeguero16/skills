@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 import time
@@ -119,3 +120,124 @@ elif 'list' in sys.argv:
 """
         self.assertEqual(probe([sys.executable, "-c", fake]),
                          ["a added", "b added", "a unexpected"])
+
+class PopulatedTest(unittest.TestCase):
+    def client(self, *args, discard=False):
+        command, key, *rest = args
+        if command == "start":
+            name = key
+            self.messages[name] = [rest[0]]
+            return 1, {"status": "failed", "threadId": "t-" + name,
+                       "error": "Failed to open codex provider session provider-session:test"}
+        if command == "list":
+            name = rest[0].removeprefix("p-")
+        elif key.startswith("https://"):
+            return 1, None
+        else:
+            name = key.removeprefix("t-")
+        row = {"projectId": "p-" + name, "threadId": "t-" + name,
+               "link": "https://app.t3.codes/threads/env/t-" + name,
+               "providerInstanceId": "codex", "model": "probe-invalid", "status": "failed"}
+        if command == "list":
+            return 0, [row]
+        if command == "show":
+            return 0, {"thread": row, "messages": [
+                {"role": "user", "text": text} for text in self.messages[name]]}
+        self.assertEqual(command, "send")
+        self.assertEqual(name, "a")
+        self.messages[name].append(rest[0])
+        if discard:
+            return None, None
+        return 0, dict(row, delivery="started", messageId="private")
+
+    def setUp(self):
+        self.messages = {}
+        self.projects = {"a": "p-a", "b": "p-b"}
+
+    def test_plain_text_error_on_link_read_still_allows_messaging(self):
+        def run(argv, **kwargs):
+            command, key, *rest = argv[4:]
+            if command == "add":
+                output = f"Added project p-{Path(key).name}".encode()
+                return subprocess.CompletedProcess(argv, 0, output)
+            if key == "probe-90-missing" or key.startswith("https://"):
+                return subprocess.CompletedProcess(argv, 1, b"Thread not found")
+            if command == "list" and not self.messages:
+                return subprocess.CompletedProcess(argv, 0, b"[]")
+            if command == "start":
+                key = Path(key).name
+            if command == "list":
+                rest[0] = Path(rest[0]).name
+            discard = kwargs["stdout"] == subprocess.DEVNULL
+            code, data = self.client(command, key, *rest, discard=discard)
+            return subprocess.CompletedProcess(argv, code or 0, None if discard else json.dumps(data).encode())
+
+        with patch("subprocess.run", side_effect=run):
+            report = probe([sys.executable, "-c", SERVER], seed=True)
+        self.assertIn("show by link exit 1", report)
+        self.assertEqual(len(self.messages["a"]), 3)
+        self.assertTrue(report.success)
+
+    def test_failed_runs_leave_reopenable_threads_and_separate_receipts(self):
+        from scripts.t3_access import populated
+        self.assertEqual(populated(self.client, self.projects), [
+            "a provider failed, seed recovered", "b provider failed, seed recovered",
+            "project and thread IDs and links stable", "show by link exit 1",
+            "send started", "marker only in a", "discarded acknowledgement, one copy only in a"])
+
+    def test_discovery_requires_canonical_thread_encoding(self):
+        from scripts.t3_access import populated
+
+        def client(command, key, *args, **kwargs):
+            code, data = self.client(command, "t-a" if key == "mcp:one" else key,
+                                     *args, **kwargs)
+            if data:
+                row = data[0] if command == "list" else data.get("thread", data)
+                if row["threadId"] == "t-a":
+                    row["threadId"] = "mcp:one"
+                    row["link"] = "https://app.t3.codes/threads/env/" + encoded
+            return code, data
+
+        for encoded in ("mcp:one", "mcp%3aone"):
+            self.assertEqual(populated(client, self.projects)[-1], "discovery failed")
+            self.assertEqual(len(self.messages["a"]), 1)
+        encoded = "mcp%3Aone"
+        self.assertTrue(populated(client, self.projects).success)
+
+    def test_changed_project_on_reconnect_blocks_send(self):
+        from scripts.t3_access import populated
+
+        def changed(*args, **kwargs):
+            code, data = self.client(*args, **kwargs)
+            if args == ("list", "--project", "p-a"):
+                data[0]["projectId"] = "private"
+            return code, data
+
+        self.assertEqual(populated(changed, self.projects)[-1], "reconnect failed")
+        self.assertEqual(len(self.messages["a"]), 1)
+
+    def test_duplicate_after_lost_ack_fails_without_retry(self):
+        from scripts.t3_access import populated
+
+        def duplicate(*args, **kwargs):
+            result = self.client(*args, **kwargs)
+            if kwargs.get("discard"):
+                self.messages["a"].append(args[2])
+            return result
+
+        report = populated(duplicate, self.projects)
+        self.assertEqual(report[-1], "lost acknowledgement failed")
+        self.assertFalse(report.success)
+        self.assertEqual(len(self.messages["a"]), 4)
+
+    def test_wrong_seed_on_link_read_fails_even_if_ids_match(self):
+        from scripts.t3_access import populated
+
+        def wrong(*args, **kwargs):
+            if args[1].startswith("https://"):
+                code, data = self.client("show", "t-a")
+                data["messages"][0]["text"] = "private"
+                return code, data
+            return self.client(*args, **kwargs)
+
+        self.assertEqual(populated(wrong, self.projects)[-1], "link read failed")
