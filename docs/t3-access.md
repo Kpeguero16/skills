@@ -178,7 +178,9 @@ directory, the agent checked both projects.
   `Thread <URL> is no longer available.` The help documents a thread ID.
 
 The environment ID, project IDs, thread IDs and saved links stayed the
-same. Whether the environment ID matches the URL segment remains unknown.
+same. This run didn't compare the environment ID with the URL segment.
+The [later Windows check](t3-access-fixtures.md#original-windows-fixtures)
+confirmed a match for all four fixture URLs.
 The agent verified cleanup. It did not open links in a browser, send
 follow-ups or answer gates. The replies confirm only that Codex received
 and answered the initial prompts.
