@@ -1,18 +1,14 @@
 # T3 access from a separate client
 
-[Issue #90](https://github.com/Kpeguero16/skills/issues/90) leaves #91 in
-`needs-info`. On Windows and macOS a separate client could list two empty projects by
-path. Windows also recovered two synthetic threads after provider failures.
-On both hosts, Codex answered one initial prompt in each of two local
-projects. Before and after a server restart, each client found only the
-expected thread per project and read both transcripts by ID. On both
-hosts, `thread show` failed with the returned URLs. Pagination, cross-host
-discovery, opening links in a browser or the app, live follow-ups and
-question handling remain unproven. The [Windows follow-up](t3-access-fixtures.md)
-verified local reads from saved links and combined Windows results with
-simulated Mac data. It found pending counts on both question threads.
-[The spec](https://github.com/Kpeguero16/skills/issues/89)
-also requires the #95 baseline. Khalil accepted [ADR-0002](adr/0002-board-hosting-and-card-identity.md)
+Keep #91 in `needs-info`. Both hosts listed disposable projects by path
+and ID and recovered local Codex transcripts after restart. Both rejected
+saved URLs as arguments to `thread show`. The [fixture checks](t3-access-fixtures.md)
+verified local reads by ID and a Windows follow-up with an exact ACK.
+Each host combined the other host's manually supplied aliases with its
+own. Windows paged the six saved seeds locally. Source pagination,
+remote discovery, browser or app handoff and safe replies remain open.
+The spec also requires the #95 baseline. Khalil accepted
+[ADR-0002](adr/0002-board-hosting-and-card-identity.md)
 for #97. This investigation grants no rollout approval.
 
 ## Repeat the Windows check
@@ -262,6 +258,23 @@ The environment ID, both project IDs, both thread IDs and both links
 stayed the same. The agent verified cleanup. It made no retries, sent no
 follow-ups and did not test browser links, cross-host access or gates.
 
+## Later fixture checks
+
+In a separate Windows run, two question threads showed one pending
+request each. On the Mac, the provider rejected two `gpt-6.3-astra`
+starts and T3 kept both failed rows. In two fresh projects verified
+empty by path and ID, both `gpt-5.6-luna` runs reported that
+`request_user_input` was unavailable in default mode. Before and after
+restart, list omitted the count and show returned zero for each. Keep
+questions manual in T3 and permissions unknown on both hosts.
+
+The Mac agent verified the supplied `snapshot()` after restart with an
+independent environment ID and ran `merge()` with the Windows aliases.
+The Mac CLI rejected `--limit`. The Windows verifier rejected swapped
+hosts and, in local page mode, a missing seed. It returned three stable
+pairs and an empty fourth page. See the [fixture procedure](t3-access-fixtures.md)
+for the exact inputs and the separate two-start Windows delivery check.
+
 ## Results and remaining checks
 
 On Windows, `thread --help` listed only list, start, send and show.
@@ -276,8 +289,9 @@ server or linked machines.
 | Operation | Windows | macOS |
 | --- | --- | --- |
 | Discover one seeded thread per local project | Pass after failed starts and after live replies, by path and ID | Pass, each project listed only its own thread by path and ID before and after restart. |
-| Discover across hosts | Untested | Untested |
-| Force a second page and recover the last seed | Untested | Untested |
+| Combine manually transferred aliases | CLI merged both exports | Mac agent merged both exports |
+| Discover across hosts automatically | Untested | Untested |
+| Force a second T3 source page and recover the last seed | Untested | Untested |
 | Compare explicit environment IDs after reconnect | Local ID survived restarts with empty and populated projects | Local ID survived the live restart |
 | Compare project IDs after reconnect | Both matched add and resolved by ID. Both stayed stable across restarts with empty and populated projects. | Both IDs stayed stable in the offline and live restart checks |
 | Compare thread IDs after reconnect | Pass, both matched start. Both live IDs survived the restart. | Both live threads kept their IDs |
@@ -293,9 +307,9 @@ server or linked machines.
 | Detect a known permission separately and leave it pending | Untested | Untested |
 | Send a unique marker to a busy test thread and observe queue acceptance | Untested | Untested |
 | Send to a failed test thread | Pass, CLI reported started | Untested |
-| Read the marker in thread history | Pass, once in a and absent from b | Untested |
-| Verify worker receipt | Both initial prompts reached Codex. Live follow-ups untested. | Both initial prompts reached Codex. Live follow-ups untested. |
-| Verify a matching worker response | Both initial replies matched exactly. Live follow-ups untested. | Both initial replies matched exactly. Live follow-ups untested. |
+| Read the marker in thread history | Both live prompts appeared once each before and after restart. The control stayed empty. | No sends |
+| Verify worker receipt | Initial prompts and one idle follow-up reached Codex. | Both initial prompts reached Codex. No sends. |
+| Verify a matching worker response | Initial ACKs and the idle follow-up ACK matched before and after restart. | Both initial ACKs matched. No sends. |
 | Drop the acknowledgement and count copies before any retry | Pass, once in a and absent from b | Untested |
 | Compare due times with starts within ten minutes | Untested | Untested |
 | Omit a start with complete history and detect the miss | Untested | Untested |
@@ -321,8 +335,8 @@ owner changes scope. The local read fallback does not establish UI access.
 - #91 and later work need discovery and links. Keep inline replies off.
   Handle gates and ambiguous questions in T3. Show permission status as
   unavailable even when the ordinary queue is empty. Offer links once verified.
-- Hold #91 follow-ups and #92 group sends. Treat uncertain delivery as
-  unknown and reconcile before retrying.
+- Hold #91 follow-ups and #92 group sends pending busy-thread and delivery
+  checks. Treat uncertain delivery as unknown and reconcile before retrying.
 - Show schedule history as unknown in #91. Hold automatic catch-up in #93
   and #94 pending verified history or an independent schedule log.
 - Disable #92 outage exceptions and #94 board approvals. Keep the existing

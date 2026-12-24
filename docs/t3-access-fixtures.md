@@ -1,10 +1,10 @@
 # Verify disposable T3 threads after restart
 
-This Windows check used standalone T3 0.1.9 and Codex CLI 0.180.0.
+Both hosts used standalone T3 0.1.9. Windows used Codex CLI 0.180.0.
 Keep #91 in needs-info. The check covers known fixtures. It cannot prove
 that a listing includes every thread or that two machines can communicate.
 
-## Repeat on one host
+## Original Windows fixtures
 
 Use a fresh temporary directory for the projects and T3 state. Put the
 installed Codex executable on PATH with its normal sign-in. Run every T3
@@ -51,7 +51,39 @@ Neither a run ID nor a prompt tag identifies a pending request. The two
 counts cannot distinguish ordinary questions from gates. Use the validated
 read to locate the conversation locally. Leave all decisions to the
 operator in T3. Permission status stays unknown even at zero. No answer,
-resolution, stale ID rejection, UI handoff or follow-up delivery was tested.
+resolution, stale ID rejection or UI handoff was tested.
+
+## Windows follow-up in a separate base
+
+The installed Codex catalog listed `gpt-6.3-astra` as supported. After the
+four empty checks above, the agent used exactly two authorized starts.
+The first used the explicit provider and model above in A. The agent
+checked the exact ACK and zero pending requests before spending the
+second start on the same thread.
+
+```text
+t3 thread send ID "Reply only with ACK-<fresh-marker>. No tools or file access." --wait --json --base-dir BASE
+```
+
+Both commands exited 0. Send returned the original thread ID. Before and
+after restart, show returned exactly the two unique prompts and their
+matching ACKs in order, once each, with zero pending requests. Both path
+and ID listings showed the same thread and link in A and no rows in B.
+The environment ID stayed stable. The agent removed the temporary base.
+There were no retries or resends. This tested an idle thread. It did
+not exercise queueing or recovery from a lost live acknowledgement.
+
+## Mac question fixtures
+
+The Mac agent reported two earlier starts that the provider rejected
+for `gpt-6.3-astra`. T3 retained both failed rows. The agent registered
+two fresh projects and confirmed empty listings by path and ID for each.
+One `gpt-5.6-luna` start per project asked for `request_user_input`.
+MAC-A1 and MAC-B1 both completed and reported that the tool was
+unavailable in default mode. Before and after restart, list omitted the
+pending count and show returned `pendingRequestCount` of 0 for both.
+`question_policy` kept both manual in T3 with permissions unknown.
+The Mac CLI rejected `--limit`. The agent made no sends.
 
 ## Check the private manifest and combine aliases
 
@@ -86,14 +118,28 @@ Save each sanitized object as a separate JSON file. Windows produced
 {"A":["WIN-A1","WIN-A2"],"B":["WIN-B1","WIN-B2"]}
 ```
 
-The simulated Mac input was
+After restart the Mac agent ran the supplied `snapshot()` with the local
+`environment-id` read independently. The Mac export was
 
 ```json
 {"A":["MAC-A1"],"B":["MAC-B1"]}
 ```
 
-Run `python3 scripts/t3_access_verify.py windows.json mac.json` with
-the actual Mac export when available. Use MAC-A1, MAC-B1 and successive
-numbers for additional fixtures. The output keeps both hosts separate.
-Only the Windows rows came from a live server. This offline comparison
-does not authenticate either source or exercise a network adapter.
+The agents transferred only these aliases manually. The Mac agent ran
+`merge()` with the Windows aliases. On Windows the CLI combined both
+exports and kept the two A projects and the two B projects separate.
+
+```text
+python3 scripts/t3_access_verify.py windows.json mac.json
+python3 scripts/t3_access_verify.py windows.json mac.json --page 1
+```
+
+Plain merge checks host and project labels. Swapping the files failed.
+For this six-seed run, `--page` also requires the exact inventory above.
+Removing WIN-B2 failed even on page 1. Pages 1 through 3 returned the
+Windows A pair, the Windows B pair and the Mac pair in that order.
+Page 4 returned `[]`. Reading page 2 again returned the same pair.
+
+These pages cover a fixed local snapshot. Neither client authenticated
+the other host, discovered remote threads or proved that T3 listed every
+source row. No browser or app handoff was tested.

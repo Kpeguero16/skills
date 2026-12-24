@@ -72,10 +72,26 @@ def merge(windows, mac):
     return {"windows": windows, "mac": mac}
 
 
+def fixture_page(combined, page):
+    """Page the known six seeds locally, with two markers per page."""
+    if page < 1:
+        raise ValueError("pages start at 1")
+    markers = [marker for host in ("windows", "mac") for project in ("A", "B")
+               for marker in sorted(combined[host][project])]
+    if markers != ["WIN-A1", "WIN-A2", "WIN-B1", "WIN-B2", "MAC-A1", "MAC-B1"]:
+        raise ValueError("unexpected fixture inventory")
+    return markers[2 * (page - 1):2 * page]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("windows", type=Path)
     parser.add_argument("mac", type=Path)
+    parser.add_argument("--page", type=int, help="check the six saved seeds and return a local page (1-based)")
     args = parser.parse_args()
-    print(json.dumps(merge(json.loads(args.windows.read_text(encoding="utf-8-sig")),
-                           json.loads(args.mac.read_text(encoding="utf-8-sig")))))
+    try:
+        combined = merge(json.loads(args.windows.read_text(encoding="utf-8-sig")),
+                         json.loads(args.mac.read_text(encoding="utf-8-sig")))
+        print(json.dumps(combined if args.page is None else fixture_page(combined, args.page)))
+    except ValueError as error:
+        parser.error(str(error))
