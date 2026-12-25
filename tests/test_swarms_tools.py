@@ -815,7 +815,7 @@ class PublishFlow(unittest.TestCase):
         self.assertIn("LINKED framework the wording edit filled the links", out)
         self.assertIn("RESULT posted", out)
 
-    def checks(self, on=None, files=(), diff=""):
+    def checks(self, on=None, files=(), diff="", commits=None):
         fake = FakeGh()
         shas = {"feat/x-arun": "a" * 40, "docs/x-arun": "b" * 40}
 
@@ -828,7 +828,8 @@ class PublishFlow(unittest.TestCase):
             if args[0] == "api" and "/compare/" in args[1] and not json_out:
                 return diff
             if args[0] == "api" and "/compare/" in args[1]:
-                return {"ahead_by": 1, "behind_by": 0, "commits": COMMITS, "files": list(files), "merge_base_commit": {"sha": "c" * 40}}
+                return {"ahead_by": 1, "behind_by": 0, "commits": commits or COMMITS, "files": list(files),
+                        "merge_base_commit": {"sha": "c" * 40}}
             if args[:2] == ("pr", "list"):
                 return []
             if args[0] == "api" and "/issues/" in args[1]:
@@ -1023,6 +1024,20 @@ class PublishFlow(unittest.TestCase):
                 mock.patch.object(swarms, "upstream_remote", lambda clone, repo: "upstream"):
             fails = [line for line in self.checks(diff=diff) if line.startswith("FAIL")]
         self.assertTrue(any("_helper is added in swarms/a.py, and the base already defines it in swarms/b.py" in f for f in fails), fails)
+
+    def test_code_written_before_the_council_approved_fails(self):
+        self.approve()
+        old = swarms.council.load(self.task)  # from before approved_at existed
+        new = dict(old, approved_at="2026-12-23T20:12:00+00:00")
+        for item, date, status in ((new, "2026-12-23T20:04:00Z", "FAIL"), (new, "2026-12-23T20:12:00Z", "PASS"),
+                                   (new, "2026-12-23T20:30:00Z", "PASS"), (old, "2026-12-23T20:04:00Z", None)):
+            with self.subTest(date=date, status=status):
+                swarms.council.write(self.task, item)
+                commit = dict(COMMITS[0], commit=dict(COMMITS[0]["commit"], author={"date": date}))
+                lines = self.checks(commits=[commit])
+                found = [line for line in lines if "the council approved the spec" in line]
+                self.assertEqual([line.split()[0] for line in found], [status] * 2 if status else [], found)
+                self.assertEqual(any(line.startswith("FAIL") for line in lines), status == "FAIL", lines)
 
     def test_checks_fail_without_approval(self):
         fails = [line for line in self.checks() if line.startswith("FAIL")]

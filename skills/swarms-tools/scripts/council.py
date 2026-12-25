@@ -1,4 +1,5 @@
 """The owner writes the record. Each reply echoes its dispatch, even if the spec changed."""
+import datetime as dt
 import hashlib
 import json
 import re
@@ -56,7 +57,7 @@ def revision(task, item):
     require(spec.strip(), "empty spec")
     if item["mode"] == "new" and item.get("number"):
         spec = re.sub(rf"(?im)^Issue: #{item['number']}$", "Issue: new", spec, count=1)
-    facts = {k: v for k, v in item.items() if k not in ("runs", "decisions", "number", "opened", "changes")}
+    facts = {k: v for k, v in item.items() if k not in ("runs", "decisions", "number", "opened", "changes", "approved_at")}
     return digest(json.dumps(facts, sort_keys=True) + "\n" + spec)
 
 
@@ -209,6 +210,27 @@ def check(item, rev, push=False):
     return summary(item, rev)
 
 
+def record_approval(task, item):
+    """Keep the first time direction passed. Items from before approved_at existed have no key and stay without one,
+    since a later approval would look like their first."""
+    if item.get("approved_at", "") is not None:
+        return
+    try:
+        check(item, revision(task, item))
+    except SystemExit:
+        return
+    item["approved_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def early_commits(item, commits):
+    """The SHAs of GitHub's commits written before direction was approved, by author date, which a rebase keeps."""
+    if not item.get("approved_at"):
+        return []
+    approved = dt.datetime.fromisoformat(item["approved_at"])
+    return [c["sha"] for c in commits
+            if dt.datetime.fromisoformat(c["commit"]["author"]["date"].replace("Z", "+00:00")) < approved]
+
+
 def decide(a, item, rev):
     require(len(a.args) == 2 and a.question and (a.answer or "").strip(), "give kind result --question --answer")
     kind, result = a.args
@@ -247,7 +269,8 @@ def run(a):
                 owner = family
                 break
         item = dict(item=task.resolve().name, target=a.t.name, source=a.source, owner=owner,
-                    repo=a.repo, mode=a.issue, runs=[], decisions=[], ask=a.ask_me, triggers=a.trigger or [], changes={})
+                    repo=a.repo, mode=a.issue, runs=[], decisions=[], ask=a.ask_me, triggers=a.trigger or [], changes={},
+                    approved_at=None)
         if a.issue not in ("new", "security"):
             require(re.fullmatch("[1-9][0-9]*", a.issue), "invalid issue")
             item["number"] = int(a.issue)
@@ -283,4 +306,5 @@ def run(a):
             return
         else:
             print(rev)
+    record_approval(task, item)
     write(task, item)

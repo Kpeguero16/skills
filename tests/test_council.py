@@ -105,6 +105,39 @@ class Council(unittest.TestCase):
         self.spec.write_text("another change")
         self.council("check", fail="proof")
 
+    def test_the_first_approval_time_is_kept(self):
+        def approved_at():
+            return swarms.council.load(self.task).get("approved_at", "no key")
+
+        def set_item(**fields):
+            swarms.council.write(self.task, dict(swarms.council.load(self.task), **fields))
+
+        self.council("update", "--ask-me")
+        self.approve()
+        self.assertIsNone(approved_at())  # the seats agree, but Khalil hasn't answered
+        self.decision("escalation")
+        self.assertRegex(approved_at(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
+        # A trigger found while coding goes back to the council and keeps the first time.
+        first = "2026-01-02T03:04:05+00:00"
+        set_item(approved_at=first)
+        self.council("check")
+        self.council("update", "--trigger", "size")
+        self.spec.write_text("larger change")
+        self.approve()
+        self.decision("escalation")
+        self.council("check")
+        self.assertEqual(approved_at(), first)
+        # An item saved before the time was recorded never gets a late one.
+        item = swarms.council.load(self.task)
+        del item["approved_at"]
+        swarms.council.write(self.task, item)
+        self.council("check")
+        self.spec.write_text("changed again")
+        self.approve()
+        self.decision("escalation")
+        self.council("check")
+        self.assertEqual(approved_at(), "no key")
+
     def test_requested_round(self):
         objection = "CHANGES\nshould x.py:1 use helper"
         self.approve(proof=objection)
