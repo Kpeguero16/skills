@@ -3273,6 +3273,7 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
         say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
                     "`publish approve --question <file> --answer <his reply>`")
     lines += upstream_checks(t, task, m)
+    item = {}
     try:
         item = publication_item(t, task, m)
         if "legacy" not in item:
@@ -3323,6 +3324,12 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{owner}:{pr['sha']}")
             say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
             commits = [(c["sha"], c["commit"]["message"], len(c["parents"])) for c in cmp.get("commits") or []]
+            early = council.early_commits(item, cmp.get("commits") or [])
+            if early:
+                say("FAIL", f"{tag} {', '.join(sha[:8] for sha in early)} written before the council approved the spec at "
+                            f"{item['approved_at']}; tell Khalil, then redo the change from the approved spec in a new commit")
+            elif item.get("approved_at"):
+                say("PASS", f"{tag} every commit was written after the council approved the spec")
             refused = models.commit_problems(commits, t.models)
             if len(commits) != cmp["ahead_by"]:
                 refused.append(f"only {len(commits)} of {cmp['ahead_by']} commits could be read, so their models aren't checked")
