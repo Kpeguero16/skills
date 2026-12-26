@@ -31,7 +31,7 @@ import time
 import tokenize
 import urllib.parse
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 USER = "Kpeguero16"
 SIZE_BUCKETS = ((30, "under 30"), (100, "30 to 99"), (300, "100 to 299"), (None, "300 and up"))
@@ -107,13 +107,14 @@ def dropped_note(brief: str | None) -> Path | None:
     if not brief:
         return None
     tasks_pull()
-    note = tasks_dir() / re.sub(r"^\d+-", "", Path(brief).stem) / "DROPPED.md"
+    note = tasks_dir() / re.sub(r"^\d+-", "", PureWindowsPath(brief).stem) / "DROPPED.md"
     return note if note.is_file() else None
 
 
 def lead_slug(lead) -> str:
-    """A lead's file name without its number, in one spelling: 2-Agent_Run.md and 5-agent-run.md match."""
-    stem = re.sub(r"^\d+-", "", Path(clean_cell(lead)).stem) if clean_cell(lead) else ""
+    """A lead's file name without its number, in one spelling: 2-Agent_Run.md and 5-agent-run.md match.
+    PureWindowsPath reads either machine's slashes."""
+    stem = re.sub(r"^\d+-", "", PureWindowsPath(clean_cell(lead)).stem) if clean_cell(lead) else ""
     return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
 
 
@@ -1272,11 +1273,14 @@ def source_form(text) -> str:
 
 
 def brief_key(brief) -> str:
-    """A brief path in one comparable form. A relative path sits under the Framework's code clone, where the
+    """A brief path in one comparable form. A lead is known by its path inside the tasks root, since each machine
+    keeps that root in its own place. Any other relative path sits under the Framework's code clone, where the
     tasks folder was before the tasks root, whichever target the command runs for."""
     brief = clean_cell(brief)
     if not brief:
         return ""
+    if lead := re.search(r"(?:^|/)(leads/\d{4}-\d\d-\d\d/[^/]+)$", brief.replace("\\", "/")):
+        return lead.group(1)
     path = Path(brief).expanduser()
     return os.path.normpath(str(path if path.is_absolute() else TARGETS[DEFAULT_TARGET].code.clone() / path))
 

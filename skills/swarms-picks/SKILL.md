@@ -142,4 +142,19 @@ Kye posts most of his issues between noon and 5 PM, and other contributors open 
 
 ## 7. When I pick
 
-When I name the items to run, such as "run 1, 3 and 5", run `git fetch upstream <base>` in each picked target's code clone (`master` in the swarms clone, `main` in the Swarms-API clone), then start one T3 thread per item with `t3_thread_launch`: the `projectId` of the T3 project for that clone, `workspaceStrategy` set to `{type: "worktree", baseRef: "upstream/<base>"}`, `modelSelection` set to `{provider: "claudeAgent", model: <what python3 $T models --start --target <target> prints>, options: [{id: "effort", value: "high"}]}`, and one message. Every item uses that model, however small it is. Each message is `Own it: <lead path>`, for a Shortlist item, a Big PRs item or a security fix alike. The council reviews direction before coding. I approve public text separately. Don't use `create_threads`. It has no worktree option, so its threads land in the main clone. Reply with each thread's link.
+When I name the items to run, such as "run 1, 3 and 5", start one T3 thread per item, spread over my machines. If I name a machine, use that one.
+
+1. **Send the leads.** Run `python3 $T tasks sync`, so every machine can pull them. If it fails, run every item on this machine and say why.
+2. **Find the machines.** Run `t3_environment_read` with no id for this one, then once for each machine in `t3_environment_links`. Go by whether that call answers, not by the link's `status`, which can say `unreachable` for a machine that answers. For each one that does, find the picked targets' projects with `t3_project_list` and its `environmentId`, by `repositoryIdentity`. A machine without a target's project can't take that target's items.
+3. **Place the items.** Start from each machine's `memoryAvailableGb`. Give each item in turn to the machine with the most left that can take it, then subtract 1 GB from that machine. Pass over a machine at 90% CPU or more, or with less than 1 GB left, while another can take the item. When none has room, use the one with the most left and say so. Don't go by `pressure`: it said `none` on a PC at 100% CPU with 0.2 GB free. The 1 GB is a guess, so correct it here once a batch shows the real figure.
+4. **Launch.** On this machine, first run `git fetch upstream <base>` in each picked target's code clone (`master` in the swarms clone, `main` in the Swarms-API clone). Then call `t3_thread_launch` per item with:
+   - `environmentId`: the machine's, left out for this one, and that machine's own `projectId`.
+   - `clientRequestId`: `own-<date>-<N>-<machine>`, so a retry can't start the item twice.
+   - `workspaceStrategy`: `{type: "worktree", baseRef: "upstream/<base>", startFromOrigin: true}`.
+   - `modelSelection`: `{instanceId: "claudeAgent", model: <what python3 $T models --start --target <target> prints>, options: {effort: "high"}}`. Every item uses that model, however small it is.
+   - `message`: `Own it: leads/<date>/<N>-<slug>.md`, for a Shortlist item, a Big PRs item or a security fix alike. The path is relative to the tasks root, because an absolute one opens on one machine only.
+
+   If a launch on another machine fails, check with `t3_thread_list` and the same `clientRequestId` that no thread started, then place the item again without that machine.
+5. **Reply** with each thread's link and machine, and any machine you left out, with the reason.
+
+The council reviews direction before coding. I approve public text separately. Don't use `create_threads`. It has no worktree option, so its threads land in the main clone.

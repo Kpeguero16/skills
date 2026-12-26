@@ -486,6 +486,17 @@ class Ledger(unittest.TestCase):
             self.assertEqual((got[0]["pr"], got[0]["item"], got[0]["source"], got[0]["est_lines"]),
                              ("kyegomez/swarms#9", "[TEST][t][Delete the dead test]", "deletion", "55"))
 
+    def test_a_lead_listed_on_one_machine_matches_its_path_on_another(self):
+        name = "leads/2026-12-26/2-uv-cache.md"
+        listed = f"C:/Users/me/Documents/Programming/swarms-tasks/{name}"
+        for here in (name, f"/home/me/swarms-tasks/{name}", listed.replace("/", "\\")):
+            rows = [{"item": "[FIX][a][b]", "source": "issue #9", "pr": "", "brief": listed, "state": "listed"}]
+            row = swarms.ledger_upsert(rows, pr="o/r#1", brief=here, state="open")
+            self.assertEqual((len(rows), row["item"], row["state"]), (1, "[FIX][a][b]", "open"), here)
+        rows = [{"item": "x", "pr": "", "brief": listed}]
+        self.assertIsNone(swarms.pick_for(rows, "leads/2026-12-25/2-uv-cache.md"))
+        self.assertEqual(swarms.lead_slug(listed.replace("/", "\\")), "uv-cache")
+
     def test_later_marks_a_revert_and_someone_elses_fix_that_removes_my_lines(self):
         def pr(n, title, day, author="someone", files=("swarms/a.py",), body=""):
             return {"number": n, "title": title, "body": body, "author": {"login": author},
