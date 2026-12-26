@@ -88,6 +88,7 @@ Each machine I regularly do Swarms work on runs this once a week from its own T3
 | --- | --- | --- |
 | Windows PC | 10:00 | `pc`, the default |
 | MacBook Air | 10:20 | `mac`, the default |
+| Linux desktop | 10:40 | `linux`, the default |
 
 The retro reads this table to find a machine that missed its cleanup, so add a row with each new job, 20 minutes after the last. T3 only lets a thread started on a machine, or over a link with full access, create that machine's schedule. Every machine runs the fork pass too. A branch the first machine deleted is gone by the time the next one plans, so the second pass finds nothing to do.
 
