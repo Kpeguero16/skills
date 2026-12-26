@@ -72,7 +72,7 @@ The defaults are the Mac layout, from each target's profile. Set these to overri
 | `SWARMS_API_REPO` | `~/Documents/Programming/Swarms-API` |
 | `SWARMS_API_DOCS_REPO` | `~/Documents/Programming/swarms-api-docs` |
 | `SWARMS_TASKS` | `~/Documents/Programming/swarms-tasks`, a clone of `Kpeguero16/swarms-tasks` |
-| `SWARMS_MACHINE` | `mac` on macOS, `pc` on Windows. It names this machine's ledger file and its `prune` record. Set it on a second Mac. |
+| `SWARMS_MACHINE` | `mac` on macOS, `pc` on Windows, `linux` on Linux. It names this machine's ledger file and its `prune` record. Set it on a second Mac. |
 
 ## Records
 
