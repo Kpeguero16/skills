@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
 import json
 import os
 import subprocess
@@ -209,6 +210,31 @@ class TasksRepo(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SWARMS_TASKS": str(self.base / "seed")}):  # and nothing is pushed there
             self.assertEqual(swarms.main(["ledger", "add", "--item", "x"]), 1)
         self.assertEqual(git(self.base / "seed", "status", "--porcelain"), "")
+
+    def test_wait_ends_on_a_finished_item_a_stalled_seat_or_its_limit(self):
+        mac = self.clone("mac")
+        lead, other = "leads/2026-12-27/19-pin.md", "leads/2026-12-27/20-page.md"
+        old = {"seat": "proof", "model": "sol", "revision": "a"}
+        seat = {"seat": "proof", "model": "sol", "revision": "b"}
+        def wait(runs, *flags):
+            (mac / "pin").mkdir(exist_ok=True)
+            (mac / "pin/item.json").write_text(json.dumps({"source": f"C:/tasks/{lead}", "runs": runs}), encoding="utf-8")
+            with mock.patch("sys.stdout", io.StringIO()) as out:
+                code = swarms.main(["tasks", "wait", lead, other, "--every", "0", "--limit", "0", *flags])
+            return code, out.getvalue().strip()
+        stalled = (1, f"RESULT stalled no verdict in 0 minutes: {lead} proof (sol)")
+        pending = (1, f"RESULT pending after 0 minutes: {lead}, {other}")
+        for runs, flags, want in (
+            ([seat], ["--stall", "0"], stalled),
+            ([seat], [], pending),  # dispatched a moment ago
+            ([{**seat, "reply": "APPROVE"}], ["--stall", "0"], pending),
+            ([{**seat, "failed": True}, {**seat, "reply": "APPROVE"}], ["--stall", "0"], pending),
+            ([old, {**seat, "reply": "APPROVE"}], ["--stall", "0"], pending),  # a spec edit replaced its round
+        ):
+            self.assertEqual(wait(runs, *flags), want, runs)
+        with swarms.ledger_edit("a PR") as rows:
+            swarms.ledger_upsert(rows, item="x", pr="o/r#1", brief=f"/home/me/tasks/{other}", state="open")
+        self.assertEqual(wait([seat], "--stall", "0"), (0, f"RESULT finished {other} o/r#1"))
 
     def test_migrate_moves_the_old_folder_and_fills_each_rows_target(self):
         old = self.base / "old"
