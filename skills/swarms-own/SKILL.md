@@ -24,7 +24,7 @@ Send evidence runs to subagents: the repro, scans, test comparisons on both tree
 
 ## Steps
 
-1. **Restate.** Read the lead, then Kye's `AGENTS.md` and `CLAUDE.md` in this worktree. In two or three sentences, give the goal and the smallest change that meets it. Run `python3 $T competition <issue> <symbol>`, and say so if someone has opened a PR since the lead was written.
+1. **Restate.** For a lead, run `python3 $T tasks pull` first, since another machine may have written it: a path like `leads/<date>/<file>` is relative to this machine's tasks root. Then run `git fetch upstream <base>` and `git merge --ff-only upstream/<base>` in this worktree, so a clone that was behind doesn't matter. Read the lead, then Kye's `AGENTS.md` and `CLAUDE.md` in this worktree. In two or three sentences, give the goal and the smallest change that meets it. Run `python3 $T competition <issue> <symbol>`, and say so if someone has opened a PR since the lead was written.
 2. **Prove the problem by running it**, on the base, before writing the spec. Follow `verify-swarms`, and put the repro in the run folder, not this worktree. The proof depends on the kind of item:
    - A bug: follow phases 1 and 2 of `../diagnosing-bugs/SKILL.md` to build a check that goes red on the base, then minimise it. Its other phases wait for step 6.
    - A deletion: `python3 $T scan <name> --tree <base tree> --docs <docs tree>` across code, tests, examples and docs, plus the module's tests on the base for step 6 to compare.

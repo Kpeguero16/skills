@@ -31,7 +31,7 @@ import time
 import tokenize
 import urllib.parse
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 USER = "Kpeguero16"
 SIZE_BUCKETS = ((30, "under 30"), (100, "30 to 99"), (300, "100 to 299"), (None, "300 and up"))
@@ -107,13 +107,14 @@ def dropped_note(brief: str | None) -> Path | None:
     if not brief:
         return None
     tasks_pull()
-    note = tasks_dir() / re.sub(r"^\d+-", "", Path(brief).stem) / "DROPPED.md"
+    note = tasks_dir() / re.sub(r"^\d+-", "", PureWindowsPath(brief).stem) / "DROPPED.md"
     return note if note.is_file() else None
 
 
 def lead_slug(lead) -> str:
-    """A lead's file name without its number, in one spelling: 2-Agent_Run.md and 5-agent-run.md match."""
-    stem = re.sub(r"^\d+-", "", Path(clean_cell(lead)).stem) if clean_cell(lead) else ""
+    """A lead's file name without its number, in one spelling: 2-Agent_Run.md and 5-agent-run.md match.
+    PureWindowsPath reads either machine's slashes."""
+    stem = re.sub(r"^\d+-", "", PureWindowsPath(clean_cell(lead)).stem) if clean_cell(lead) else ""
     return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
 
 
@@ -1272,11 +1273,14 @@ def source_form(text) -> str:
 
 
 def brief_key(brief) -> str:
-    """A brief path in one comparable form. A relative path sits under the Framework's code clone, where the
+    """A brief path in one comparable form. A lead is known by its path inside the tasks root, since each machine
+    keeps that root in its own place. Any other relative path sits under the Framework's code clone, where the
     tasks folder was before the tasks root, whichever target the command runs for."""
     brief = clean_cell(brief)
     if not brief:
         return ""
+    if lead := re.search(r"(?:^|/)(leads/\d{4}-\d\d-\d\d/[^/]+)$", brief.replace("\\", "/")):
+        return lead.group(1)
     path = Path(brief).expanduser()
     return os.path.normpath(str(path if path.is_absolute() else TARGETS[DEFAULT_TARGET].code.clone() / path))
 
@@ -4388,6 +4392,46 @@ def migrate_tasks(source: Path, ledger_only: bool) -> list[str]:
     return out
 
 
+def pending_seats(root: Path, key: str) -> list[tuple[dict, float]]:
+    """The council seats of a lead's item that have no verdict yet, each with when the item's record last changed."""
+    out = []
+    for path in root.glob("*/item.json"):
+        item = json.loads(path.read_text(encoding="utf-8"))
+        runs = item.get("runs") or []
+        if not runs or brief_key(item.get("source")) != key:
+            continue
+        # The commit time, since a pull stamps a file from another machine with this machine's clock.
+        changed = tasks_git(root, "log", "-1", "--format=%ct", "--", f"{path.parent.name}/item.json").stdout.strip()
+        out += [(r, float(changed or path.stat().st_mtime)) for r in runs
+                if r["revision"] == runs[-1]["revision"] and "reply" not in r and not r.get("failed")]
+    return out
+
+
+def tasks_wait(root: Path, leads: list[str], stall: float, limit: float, every: float) -> int:
+    """Wait for a running item to finish, for a council seat with no verdict in stall minutes, or for the limit."""
+    keys = {brief_key(lead): lead for lead in leads}
+    start = time.time()
+    while True:
+        tasks_pull(root, again=True)
+        done = {brief_key(r.get("brief")): r.get("pr") or "dropped" for r in ledger_rows()
+                if r.get("pr") or r.get("state") == "dropped"}
+        finished = [f"{lead} {done[key]}" for key, lead in keys.items() if key in done]
+        if finished:
+            print("RESULT finished " + ", ".join(finished))
+            return 0
+        now = time.time()
+        # Counted from this command's start at the earliest, so a restart after a stall gives the seat a full wait.
+        stuck = [f"{lead} {run['seat']} ({run['model']})" for key, lead in keys.items()
+                 for run, changed in pending_seats(root, key) if now - max(changed, start) >= stall * 60]
+        if stuck:
+            print(f"RESULT stalled no verdict in {stall:g} minutes: " + ", ".join(stuck))
+            return 1
+        if now - start >= limit * 60:
+            print(f"RESULT pending after {limit:g} minutes: " + ", ".join(leads))
+            return 1
+        time.sleep(every)
+
+
 def cmd_tasks(a):
     root = tasks_dir()
     if a.action == "migrate":
@@ -4397,6 +4441,10 @@ def cmd_tasks(a):
         return 0
     if not (is_clone(root) and names_tasks_repo(root)):
         raise SystemExit(f"FAIL {root} isn't a clone of {TASKS_REPO}; run doctor")
+    if a.action == "wait":
+        if not a.leads:
+            raise SystemExit("FAIL give the lead of each running item")
+        return tasks_wait(root, a.leads, a.stall, a.limit, a.every)
     if a.action == "pull":
         tasks_pull(root, again=True)
     else:
@@ -4923,8 +4971,12 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(flag)
     p.set_defaults(func=cmd_ledger)
 
-    p = sub.add_parser("tasks", help="the tasks repo: pull, sync (commit and push what's written) or migrate")
-    p.add_argument("action", choices=["pull", "sync", "migrate"])
+    p = sub.add_parser("tasks", help="the tasks repo: pull, sync (commit and push what's written), wait or migrate")
+    p.add_argument("action", choices=["pull", "sync", "wait", "migrate"])
+    p.add_argument("leads", nargs="*", help="wait: the lead of each running item, leads/<date>/<file>")
+    p.add_argument("--stall", type=float, default=15, help="wait: minutes a council seat may go without a verdict")
+    p.add_argument("--limit", type=float, default=60, help="wait: minutes before it gives up")
+    p.add_argument("--every", type=float, default=300, help="wait: seconds between checks")
     p.add_argument("-m", "--message", help="sync: the commit message")
     p.add_argument("--source", help="migrate: the old tasks folder, such as ~/Documents/Programming/swarms/tasks")
     p.add_argument("--ledger-only", action="store_true", help="migrate: move only the ledger, as on a second machine")
