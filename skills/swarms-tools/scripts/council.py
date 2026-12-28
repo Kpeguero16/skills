@@ -8,6 +8,8 @@ from pathlib import Path
 MODELS = {"proof": ("sol", "hydrogen"), "kye": ("opus", "sonnet"),
           "minimalist": ("hydrogen", "sol"), "portfolio": ("sonnet", "opus")}
 
+TRIGGERS = ["public-api", "dependency", "size", "security"]
+
 
 def parser(sub, command):
     p = sub.add_parser("council", help="record and check direction in a task folder")
@@ -21,7 +23,7 @@ def parser(sub, command):
     p.add_argument("--issue")
     p.add_argument("--repo", choices=["code", "docs"], default="code")
     p.add_argument("--ask-me", action="store_true")
-    p.add_argument("--trigger", action="append", choices=["public-api", "dependency", "size", "security"])
+    p.add_argument("--trigger", action="append", choices=TRIGGERS)
     p.add_argument("--question", type=Path)
     p.add_argument("--answer")
     p.add_argument("--push", action="store_true")
@@ -97,7 +99,7 @@ def dispatch(item, rev, seat, number, model):
                 require(not latest(item, rev), "requested revision needs a new spec")
             elif current and n == 1:
                 # Rework or a trigger discovered during coding starts a fresh council.
-                check(dict(item, ask=False, triggers=[]), prior)
+                check_votes(item, prior)
             else:
                 require(n == current + 1, "new revision needs the next round")
                 require(current < 3 and not last.get("requested"), "revision needs Khalil's change request")
@@ -144,11 +146,17 @@ def save(item, reply):
     run = next((r for r in item["runs"] if r["header"] == header and "reply" not in r and not r.get("failed")), None)
     require(run, "no matching dispatch")
     require(verdict in ("APPROVE", "CHANGES"), "expected APPROVE or CHANGES")
-    levels = []
+    levels, triggers = [], []
     for line in findings:
         if line.startswith("note "):
             continue
         level = line.split(" ")[0]
+        if level == "trigger":
+            name = line.split(" ")[1:2]
+            require(name and name[0] in TRIGGERS and re.search(r"\S+:\d+\b|`.+`", line),
+                    f"trigger needs one of {', '.join(TRIGGERS)} and command or file:line")
+            triggers += name
+            continue
         require(level in ("blocker", "should", "nit") and re.search(r"\S+:\d+\b|`.+`", line),
                 "finding needs severity and command or file:line")
         levels.append(level)
@@ -163,6 +171,8 @@ def save(item, reply):
         run.get("requested") or run["round"] > 3 or run["ruling"] or bool(upheld)
     )
     run.update(reply=reply, verdict="CHANGES" if changes else "APPROVE", blocker="blocker" in levels)
+    if triggers:
+        run["triggers"] = triggers
 
 
 def complete(votes):
@@ -187,15 +197,22 @@ def answer(item, kind, rev):
                  if d["kind"] == kind and d["revision"] == rev), None)
 
 
+def named_triggers(item):
+    """Triggers a seat named. They stay on its run, since adding one to the item's own would void the votes."""
+    return sorted({t for r in item["runs"] for t in r.get("triggers", ())} - set(item["triggers"]))
+
+
 def summary(item, rev):
     votes = latest(item, rev)
     named = {s: " on Khalil's word" if v.get("substitute") else "" for s, v in votes.items()}
     seats = ", ".join(f"{s} {v.get('verdict', 'pending')} ({v['model']}{named[s]}, round {v['round']})"
                       for s, v in votes.items())
-    return f"Council {seats}. Changes: {item['changes'].get(rev, 'none')}"
+    found = named_triggers(item)
+    return (f"Council {seats}. Changes: {item['changes'].get(rev, 'none')}"
+            + (f". Triggers a seat named: {', '.join(found)}" if found else ""))
 
 
-def check(item, rev, push=False):
+def check_votes(item, rev):
     votes = latest(item, rev)
     require_active(item)
     decision = answer(item, "split", rev)
@@ -203,7 +220,11 @@ def check(item, rev, push=False):
     if not (split(votes) and decision == "approve"):
         for seat in MODELS:
             require(votes.get(seat, {}).get("verdict") == "APPROVE", f"{seat} missing approval on {rev}")
-    if item["ask"] or item["triggers"]:
+
+
+def check(item, rev, push=False):
+    check_votes(item, rev)
+    if item["ask"] or item["triggers"] or named_triggers(item):
         require(answer(item, "escalation", rev) == "approve", f"missing escalation approval on {rev}")
     if push:
         require(item.get("number") or item["mode"] == "security", "missing recorded issue")
@@ -244,7 +265,7 @@ def decide(a, item, rev):
     else:
         if kind == "escalation":
             require(answer(item, kind, rev) != "change", "revise the spec first")
-            check(dict(item, ask=False, triggers=[]), rev)
+            check_votes(item, rev)
         else:
             check(item, rev)
             require(item["mode"] == "new" and not item.get("number"), "not a new issue")
