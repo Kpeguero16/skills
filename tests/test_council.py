@@ -379,6 +379,29 @@ class Council(unittest.TestCase):
                 body.write_text("Closes #7\n")
                 self.assertFalse([line for line in swarms.issue_checks(t, self.task, m, recorded) if line.startswith("FAIL")])
 
+    def test_a_trigger_a_seat_names_needs_khalil_and_no_new_round(self):
+        blocker = "blocker x.py:1 broken"
+        self.approve(proof=f"CHANGES\n{blocker}\ntrigger security x.py:9 client sees a new error")
+        self.council("check", fail="proof")
+        self.decision("escalation", fail="proof")
+        self.save(self.dispatch("proof", 2), f"APPROVE\nnote resolved {blocker}")
+        self.assertIn("a seat named: security", self.council("status"))
+        self.council("check", fail="escalation")
+        self.assertIsNone(swarms.council.load(self.task)["approved_at"])
+        self.decision("escalation")
+        self.council("check")
+        # It still counts after the spec changes.
+        self.spec.write_text("changed")
+        self.approve()
+        self.council("check", fail="escalation")
+
+    def test_a_trigger_line_is_not_a_finding(self):
+        header = self.dispatch("proof")
+        for line in ("trigger", "trigger speed x.py:1", "trigger size over the limit"):
+            self.save(header, "APPROVE\n" + line, fail="trigger needs")
+        self.save(header, "CHANGES\ntrigger size `git diff --stat`", fail="invalid findings")
+        self.save(header, "APPROVE\ntrigger size `git diff --stat`")
+
     def test_question_must_show_revision(self):
         self.approve()
         q = self.task / "question"
