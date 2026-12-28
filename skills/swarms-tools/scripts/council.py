@@ -7,6 +7,9 @@ from pathlib import Path
 
 MODELS = {"proof": ("sol", "hydrogen"), "kye": ("opus", "sonnet"),
           "minimalist": ("hydrogen", "sol"), "portfolio": ("sonnet", "opus")}
+STAND_INS = {"proof": "sonnet", "minimalist": "sonnet"}  # when neither of the seat's own models can run
+
+TRIGGERS = ["public-api", "dependency", "size", "security"]
 
 
 def parser(sub, command):
@@ -21,9 +24,10 @@ def parser(sub, command):
     p.add_argument("--issue")
     p.add_argument("--repo", choices=["code", "docs"], default="code")
     p.add_argument("--ask-me", action="store_true")
-    p.add_argument("--trigger", action="append", choices=["public-api", "dependency", "size", "security"])
+    p.add_argument("--trigger", action="append", choices=TRIGGERS)
     p.add_argument("--question", type=Path)
     p.add_argument("--answer")
+    p.add_argument("--unavailable", help="the usage limit or sign-in error that stopped the last model")
     p.add_argument("--push", action="store_true")
     p.add_argument("--changes", help="what the council changed in the spec")
 
@@ -97,7 +101,7 @@ def dispatch(item, rev, seat, number, model):
                 require(not latest(item, rev), "requested revision needs a new spec")
             elif current and n == 1:
                 # Rework or a trigger discovered during coding starts a fresh council.
-                check(dict(item, ask=False, triggers=[]), prior)
+                check_votes(item, prior)
             else:
                 require(n == current + 1, "new revision needs the next round")
                 require(current < 3 and not last.get("requested"), "revision needs Khalil's change request")
@@ -117,7 +121,16 @@ def dispatch(item, rev, seat, number, model):
     print(header)
 
 
-def retry(item, rev, seat, model, words=None):
+def next_model(item, seat, previous, unavailable):
+    """One more try for the first model unless it's unavailable, then each model the seat hasn't tried this round."""
+    if previous.get("attempt", 1) == 1 and not unavailable:
+        return previous["model"]
+    tried = {r["model"] for r in item["runs"]
+             if all(r[k] == previous[k] for k in ("seat", "revision", "round", "ruling")) and "reply" not in r}
+    return next((m for m in (*MODELS[seat], STAND_INS.get(seat)) if m and m != item["owner"] and m not in tried), None)
+
+
+def retry(item, rev, seat, model, words=None, unavailable=None):
     previous = latest(item, rev).get(seat)
     require(previous and "reply" not in previous, "no pending dispatch")
     count = previous.get("attempt", 1) + 1
@@ -128,12 +141,14 @@ def retry(item, rev, seat, model, words=None):
         require(re.fullmatch("[a-z]+", model) and model not in owner and owner not in model
                 and model not in ("claude", "gpt", "gemini"), f"invalid model for {seat}")
     else:
-        expected = previous["model"] if count == 2 else MODELS[seat][1]
-        require(count <= 3 and model == expected and model != item["owner"]
-                and (count == 2 or previous["model"] != model), "no such retry, stop and ask Khalil")
+        expected = next_model(item, seat, previous, unavailable)
+        require(expected, f"no model left for {seat}, stop and ask Khalil")
+        require(model == expected, f"{seat} goes to {expected} next, ask Khalil before using another model")
     previous["failed"] = True
     header = f"{item['item']} {seat} retry-{count} {previous['round']} {model} {rev}"
     item["runs"].append(dict(previous, failed=False, header=header, model=model, attempt=count, substitute=words))
+    if unavailable:
+        previous["unavailable"] = unavailable
     print(header)
 
 
@@ -144,11 +159,17 @@ def save(item, reply):
     run = next((r for r in item["runs"] if r["header"] == header and "reply" not in r and not r.get("failed")), None)
     require(run, "no matching dispatch")
     require(verdict in ("APPROVE", "CHANGES"), "expected APPROVE or CHANGES")
-    levels = []
+    levels, triggers = [], []
     for line in findings:
         if line.startswith("note "):
             continue
         level = line.split(" ")[0]
+        if level == "trigger":
+            name = line.split(" ")[1:2]
+            require(name and name[0] in TRIGGERS and re.search(r"\S+:\d+\b|`.+`", line),
+                    f"trigger needs one of {', '.join(TRIGGERS)} and command or file:line")
+            triggers += name
+            continue
         require(level in ("blocker", "should", "nit") and re.search(r"\S+:\d+\b|`.+`", line),
                 "finding needs severity and command or file:line")
         levels.append(level)
@@ -163,6 +184,8 @@ def save(item, reply):
         run.get("requested") or run["round"] > 3 or run["ruling"] or bool(upheld)
     )
     run.update(reply=reply, verdict="CHANGES" if changes else "APPROVE", blocker="blocker" in levels)
+    if triggers:
+        run["triggers"] = triggers
 
 
 def complete(votes):
@@ -187,15 +210,23 @@ def answer(item, kind, rev):
                  if d["kind"] == kind and d["revision"] == rev), None)
 
 
+def named_triggers(item):
+    """Triggers a seat named. They stay on its run, since adding one to the item's own would void the votes."""
+    return sorted({t for r in item["runs"] for t in r.get("triggers", ())} - set(item["triggers"]))
+
+
 def summary(item, rev):
     votes = latest(item, rev)
-    named = {s: " on Khalil's word" if v.get("substitute") else "" for s, v in votes.items()}
+    named = {s: " on Khalil's word" if v.get("substitute") else " standing in" if v["model"] == STAND_INS.get(s) else ""
+             for s, v in votes.items()}
     seats = ", ".join(f"{s} {v.get('verdict', 'pending')} ({v['model']}{named[s]}, round {v['round']})"
                       for s, v in votes.items())
-    return f"Council {seats}. Changes: {item['changes'].get(rev, 'none')}"
+    found = named_triggers(item)
+    return (f"Council {seats}. Changes: {item['changes'].get(rev, 'none')}"
+            + (f". Triggers a seat named: {', '.join(found)}" if found else ""))
 
 
-def check(item, rev, push=False):
+def check_votes(item, rev):
     votes = latest(item, rev)
     require_active(item)
     decision = answer(item, "split", rev)
@@ -203,7 +234,11 @@ def check(item, rev, push=False):
     if not (split(votes) and decision == "approve"):
         for seat in MODELS:
             require(votes.get(seat, {}).get("verdict") == "APPROVE", f"{seat} missing approval on {rev}")
-    if item["ask"] or item["triggers"]:
+
+
+def check(item, rev, push=False):
+    check_votes(item, rev)
+    if item["ask"] or item["triggers"] or named_triggers(item):
         require(answer(item, "escalation", rev) == "approve", f"missing escalation approval on {rev}")
     if push:
         require(item.get("number") or item["mode"] == "security", "missing recorded issue")
@@ -244,7 +279,7 @@ def decide(a, item, rev):
     else:
         if kind == "escalation":
             require(answer(item, kind, rev) != "change", "revise the spec first")
-            check(dict(item, ask=False, triggers=[]), rev)
+            check_votes(item, rev)
         else:
             check(item, rev)
             require(item["mode"] == "new" and not item.get("number"), "not a new issue")
@@ -297,7 +332,7 @@ def run(a):
             decide(a, item, rev)
         elif a.action == "retry":
             require(len(a.args) == 2, "give seat model")
-            retry(item, rev, *a.args, (a.answer or "").strip() or None)
+            retry(item, rev, *a.args, (a.answer or "").strip() or None, (a.unavailable or "").strip() or None)
         elif a.action == "dispatch":
             require(len(a.args) == 3, "give seat round model")
             dispatch(item, rev, *a.args)

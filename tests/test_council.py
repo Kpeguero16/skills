@@ -333,6 +333,37 @@ class Council(unittest.TestCase):
                 self.dispatch("portfolio")
                 self.council("retry", "portfolio", model, "--answer", "Use it", fail="invalid model")
 
+    def test_sonnet_stands_in_when_neither_of_a_seats_models_can_run(self):
+        for seat, first, second in (("proof", "sol", "hydrogen"), ("minimalist", "hydrogen", "sol")):
+            self.dispatch(seat)
+            self.council("retry", seat, second, fail=f"{first} next")
+            self.council("retry", seat, first)
+            self.council("retry", seat, "sonnet", fail=f"{second} next")
+            self.council("retry", seat, second)
+            self.save(self.council("retry", seat, "sonnet"))
+        # A limit skips the second try, but not the fallback.
+        self.dispatch("kye")
+        self.council("retry", "kye", "sonnet", "--unavailable", " ", fail="opus next")
+        self.save(self.council("retry", "kye", "sonnet", "--unavailable", "usage limit"))
+        self.save(self.dispatch("portfolio"))
+        line = self.council("check")
+        for seat in ("proof APPROVE (sonnet standing in, round 1)", "kye APPROVE (sonnet, round 1)",
+                     "minimalist APPROVE (sonnet standing in, round 1)"):
+            self.assertIn(seat, line)
+        runs = swarms.council.load(self.task)["runs"]
+        self.assertEqual([r["unavailable"] for r in runs if "unavailable" in r], ["usage limit"])
+
+    def test_a_seat_with_no_model_left_asks_khalil(self):
+        for owner, seat, models in (("sonnet", "proof", ("sol", "hydrogen")), ("sol", "proof", ("hydrogen", "sonnet")),
+                                    ("opus", "kye", ("sonnet",))):
+            with self.subTest(owner=owner, seat=seat):
+                (self.task / "item.json").unlink()
+                self.init(owner=owner)
+                self.dispatch(seat, model=models[0])
+                for model in models[1:]:
+                    self.council("retry", seat, model, "--unavailable", "not signed in")
+                self.council("retry", seat, owner, "--unavailable", "not signed in", fail="no model left")
+
     def test_a_split_cannot_skip_an_open_seat_in_the_last_round(self):
         objection = "CHANGES\nshould x.py:1 smaller change"
         self.approve(kye=objection, proof=objection)
@@ -378,6 +409,29 @@ class Council(unittest.TestCase):
                 self.assertEqual(bool(fails), issue == "7", fails)
                 body.write_text("Closes #7\n")
                 self.assertFalse([line for line in swarms.issue_checks(t, self.task, m, recorded) if line.startswith("FAIL")])
+
+    def test_a_trigger_a_seat_names_needs_khalil_and_no_new_round(self):
+        blocker = "blocker x.py:1 broken"
+        self.approve(proof=f"CHANGES\n{blocker}\ntrigger security x.py:9 client sees a new error")
+        self.council("check", fail="proof")
+        self.decision("escalation", fail="proof")
+        self.save(self.dispatch("proof", 2), f"APPROVE\nnote resolved {blocker}")
+        self.assertIn("a seat named: security", self.council("status"))
+        self.council("check", fail="escalation")
+        self.assertIsNone(swarms.council.load(self.task)["approved_at"])
+        self.decision("escalation")
+        self.council("check")
+        # It still counts after the spec changes.
+        self.spec.write_text("changed")
+        self.approve()
+        self.council("check", fail="escalation")
+
+    def test_a_trigger_line_is_not_a_finding(self):
+        header = self.dispatch("proof")
+        for line in ("trigger", "trigger speed x.py:1", "trigger size over the limit"):
+            self.save(header, "APPROVE\n" + line, fail="trigger needs")
+        self.save(header, "CHANGES\ntrigger size `git diff --stat`", fail="invalid findings")
+        self.save(header, "APPROVE\ntrigger size `git diff --stat`")
 
     def test_question_must_show_revision(self):
         self.approve()

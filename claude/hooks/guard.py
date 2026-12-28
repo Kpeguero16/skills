@@ -18,6 +18,7 @@ The targets and their repos come from swarms/profiles/ in this clone, read throu
   code tree or pointed at one by a path argument, also behind `env`, `timeout`, `nice` or `bash -c`,
   except running `swarms.py` (or `$T`, or a variable the command sets to it), whose `run` keeps telemetry
   off and the model keys blank. Python code given with -c or on stdin that doesn't import the package passes.
+  So does `uv pip`, when `pip` comes right after `uv`.
 - `git push` from a code worktree whose commits fail `swarms.py test-budget` or `style`. A guarded push
   sends `HEAD`, the commits the checks saw. A comment `# budget-override: <reason>` at the end of the push
   skips the checks, for a full stop run that will explain the failure in the approval question.
@@ -571,8 +572,10 @@ def python_problem(words: list[str], exe: str, command: str, assigned: dict[str,
     package = tree.code.package
     if exe in ("python", "py") and len(words) > 1 and all(w in VERSION_FLAGS for w in words[1:]):
         return False  # python3 --version runs no code
+    if exe == "uv" and words[1:2] == ["pip"]:
+        return False  # uv pip manages packages, as python -m pip does
     if exe not in ("python", "py"):
-        return True  # pytest, uv and uvx run the tree's code
+        return True  # pytest, uvx and the rest of uv run the tree's code
     kind, what = python_target(words)
     if kind == "-m":
         return what.split(".")[0] in TEST_MODULES | {package}

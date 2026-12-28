@@ -212,6 +212,10 @@ class ApiGuard(unittest.TestCase):
         for command in (f"pytest {self.bare}/api", f"uv run --directory {self.bare} pytest", f"pytest --rootdir={self.bare}"):
             self.assertIn("swarms.py run", guard.check(command, self.docs), command)
         self.assertEqual(guard.check(f"python3 -m json.tool {self.bare}/api/deductions_utils.py", self.docs), "")
+        for command in ("uv pip list", f"uv pip install --python {self.bare}/.venv/bin/python --dry-run swarms==18.0.1"):
+            self.assertEqual(guard.check(command, self.bare), "", command)
+        for command in ("uv run pytest", "uv run pip list", "uv run --with pip pytest", "uvx pip", "uv pip list; uv run pytest"):
+            self.assertIn("swarms.py run", guard.check(command, self.bare), command)
 
 
 if __name__ == "__main__":
