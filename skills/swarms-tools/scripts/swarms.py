@@ -946,6 +946,16 @@ def collect_status(workers: int = 4) -> dict:
                 prs.append(facts)
             except GhError as e:
                 errors.append(f"{url}: {e}")
+        # GitHub works out mergeability only once asked, so after a merge on the base the first answer is UNKNOWN.
+        again = {pool.submit(pr_facts, p["url"]): i for i, p in enumerate(prs) if p.get("mergeable") == "UNKNOWN"}
+        for fut, i in again.items():
+            try:
+                prs[i] = {**fut.result(), "whose": prs[i]["whose"]}
+            except GhError as e:
+                errors.append(f"{prs[i]['url']}: {e}")
+    unknown = [f"{p['repo']}#{p['number']}" for p in prs if p.get("mergeable") == "UNKNOWN"]
+    if unknown:
+        errors.append(f"GitHub hasn't worked out whether these conflict: {', '.join(unknown)}")
     prs.sort(key=lambda p: (p["whose"], p["repo"], p["number"]))
     return {
         "generated": local(now_utc()),
