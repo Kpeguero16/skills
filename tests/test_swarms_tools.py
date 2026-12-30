@@ -388,6 +388,38 @@ class KyeIssues(unittest.TestCase):
         # Kye's issue first. 3's PR is 2 days old, 4 has a daily contributor's, 5 has a merged one, 6 is assigned.
         self.assertEqual([i["number"] for i in found], [1, 2])
 
+    def test_kye_edits_lists_his_commits_near_the_files_named(self):
+        import contextlib
+        import io
+
+        def pr(n, *commits):
+            return {"number": n, "mergedAt": f"2026-12-{n}T00:00:00Z", "commits": {"nodes": [
+                {"commit": {"oid": oid, "parents": {"totalCount": parents}, "author": {"user": who and {"login": who}}}}
+                for oid, who, parents in commits]}}
+
+        prs = [pr(11, ("mine", "Kpeguero16", 1), ("judge", "kyegomez", 1), ("merge", "kyegomez", 2)),
+               pr(12, ("router", "kyegomez", 1), ("unknown", None, 1))]
+        files = {"judge": "swarms/agents/agent_judge.py", "router": "swarms/structs/swarm_router.py"}
+
+        def fake(*args, **kwargs):
+            if args[1] == "graphql":
+                return [{"data": {"search": {"nodes": prs}}}]
+            sha = args[1].rsplit("/", 1)[1]
+            return {"sha": sha, "stats": {"additions": 1, "deletions": 2}, "commit": {
+                "message": f"[REFACTOR][{sha}][Clear it]\n\nSimpler.\n\nCo-Authored-By: Claude Opus 5.6 <x@y.z>"},
+                "files": [{"filename": files[sha], "additions": 1, "deletions": 2, "patch": "+clear()"}]}
+
+        def run(*args):
+            with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()) as out:
+                swarms.main(["kye-edits", *args, "--target", "framework"])
+            return out.getvalue().splitlines()[1:]
+
+        judge = ["#11 2026-12-11 judge +1/-2 [REFACTOR][judge][Clear it]", "  Simpler.", "  swarms/agents/agent_judge.py +1/-2"]
+        self.assertEqual(run("swarms\\agents\\consistency_agent.py"), judge)
+        self.assertEqual(run("swarms/agents", "--patch"), [*judge, "+clear()"])
+        self.assertEqual([line for line in run() if line.startswith("#")][0][:3], "#12")
+        self.assertEqual(len(run()), 6)
+
 
 class Ledger(unittest.TestCase):
     def test_add_refuses_a_dropped_item(self):

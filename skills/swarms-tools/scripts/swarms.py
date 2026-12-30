@@ -31,7 +31,7 @@ import time
 import tokenize
 import urllib.parse
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 USER = "Kpeguero16"
 SIZE_BUCKETS = ((30, "under 30"), (100, "30 to 99"), (300, "100 to 299"), (None, "300 and up"))
@@ -4182,6 +4182,45 @@ def cmd_kye_open(a):
                   f"(+{p['additions']}/-{p['deletions']})")
 
 
+MERGED_PRS = """query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:50,after:$endCursor){
+pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number mergedAt commits(first:100){
+nodes{commit{oid parents{totalCount} author{user{login}}}}}}}}}"""
+
+
+def maintainer_edits(t: Target, days: int, paths: list[str]) -> list[dict]:
+    """The maintainer's own commits on my PRs merged into t's code repo in the last N days, newest merge first, merges
+    of the base branch left out. With paths, only those that touch a file in the same folder as one of them."""
+    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    pages = gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={MERGED_PRS}",
+               "-f", f"q=repo:{t.code.repo} is:pr is:merged author:{USER} merged:>={since}") or []
+    found = [(pr, n["commit"]["oid"]) for page in pages for pr in page["data"]["search"]["nodes"]
+             for n in pr["commits"]["nodes"]
+             if (n["commit"]["author"]["user"] or {}).get("login") == t.maintainer and n["commit"]["parents"]["totalCount"] == 1]
+    with cf.ThreadPoolExecutor(max_workers=4) as pool:
+        commits = list(pool.map(lambda f: gh("api", f"repos/{t.code.repo}/commits/{f[1]}"), found))
+    given = [PurePosixPath(p.replace("\\", "/")) for p in paths]
+    folders = {p.parent if p.suffix else p for p in given}
+    out = [{"number": pr["number"], "merged": pr["mergedAt"], **c} for (pr, _), c in zip(found, commits)
+           if not folders or folders & {PurePosixPath(f["filename"]).parent for f in c["files"]}]
+    return sorted(out, key=lambda c: c["merged"], reverse=True)
+
+
+def cmd_kye_edits(a):
+    found = maintainer_edits(a.t, a.days, a.paths)
+    near = f", in the folders of {', '.join(a.paths)}" if a.paths else ""
+    print(f"# {len(found)} commits by {a.t.maintainer} on my PRs merged into {a.t.code.repo} in the last {a.days} days{near}")
+    for c in found:
+        title, _, body = c["commit"]["message"].partition("\n")
+        why = " ".join(line for line in body.splitlines() if not re.match(r"(?i)co-authored-by:", line)).strip()
+        print(f"#{c['number']} {c['merged'][:10]} {c['sha'][:9]} +{c['stats']['additions']}/-{c['stats']['deletions']} {title}")
+        if why:
+            print(f"  {why}")
+        for f in c["files"]:
+            print(f"  {f['filename']} +{f['additions']}/-{f['deletions']}")
+            if a.patch:
+                print(f.get("patch", ""))
+
+
 def cmd_slots(a):
     found = {}
     for pair in a.found:
@@ -5015,6 +5054,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("kye-open", help="Kye's open, unassigned issues in the target's code repo, with the PRs naming them")
     p.set_defaults(func=cmd_kye_open)
+
+    p = sub.add_parser("kye-edits", help="Kye's own commits on my merged PRs, near the files named")
+    p.add_argument("paths", nargs="*", metavar="PATH", help="files the change touches; lists commits in the same folders")
+    p.add_argument("--days", type=int, default=60)
+    p.add_argument("--patch", action="store_true", help="print each commit's diff too")
+    p.set_defaults(func=cmd_kye_edits)
 
     p = sub.add_parser("slots", help="shortlist slots per target by the mix, given each target's real leads")
     p.add_argument("found", nargs="+", metavar="TARGET=N", help="real leads found per target, such as api=2 framework=12")
