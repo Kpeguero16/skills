@@ -40,6 +40,7 @@ Send evidence runs to subagents: the repro, scans, test comparisons on both tree
    ## Current behavior     what happens now, with the command that shows it and its output
    ## New behavior         what happens after, as a caller sees it
    ## Change               files and symbols, and the helper or method to call
+   ## Extra parts          each part of the Change that the title's problem stays fixed without, and why it ships here, or none
    ## Success check        the check that is red on the base and green on the branch
    ## Boundaries           out of scope; what needs Khalil's say (public API, new dependency, over 100 lines)
    ## Tests                the existing test to extend, or none for a deletion
@@ -47,6 +48,8 @@ Send evidence runs to subagents: the repro, scans, test comparisons on both tree
    ## Merge case           why Kye merges this, and what got similar PRs closed (ledger rows)
    ## Open questions
    ```
+
+   One spec fixes the one problem its title names. When an issue lists several fixes, spec one and put the others under Boundaries, since Kye has cut parts that his own issues asked for. Leave existing code the fix doesn't need as the base has it.
 4. **Council.** Follow [swarms-council](../swarms-council/SKILL.md) for the item file, independent reviews and decisions. Use a separate line `Issue: new` for a new issue. Include target, base commit and estimated lines in every spec.
 5. **Direction gate.** Run the council check before coding. `item.json` keeps the time direction first passed, and `publish check` fails on a commit written before it. Ask me separately about a new issue as the council skill describes. Coding can proceed while I read it. If work reveals a new trigger, stop before that part, run `python3 $T council update <task> --trigger <trigger>`, revise the spec and repeat steps 4 and 5 with my escalation decision.
 6. **Code** the smallest change that meets the spec, in this worktree. For a bug, turn the minimised repro into the test the spec names, as phase 5 of `diagnosing-bugs` says. Show the success check red on the base and green here with `python3 $T prove`. A deletion has nothing to turn red: run the module's tests on both trees and show the pass and fail sets match, as `verify-swarms` describes. Save the evidence in `tasks/<slug>/evidence/`. Check the format and lint of the changed files as `verify-swarms` shows, and fix what they name. Commit with the trailer Kye's `AGENTS.md` asks for, then run `python3 $T test-budget --tree .`, `python3 $T style --tree .`, `python3 $T copies --tree .` and `python3 $T models --tree .`. Fix each line `style` and `copies` name, commit and run them again. On a `copies` failure, never rename the function: put the logic in one shared helper in this PR and call it from every copy. A change that leaves the spec's Boundaries, such as one that needs that helper past 100 lines, goes back to step 4 with the spec updated, before you write it.
