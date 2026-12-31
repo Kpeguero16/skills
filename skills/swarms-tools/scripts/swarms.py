@@ -3291,7 +3291,7 @@ def cmd_status(a):
 
 def cmd_ledger(a):
     file = Path(a.ledger) if a.ledger else None  # --ledger: that one file, outside the tasks repo
-    since = dt.date.fromisoformat(a.since) if a.since else None
+    since = dt.date.fromisoformat(a.since) if a.since and a.action in ("sync", "unexplained") else None
     if a.action == "sync":
         added, updated, failed = ledger.sync(pr_outcomes, issue_taker, GhError, since, file)
         print(f"{file or ledger.path()}: {added} rows added, {updated} updated")

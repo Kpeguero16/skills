@@ -236,6 +236,7 @@ def sync(message: str | None = None) -> None:
     """Commit what's lying in the Tasks root under this message, pull and push."""
     message = message or f"Files written on {machine()}"
     here = root()
+    _require(here)  # before the lock, which would make the folder
     with _lock(here):
         if _synced(here):
             _commit_all(here, message)

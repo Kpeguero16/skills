@@ -64,6 +64,8 @@ class TasksRoot(unittest.TestCase):
                 self.assertEqual(swarms.main(["ledger", "add", "--item", "x"]), 1)  # the command says so
                 self.assertEqual(swarms.main(["ledger", "stats", "--repo", "all"]), 1)  # reads fail too, not an empty ledger
             self.assertEqual(err.getvalue().count("FAIL no tasks root at"), 2)
+            with self.assertRaisesRegex(tasks_root.SyncError, "no tasks root"):
+                tasks_root.sync("x")
             self.assertFalse(tasks_root.root().exists())  # and no plain folder was made where the clone belongs
 
     def test_a_write_pulls_first_then_commits_under_its_message_and_pushes(self):

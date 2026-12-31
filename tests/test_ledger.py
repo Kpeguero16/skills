@@ -293,6 +293,8 @@ class Rows(unittest.TestCase):
                     with self.assertRaises(SystemExit) as stop:
                         swarms.main(["ledger", "add", "--item", "x", "--source", typed, "--ledger", str(file)])
                     self.assertIn("isn't one of the swarms-picks forms", str(stop.exception))
+        with redirect_stdout(io.StringIO()):  # --since belongs to sync and unexplained; add doesn't read it
+            self.assertEqual(swarms.main(["ledger", "add", "--item", "y", "--since", "not a day", "--ledger", str(file)]), 0)
         early = self.root.parent / "early.tsv"  # a pick written before this rule
         old_file(early, "item\tsource\tbrief\tpr", "x\tKye issue #5\t\t")
         ledger.add_pick(FW, "x", pr=f"{SWARMS}#9", file=early)

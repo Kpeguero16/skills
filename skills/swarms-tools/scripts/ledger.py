@@ -6,12 +6,14 @@ column list, the one file per machine, their union and the rules that merge two 
 
 The Ledger lives in the Tasks root, one file per machine under ledger/, and every read is the union of them. A
 write happens inside tasks_root.write, so it is pulled first and pushed after. With `file`, a call reads and
-writes that one file and nothing else: no union and no git.
+writes the rows of that one file: no union, and no commit or push. A call that names a Lead still looks in the
+Tasks root for that Item's DROPPED.md, and pulls it to look.
 
 There is no active Target (docs/adr/0001-no-active-target.md). A row's Target is the one whose repo its PR is
 in. A row with no PR and no recorded Target belongs to the Framework.
 
-A refusal is a SystemExit whose message starts with FAIL.
+A refusal is a SystemExit whose message starts with FAIL. The one that asks for a first day to sync an empty
+Ledger from keeps the wording it had before this file.
 """
 from __future__ import annotations
 
@@ -491,7 +493,7 @@ def _size_bucket(lines: int) -> str:
 
 
 def stats(days: int | None, repo: str | None, mix: Callable[[list[str]], str], file: Path | None = None,
-          add: list[Path] = ()) -> str:
+          add: tuple[Path, ...] | list[Path] = ()) -> str:
     """The retro's report: PRs and merges by repo, type, size and source, then the Items never opened, dropped
     or taken, the merges undone later and the reasons for each close.
 
