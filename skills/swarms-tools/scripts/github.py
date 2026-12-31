@@ -8,9 +8,9 @@ view(): the record the standup's facts files hold, which is written as gh printe
 There is no instance at module level (docs/adr/0001-no-active-target.md): swarms.py's main() makes one `Gh`
 and passes it down as `hub`, beside the Target.
 
-The publish path and the PR facts that status, the standup, ci, competition, copies and models read are here
-so far. Prune, the Ledger sync, the rules watch, the picks and doctor still use swarms.py's own gh(), and they
-read PRs too.
+The publish path, the PR facts that status, the standup, ci, competition, copies and models read, and all of
+prune are here so far. The Ledger sync, the rules watch, the picks and doctor still use swarms.py's own gh(),
+and they read PRs too.
 """
 from __future__ import annotations
 
@@ -68,6 +68,8 @@ NOT_THERE = re.compile(r"HTTP 404|Not Found|Could not resolve to a")
 # Repo permissions that may set labels on an issue or a PR.
 LABELERS = ("triage", "push", "maintain", "admin")
 API_PATCH = "gh-api-patch"  # a Profile's body_edit for a repo where gh pr edit fails
+# every_pr() asks for this many and refuses a list that long: GitHub may have cut it off.
+WHOLE_LIMIT = 1000
 
 
 # ---------------------------------------------------------------- the named values
@@ -234,6 +236,26 @@ class PRCommits:
     total: int = 0
 
 
+# What drop_branch() did with a branch.
+DROPPED = "dropped"  # it is deleted
+GONE = "gone"  # someone else had deleted it
+MOVED = "moved"  # it is at another SHA now, so it stays
+SOURCE_MOVED = "source-moved"  # the repo it was copied from has it at another SHA, or no longer has it
+UNREAD = "unread"  # its head couldn't be read, so nothing was deleted
+REFUSED = "refused"  # the delete failed and the branch is where it was
+
+
+@dataclass(frozen=True)
+class Dropped:
+    """How drop_branch() ended. `outcome` is one of the six above, and only DROPPED says the branch was deleted.
+    `now` is the SHA a branch that MOVED is at, or its source's for SOURCE_MOVED, "" when the source has no
+    such branch. `error` is the failure's text for UNREAD and REFUSED."""
+
+    outcome: str = REFUSED
+    now: str = ""
+    error: str = ""
+
+
 def query(**what) -> tuple:
     """A search, as the qualifiers it was asked with. Memory's `searches` are keyed by it, where a value of ...
     stands for any, such as a date worked out from the clock."""
@@ -323,6 +345,61 @@ class GitHub:
         """The SHA a branch is at. Absent when the repo has no such branch."""
         raise NotImplementedError
 
+    def every_pr(self, repo: str, *, author: str = "", state: str = "open", limit: int = WHOLE_LIMIT) -> list[PR]:
+        """All of the repo's PRs in a state, by `author` when given, for a caller a cut-off list would mislead:
+        GhError when there are `limit` or more, because the list may have been cut off there. Of each PR only
+        `number`, `state`, `head_owner`, `branch`, `sha` and `base` are promised."""
+        raise NotImplementedError
+
+    def branches(self, repo: str) -> dict[str, str]:
+        """Every branch of a repo, with the SHA it is at."""
+        raise NotImplementedError
+
+    def default_branch(self, repo: str) -> str:
+        """The repo's default branch, "" when GitHub names none."""
+        raise NotImplementedError
+
+    def sync_fork(self, fork: str, *, source: str, branch: str) -> None:
+        """Bring a fork's branch up to its source's. Never forced: GhError when the two have diverged."""
+        raise NotImplementedError
+
+    def drop_branch(self, repo: str, branch: str, sha: str, *, source: str = "") -> Dropped:
+        """Delete a branch, only while it is still at `sha`, and say how that ended. It raises nothing.
+
+        With `source`, the repo the branch was copied from, it goes only while the source still has it at
+        `sha` too; the source is read first, so the read of the branch itself is the latest one before the
+        delete. The delete is tried once. When it fails it may have gone through anyway, so the branch is read
+        again and what it is now decides; a branch that can't be read then counts as still there.
+        """
+        try:
+            if source and (up := self._tip(source, branch)) != sha:
+                return Dropped(SOURCE_MOVED, now=up or "")
+            now = self._tip(repo, branch)
+            if now is None:
+                return Dropped(GONE)
+            if now != sha:
+                return Dropped(MOVED, now=now)
+        except GhError as e:
+            return Dropped(UNREAD, error=str(e))
+        try:
+            self._delete_branch(repo, branch)
+        except GhError as e:
+            try:
+                now = self._tip(repo, branch)
+            except GhError:
+                now = sha
+            if now is not None:
+                return Dropped(MOVED, now=now) if now != sha else Dropped(REFUSED, error=str(e))
+        return Dropped(DROPPED)
+
+    def _tip(self, repo: str, branch: str) -> str | None:
+        """The SHA a branch is at for drop_branch(), None when the repo has no such branch."""
+        raise NotImplementedError
+
+    def _delete_branch(self, repo: str, branch: str) -> None:
+        """drop_branch()'s one write."""
+        raise NotImplementedError
+
     def compare(self, repo: str, base: str, head: str, *, patch: bool = False) -> Comparison:
         """`head` against `base`, each a branch, a SHA or owner:ref. With patch=True it asks for the diff
         instead, and only `patch` is promised."""
@@ -392,6 +469,19 @@ nodes{commit{oid message parents{totalCount}}}}}}}}"""
 # flag, even into a pipe. Older gh has no such flag and prints them anyway, so the flag is dropped there.
 ESCAPE_FLAG = "--allow-escape-sequences"
 ISSUE_FIELDS = "number,url,state,title,body,author,labels"
+# What every_pr() reads: enough to say where each PR's branch is, and cheap for a thousand PRs in one call.
+LEAN_PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,headRepositoryOwner"
+
+
+def _cut_off(repo: str, author: str, state: str, limit: int) -> str:
+    """What every_pr() says of a list as long as its limit."""
+    flags = " ".join([*(["--author", author] if author else []), "--state", state])
+    return f"gh pr list --repo {repo} {flags} hit its limit of {limit}"
+
+
+def _ref(branch: str) -> str:
+    """A branch name for a REST path. A # or ? in a name would cut the path short at another branch."""
+    return urllib.parse.quote(branch, safe="/")
 
 
 def _login(who: dict | None) -> str:
@@ -597,8 +687,46 @@ class Gh(GitHub):
         self._escape_flag = ()  # this gh predates the flag: leave it off from now on
         return self._run("api", path, json_out=False)
 
+    def _head(self, repo, ref, *, jq: bool = True) -> str | None:
+        """The SHA a branch is at. This is the one place that asks. A failure prints its command line, and
+        head()'s has always had --jq where prune's has none, so both are kept."""
+        path = f"repos/{repo}/git/ref/heads/{ref}"
+        if jq:
+            return self._run("api", path, "--jq", ".object.sha", json_out=False).strip()
+        return ((self._run("api", path) or {}).get("object") or {}).get("sha")
+
     def head(self, repo, branch) -> str:
-        return self._run("api", f"repos/{repo}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
+        return self._head(repo, branch)
+
+    def every_pr(self, repo, *, author="", state="open", limit=WHOLE_LIMIT) -> list[PR]:
+        flags = [*(["--author", author] if author else []), "--state", state]
+        got = self._run("pr", "list", "--repo", repo, *flags, "--limit", limit, "--json", LEAN_PR_FIELDS) or []
+        if len(got) >= limit:
+            raise GhError(_cut_off(repo, author, state, limit))
+        return [PR(repo=repo, number=d["number"], url=pr_url(repo, d["number"]), state=d["state"],
+                   head_owner=_login(d.get("headRepositoryOwner")), branch=d["headRefName"], sha=d["headRefOid"],
+                   base=d["baseRefName"]) for d in got]
+
+    def branches(self, repo) -> dict[str, str]:
+        return {b["name"]: b["commit"]["sha"] for b in self._pages(f"repos/{repo}/branches")}
+
+    def default_branch(self, repo) -> str:
+        return (self._run("api", f"repos/{repo}") or {}).get("default_branch") or ""
+
+    def sync_fork(self, fork, *, source, branch) -> None:
+        self._run("repo", "sync", fork, "--source", source, "--branch", branch, json_out=False)
+
+    def _tip(self, repo, branch) -> str | None:
+        try:
+            return self._head(repo, _ref(branch), jq=False)
+        except GhError as e:
+            # GitHub's own status, not a 404 anywhere in the text, such as a branch named fix/404.
+            if re.search(r"\bHTTP 404\b", str(e)):
+                return None
+            raise
+
+    def _delete_branch(self, repo, branch) -> None:
+        self._run("api", "-X", "DELETE", f"repos/{repo}/git/refs/heads/{_ref(branch)}", json_out=False, tries=1)
 
     def compare(self, repo, base, head, *, patch=False) -> Comparison:
         path = f"repos/{repo}/compare/{base}...{head}"
@@ -717,12 +845,19 @@ class Memory(GitHub):
         history      {(repo, ref): (Commit, ...)}, the commits up to a branch or a SHA, newest first
         runs         {(repo, sha): (Run, ...)}
         logs         {(repo, job): text}
+        defaults     {repo: its default branch}
+        moves        {(repo, branch): SHA}, where a branch is by the time drop_branch() reads it, after
+                     branches() listed it from `heads`; None for one that is gone by then
+        refused      {(repo, branch): error}, the branches whose delete fails
+        unanswered   {(repo, branch): error}, the branches whose delete lands and fails all the same
 
     A write changes that state, so a later read sees it, and is also kept in `opened`, `opened_issues`,
-    `labeled` and `edits`. A read of something that isn't there raises Absent or returns nothing, as GitHub
-    would. The login, a comparison, an activity, a view, a diff, a PR's checks and commits, a branch's history
-    and a log have no such answer, so asking for one that was never stated raises Unseeded. `fail` states a
-    failure. An activity, a view or a PR's checks may be an InTurn, for a fact that changes between two reads.
+    `labeled`, `edits`, `dropped` and `synced`. A read of something that isn't there raises Absent or returns
+    nothing, as GitHub would. The login, a comparison, an activity, a view, a diff, a PR's checks and commits,
+    a branch's history, a log and a default branch have no such answer, so asking for one that was never
+    stated raises Unseeded.
+    `fail` states a failure. An activity, a view, a PR's checks or a move may be an InTurn, for a fact that
+    changes between two reads. every_pr() refuses a list as long as its limit, as Gh does.
 
     Memory cannot work out what a GitHub search would find. Each search is stated as data, keyed by the query
     it was asked with: query(author="@me", state="open") for search(), and query(repo=..., search=...) for
@@ -732,7 +867,8 @@ class Memory(GitHub):
 
     def __init__(self, *, login: str = "", prs=(), issues=(), heads=None, files=None, comparisons=None,
                  labelers=(), labeler=None, next_number: int = 1, searches=None, views=None, diffs=None, checks=None,
-                 comments=None, commits=None, history=None, runs=None, logs=None, activities=None, cut_off=None):
+                 comments=None, commits=None, history=None, runs=None, logs=None, activities=None, cut_off=None,
+                 defaults=None, moves=None, refused=None, unanswered=None):
         self._login, self.next_number = login, next_number
         self._prs = {(p.repo.lower(), p.number): p for p in prs}
         self._issues = {(i.repo.lower(), i.number): i for i in issues}
@@ -747,18 +883,23 @@ class Memory(GitHub):
         self.opened_issues: list[Issue] = []
         self.labeled: list[tuple[str, int, tuple[str, ...]]] = []  # (repo, number, labels) for each add that landed
         self.edits: list[tuple[str, int, str]] = []  # (repo, number, how) for each body edit that landed
+        self.defaults, self.moves = dict(defaults or {}), dict(moves or {})
+        self.refused, self.unanswered = dict(refused or {}), dict(unanswered or {})
+        self.dropped: list[tuple[str, str, str]] = []  # (repo, branch, the SHA it was at) for each delete that landed
+        self.synced: list[tuple[str, str, str]] = []  # (fork, source, branch)
         self._failures: list[list] = []
 
-    def fail(self, method: str, where: str | None, error: str, times: int = 1) -> None:
-        """Make the next `times` calls of a method fail with GhError(error). `where` is the call's first
-        argument, a repo or a URL, or None for any."""
+    def fail(self, method: str, where: str | None, error: str | Exception, times: int = 1) -> None:
+        """Make the next `times` calls of a method fail with GhError(error), or with `error` itself when it is
+        an exception. `where` is the call's first argument, a repo or a URL, or None for any. drop_branch()
+        reads as "head" does."""
         self._failures.append([method, where, error, times])
 
     def _call(self, method: str, where: str | None = None) -> None:
         for failure in self._failures:
             if failure[0] == method and failure[1] in (None, where) and failure[3] > 0:
                 failure[3] -= 1
-                raise GhError(failure[2])
+                raise failure[2] if isinstance(failure[2], Exception) else GhError(failure[2])
 
     def _find(self, repo: str, number) -> PR:
         found = self._prs.get((repo.lower(), int(number)))
@@ -868,6 +1009,45 @@ class Memory(GitHub):
         if (repo, branch) not in self.heads:
             raise Absent(f"{repo} has no branch {branch}: Not Found (HTTP 404)")
         return self.heads[repo, branch]
+
+    def every_pr(self, repo, *, author="", state="open", limit=WHOLE_LIMIT) -> list[PR]:
+        self._call("every_pr", repo)
+        found = self.prs(repo, author=author, state=state)
+        if len(found) >= limit:
+            raise GhError(_cut_off(repo, author, state, limit))
+        return found
+
+    def branches(self, repo) -> dict[str, str]:
+        self._call("branches", repo)
+        return {branch: sha for (where, branch), sha in self.heads.items() if where == repo}
+
+    def default_branch(self, repo) -> str:
+        self._call("default_branch", repo)
+        return self._stated(self.defaults, repo, f"default branch of {repo}")
+
+    def sync_fork(self, fork, *, source, branch) -> None:
+        self._call("sync_fork", fork)
+        if (source, branch) in self.heads:
+            self.heads[fork, branch] = self.heads[source, branch]
+        self.synced.append((fork, source, branch))
+
+    def _tip(self, repo, branch) -> str | None:
+        self._call("head", repo)
+        if (repo, branch) in self.moves:
+            now = self._stated(self.moves, (repo, branch), "move")
+            self.heads.pop((repo, branch), None)
+            if now is not None:
+                self.heads[repo, branch] = now
+        return self.heads.get((repo, branch))
+
+    def _delete_branch(self, repo, branch) -> None:
+        key = (repo, branch)
+        if key in self.refused:
+            raise GhError(self.refused[key])
+        self.dropped.append((repo, branch, self.heads.pop(key)))
+        self.moves.pop(key, None)
+        if key in self.unanswered:
+            raise GhError(self.unanswered[key])
 
     def compare(self, repo, base, head, *, patch=False) -> Comparison:
         self._call("compare", repo)

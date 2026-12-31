@@ -398,6 +398,113 @@ class GhAdapter(unittest.TestCase):
             self.hub.job_log(REPO, 11)
         self.assertEqual(len(self.calls()), 1)
 
+    def test_every_pr_is_one_lean_list_and_one_as_long_as_its_limit_is_refused(self):
+        row = lambda n, state, owner: {"number": n, "state": state, "headRefName": f"fix/{n}", "headRefOid": str(n) * 40,
+                                       "baseRefName": "master", "headRepositoryOwner": owner}
+        self.replies([row(7, "MERGED", {"login": "Kpeguero16"}), row(6, "CLOSED", None)], None)
+        self.assertEqual(self.hub.every_pr(REPO, author="Kpeguero16", state="all"), [
+            github.PR(repo=REPO, number=7, url=f"https://github.com/{REPO}/pull/7", state="MERGED", head_owner="Kpeguero16",
+                      branch="fix/7", sha="7" * 40, base="master"),
+            github.PR(repo=REPO, number=6, url=f"https://github.com/{REPO}/pull/6", state="CLOSED", branch="fix/6",
+                      sha="6" * 40, base="master")])  # a deleted fork has no owner
+        self.assertEqual(self.hub.every_pr(REPO), [])
+        fields = "number,state,headRefName,headRefOid,baseRefName,headRepositoryOwner"
+        self.assertEqual(self.ran(), [f"pr list --repo {REPO} --author Kpeguero16 --state all --limit 1000 --json {fields}",
+                                      f"pr list --repo {REPO} --state open --limit 1000 --json {fields}"])
+        # A list as long as its limit may have been cut off, and a cut-off list could pass a live branch for merged.
+        three = [row(n, "OPEN", None) for n in (3, 2, 1)]
+        self.replies(three, three, three)
+        self.assertEqual(len(self.hub.every_pr(REPO, limit=4)), 3)
+        for author, flags in (("Kpeguero16", "--author Kpeguero16 --state all"), ("", "--state all")):
+            with self.assertRaises(github.GhError) as stop:
+                self.hub.every_pr(REPO, author=author, state="all", limit=3)
+            self.assertEqual(str(stop.exception), f"gh pr list --repo {REPO} {flags} hit its limit of 3")
+        self.assertEqual(self.ran()[0], f"pr list --repo {REPO} --state open --limit 4 --json {fields}")
+
+    def test_a_repos_branches_are_read_over_every_page(self):
+        branch = lambda name, sha: {"name": name, "commit": {"sha": sha * 40}, "protected": False}
+        self.replies([[branch("master", "0"), branch("fix/a", "a")], [branch("fix/b", "b")]], None)
+        self.assertEqual(self.hub.branches(FORK), {"master": "0" * 40, "fix/a": "a" * 40, "fix/b": "b" * 40})
+        self.assertEqual(self.hub.branches(FORK), {})
+        self.assertEqual(self.ran(), [f"api --paginate --slurp repos/{FORK}/branches"] * 2)
+
+    def test_a_repo_names_its_default_branch(self):
+        self.replies({"default_branch": "master", "permissions": {}}, {})
+        self.assertEqual((self.hub.default_branch(FORK), self.hub.default_branch(FORK)), ("master", ""))
+        self.assertEqual(self.ran(), [f"api repos/{FORK}"] * 2)
+
+    def test_a_fork_is_synced_with_its_source_and_never_forced(self):
+        self.replies("", {"err": "can't sync because there are diverging changes"})
+        self.hub.sync_fork(FORK, source=REPO, branch="master")
+        with self.assertRaises(github.GhError) as stop:
+            self.hub.sync_fork(FORK, source=REPO, branch="master")
+        self.assertEqual(str(stop.exception), f"gh repo sync {FORK} --source ...: can't sync because there are diverging changes")
+        self.assertEqual(self.ran(), [f"repo sync {FORK} --source {REPO} --branch master"] * 2)
+
+    def ref(self, sha):
+        return {"ref": "refs/heads/x", "object": {"sha": sha * 40, "type": "commit"}}
+
+    def test_a_branch_is_dropped_only_after_its_head_is_read_again(self):
+        read, delete = f"api repos/{FORK}/git/ref/heads/", f"api -X DELETE repos/{FORK}/git/refs/heads/"
+        self.replies(self.ref("a"), "")
+        self.assertEqual(self.hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.DROPPED))
+        self.assertEqual(self.ran(), [read + "fix/a", delete + "fix/a"])
+        self.replies(self.ref("b"))  # it moved since it was judged, so it stays
+        self.assertEqual(self.hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.MOVED, now="b" * 40))
+        self.assertEqual(self.ran(), [read + "fix/a"])
+        self.replies({"err": "gh: Not Found (HTTP 404)"})  # someone else deleted it first
+        self.assertEqual(self.hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.GONE))
+        self.assertEqual(self.ran(), [read + "fix/a"])
+        self.replies({})  # an answer with no SHA in it is no branch
+        self.assertEqual(self.hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.GONE))
+
+    def test_a_branch_that_cant_be_read_is_not_dropped_and_a_404_in_its_name_is_not_githubs(self):
+        self.replies({"err": "HTTP 500: Server Error"})
+        self.assertEqual(self.hub.drop_branch(FORK, "fix/404", "a" * 40), github.Dropped(
+            github.UNREAD, error=f"gh api repos/{FORK}/git/ref/heads/fix/404: HTTP 500: Server Error"))
+        self.assertEqual(len(self.calls()), 1)
+        self.replies({"err": "HTTP 500: Not Found in the cache"})  # only GitHub's own 404 says the branch is gone
+        self.assertEqual(self.hub.drop_branch(FORK, "fix/a", "a" * 40).outcome, github.UNREAD)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_branch_name_with_url_characters_is_encoded_in_both_paths(self):
+        self.replies(self.ref("a"), "")  # a # or ? would cut the path short at another branch
+        self.assertEqual(self.hub.drop_branch(FORK, "fix/a#1?", "a" * 40).outcome, github.DROPPED)
+        self.assertEqual(self.ran(), [f"api repos/{FORK}/git/ref/heads/fix/a%231%3F",
+                                      f"api -X DELETE repos/{FORK}/git/refs/heads/fix/a%231%3F"])
+
+    def test_a_copy_is_dropped_only_while_its_source_still_has_the_branch_at_the_same_sha(self):
+        up, mine = f"api repos/{REPO}/git/ref/heads/feat/x", f"api repos/{FORK}/git/ref/heads/feat/x"
+        self.replies(self.ref("a"), self.ref("a"), "")
+        self.assertEqual(self.hub.drop_branch(FORK, "feat/x", "a" * 40, source=REPO).outcome, github.DROPPED)
+        # the source first, so the read of the branch itself is the latest one before the delete
+        self.assertEqual(self.ran(), [up, mine, f"api -X DELETE repos/{FORK}/git/refs/heads/feat/x"])
+        self.replies(self.ref("b"))
+        self.assertEqual(self.hub.drop_branch(FORK, "feat/x", "a" * 40, source=REPO),
+                         github.Dropped(github.SOURCE_MOVED, now="b" * 40))
+        self.assertEqual(self.ran(), [up])
+        self.replies({"err": "gh: Not Found (HTTP 404)"})
+        self.assertEqual(self.hub.drop_branch(FORK, "feat/x", "a" * 40, source=REPO), github.Dropped(github.SOURCE_MOVED))
+        self.assertEqual(self.ran(), [up])
+        self.replies({"err": "HTTP 401: Bad credentials"})
+        self.assertEqual(self.hub.drop_branch(FORK, "feat/x", "a" * 40, source=REPO),
+                         github.Dropped(github.UNREAD, error=f"gh {up}: HTTP 401: Bad credentials"))
+        self.assertEqual(self.ran(), [up])
+
+    def test_a_failed_delete_is_tried_once_and_judged_by_reading_the_branch_again(self):
+        delete = f"api -X DELETE repos/{FORK}/git/refs/heads/fix/a"
+        failed = f"gh {delete}: HTTP 502"
+        drop = lambda: self.hub.drop_branch(FORK, "fix/a", "a" * 40)
+        self.replies(self.ref("a"), {"err": "HTTP 502"}, self.ref("a"))  # transient, yet a delete isn't tried again
+        self.assertEqual(drop(), github.Dropped(github.REFUSED, error=failed))
+        self.assertEqual((self.ran()[1:2], len(self.calls()), self.waits), ([delete], 3, []))
+        self.replies(self.ref("a"), {"err": "HTTP 502"}, {"err": "gh: Not Found (HTTP 404)"})  # it went through anyway
+        self.assertEqual(drop(), github.Dropped(github.DROPPED))
+        self.replies(self.ref("a"), {"err": "HTTP 422: Reference update failed"}, self.ref("9"))
+        self.assertEqual(drop(), github.Dropped(github.MOVED, now="9" * 40))
+        self.replies(self.ref("a"), {"err": "HTTP 502"}, {"err": "HTTP 401: Bad credentials"})  # unread counts as still there
+        self.assertEqual(drop(), github.Dropped(github.REFUSED, error=failed))
+
 
 class InMemory(unittest.TestCase):
     def test_a_search_finds_what_was_stated_for_that_query_and_nothing_else(self):
@@ -524,6 +631,63 @@ class InMemory(unittest.TestCase):
         self.assertEqual(hub.pr(opened.url).labels, ())
         hub.edit_body(REPO, opened.number, "b2")
         self.assertEqual((hub.pr(opened.url).labels, hub.labeled), (("ai-generated",), []))
+
+    def test_a_dropped_branch_is_gone_from_every_later_read_and_is_kept_in_a_list(self):
+        hub = github.Memory(heads={(FORK, "fix/a"): "a" * 40, (FORK, "master"): "0" * 40, (REPO, "master"): "0" * 40})
+        self.assertEqual(hub.branches(FORK), {"fix/a": "a" * 40, "master": "0" * 40})
+        self.assertEqual(hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.DROPPED))
+        self.assertEqual((hub.branches(FORK), hub.dropped), ({"master": "0" * 40}, [(FORK, "fix/a", "a" * 40)]))
+        with self.assertRaises(github.Absent):
+            hub.head(FORK, "fix/a")
+        self.assertEqual(hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.GONE))
+        self.assertEqual(hub.drop_branch(FORK, "master", "1" * 40), github.Dropped(github.MOVED, now="0" * 40))
+        self.assertEqual((hub.branches(FORK), len(hub.dropped), hub.branches("nobody/none")), ({"master": "0" * 40}, 1, {}))
+
+    def test_a_branch_can_move_or_go_between_the_list_and_the_drop(self):
+        hub = github.Memory(heads={(FORK, b): c * 40 for b, c in (("fix/a", "a"), ("fix/b", "b"), ("fix/c", "c"))} |
+                            {(REPO, "fix/c"): "c" * 40},
+                            moves={(FORK, "fix/a"): "1" * 40, (FORK, "fix/b"): None, (REPO, "fix/c"): None})
+        self.assertEqual(hub.branches(FORK)["fix/a"], "a" * 40)  # the list is read before anything moves
+        self.assertEqual(hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.MOVED, now="1" * 40))
+        self.assertEqual(hub.drop_branch(FORK, "fix/b", "b" * 40), github.Dropped(github.GONE))
+        self.assertEqual(hub.drop_branch(FORK, "fix/c", "c" * 40, source=REPO), github.Dropped(github.SOURCE_MOVED))
+        self.assertEqual((hub.dropped, hub.branches(FORK)), ([], {"fix/a": "1" * 40, "fix/c": "c" * 40}))
+
+    def test_a_delete_can_be_refused_or_land_without_an_answer_and_a_read_can_fail(self):
+        hub = github.Memory(heads={(FORK, b): c * 40 for b, c in (("fix/a", "a"), ("fix/b", "b"), ("fix/c", "c"))},
+                            refused={(FORK, "fix/a"): "HTTP 422", (FORK, "fix/c"): "HTTP 422"},
+                            unanswered={(FORK, "fix/b"): "timed out after 120s"},
+                            moves={(FORK, "fix/c"): github.InTurn("c" * 40, "9" * 40)})  # it moves as the delete fails
+        self.assertEqual(hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.REFUSED, error="HTTP 422"))
+        self.assertEqual(hub.drop_branch(FORK, "fix/b", "b" * 40), github.Dropped(github.DROPPED))
+        self.assertEqual(hub.drop_branch(FORK, "fix/c", "c" * 40), github.Dropped(github.MOVED, now="9" * 40))
+        self.assertEqual((hub.dropped, sorted(hub.branches(FORK))), ([(FORK, "fix/b", "b" * 40)], ["fix/a", "fix/c"]))
+        hub.fail("head", FORK, "HTTP 500")
+        self.assertEqual(hub.drop_branch(FORK, "fix/a", "a" * 40), github.Dropped(github.UNREAD, error="HTTP 500"))
+
+    def test_every_pr_refuses_a_list_as_long_as_its_limit_as_gh_would(self):
+        hub = github.Memory(prs=[github.PR(repo=REPO, number=n, author="Kpeguero16" if n % 2 else "other",
+                                           state="MERGED" if n > 2 else "OPEN") for n in range(1, 5)])
+        self.assertEqual([p.number for p in hub.every_pr(REPO, author="Kpeguero16", state="all", limit=3)], [3, 1])
+        self.assertEqual([p.number for p in hub.every_pr(REPO)], [2, 1])
+        with self.assertRaises(github.GhError) as stop:
+            hub.every_pr(REPO, state="all", limit=4)
+        self.assertEqual(str(stop.exception), f"gh pr list --repo {REPO} --state all hit its limit of 4")
+
+    def test_a_default_branch_is_stated_a_sync_is_kept_and_a_failure_may_be_any_error(self):
+        hub = github.Memory(defaults={FORK: "master"}, heads={(REPO, "master"): "1" * 40, (FORK, "master"): "0" * 40})
+        self.assertEqual(hub.default_branch(FORK), "master")
+        with self.assertRaises(github.Unseeded):
+            hub.default_branch(REPO)
+        hub.sync_fork(FORK, source=REPO, branch="master")
+        self.assertEqual((hub.synced, hub.head(FORK, "master")), ([(FORK, REPO, "master")], "1" * 40))
+        hub.fail("sync_fork", FORK, "diverging changes")
+        with self.assertRaisesRegex(github.GhError, "diverging"):
+            hub.sync_fork(FORK, source=REPO, branch="master")
+        hub.fail("branches", FORK, RuntimeError("boom"))  # not GitHub's answer: a bug, which nothing catches
+        with self.assertRaises(RuntimeError):
+            hub.branches(FORK)
+        self.assertEqual(len(hub.synced), 1)
 
 
 if __name__ == "__main__":
