@@ -95,10 +95,10 @@ def venv_python(t: Target) -> Path:
 # ---------------------------------------------------------------- gh
 
 
-# The publish path, status, the standup, ci, competition, copies, models and prune reach GitHub through github.py,
-# as the `hub` main() passes down, and judge its named values. The one record that stays gh's is hub.view()'s,
-# which prs-today and checkout write to the standup's facts files as it is. gh(), gh_pages() and raw_file()
-# below serve what hasn't moved there yet: the Ledger sync, the rules watch, the picks and doctor.
+# The publish path, status, the standup, ci, competition, copies, models, prune and the Ledger sync reach GitHub
+# through github.py, as the `hub` main() passes down, and judge its named values. The one record that stays gh's
+# is hub.view()'s, which prs-today and checkout write to the standup's facts files as it is. gh(), gh_pages() and
+# raw_file() below serve what hasn't moved there yet: the rules watch, the picks and doctor.
 TRANSIENT = github.TRANSIENT
 
 
@@ -994,21 +994,20 @@ def clean_cell(value) -> str:
 # ---------------------------------------------------------------- what the ledger's sync reads from GitHub
 
 
-def maintainer_reason(t: Target, repo: str, number: int) -> str:
-    """The last thing t's maintainer wrote on a PR in one of t's repos, as the ledger's reason."""
-    data = gh("pr", "view", str(number), "--repo", repo, "--json", "reviews,comments")
-    maintainer = t.maintainer
-    said = [(c["createdAt"], c.get("body", "")) for c in data.get("comments") or [] if c["author"]["login"] == maintainer]
-    said += [(r.get("submittedAt") or "", r.get("body", "")) for r in data.get("reviews") or [] if r["author"]["login"] == maintainer]
-    said = [s for s in said if (s[1] or "").strip()]
-    return clean_cell(sorted(said)[-1][1])[:300] if said else ""
+def maintainer_words(maintainer: str, said: github.Activity) -> str:
+    """The last thing the maintainer wrote on a PR, in a comment or a review, as the ledger's reason. It reads
+    nothing."""
+    words = [(c.at, c.body) for c in said.comments if c.author == maintainer]
+    words += [(r.at, r.body) for r in said.reviews if r.author == maintainer]
+    words = [w for w in words if w[1].strip()]
+    return clean_cell(sorted(words)[-1][1])[:300] if words else ""
 
 
 # Kye reverts with GitHub's Revert button, which opens a PR whose body is "Reverts <repo>#N".
 REVERTS = re.compile(r"\bReverts (?:[\w.-]+/[\w.-]+)?#(\d+)")
 
 
-def undone_later(t: Target, mine: list[dict], merged: list[dict], diffs_of) -> dict[int, str]:
+def undone_later(t: Target, mine: list[github.PR], merged: list[github.Merged], diffs_of) -> dict[int, str]:
     """What became of my merged PRs: {number: "reverted by #N" or "changed by fix #N"}.
 
     merged is every PR merged in the repo since the oldest of mine, with its author and files, and
@@ -1020,23 +1019,22 @@ def undone_later(t: Target, mine: list[dict], merged: list[dict], diffs_of) -> d
     """
     tests, examples = t.code.tests, t.code.examples
     out: dict[int, str] = {}
-    for p in merged:
-        m = REVERTS.search(p.get("body") or "")
-        if m and p["title"].startswith("Revert"):
-            out[int(m.group(1))] = f"reverted by #{p['number']}"
-    files = {p["number"]: {f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{tests}/", f"{examples}/"))}
-             for p in merged}
+    for m in merged:
+        revert = REVERTS.search(m.pr.body)
+        if revert and m.pr.title.startswith("Revert"):
+            out[int(revert.group(1))] = f"reverted by #{m.pr.number}"
+    files = {m.pr.number: {f for f in m.files if not f.startswith((f"{tests}/", f"{examples}/"))} for m in merged}
     fix_types = {kind for kind, labels in t.title_types.items() if "bug" in labels}  # FIX on the framework, BUGF on the API
-    fixes = sorted((p for p in merged if pr_type(p["title"]) in fix_types and p["author"]["login"] != USER),
-                   key=lambda p: p["mergedAt"])
+    fixes = sorted((m.pr for m in merged if pr_type(m.pr.title) in fix_types and m.pr.author != USER),
+                   key=lambda p: p.merged)
     pairs = []
     for pr in mine:
-        number, start = pr["number"], parse_ts(pr["mergedAt"])
+        number, start = pr.number, parse_ts(pr.merged)
         for fix in fixes:
-            shared = files.get(number, set()) & files[fix["number"]]
-            gap = parse_ts(fix["mergedAt"]) - start
+            shared = files.get(number, set()) & files[fix.number]
+            gap = parse_ts(fix.merged) - start
             if number not in out and shared and dt.timedelta(0) < gap <= dt.timedelta(days=ledger.FOLLOW_UP_DAYS):
-                pairs.append((number, fix["number"], shared))
+                pairs.append((number, fix.number, shared))
     diffs = diffs_of(sorted({n for mine_n, fix_n, _ in pairs for n in (mine_n, fix_n)}))
     for number, fix, shared in pairs:  # fixes are in merge order, so the first match is the earliest
         added, removed = changed_lines(diffs[number], "+"), changed_lines(diffs[fix], "-")
@@ -1045,44 +1043,53 @@ def undone_later(t: Target, mine: list[dict], merged: list[dict], diffs_of) -> d
     return out
 
 
-def pr_outcomes(t: Target, repo: str, follow_from: dt.date) -> list[ledger.Outcome]:
-    """What GitHub holds for each PR of mine in one of a target's repos, as the ledger's sync takes it."""
-    prs = gh("pr", "list", "--repo", repo, "--author", USER, "--state", "all", "--limit", "1000", "--json",
-             "number,title,state,createdAt,mergedAt,closedAt,additions,deletions,url,reviewDecision,body")
-    # Every sync asks: a revert that merged this fortnight can undo a PR of any age.
-    merged = gh("pr", "list", "--repo", repo, "--state", "merged", "--limit", "1000", "--search",
-                f"merged:>={follow_from.isoformat()}", "--json", "number,title,body,author,mergedAt,files") or []
-    mine = [p for p in prs if p.get("mergedAt") and parse_ts(p["mergedAt"]).astimezone().date() >= follow_from]
+def outcome(seen: github.Activity, later: str, said) -> ledger.Outcome:
+    """One PR of mine as the ledger's sync takes it. `said` is asked for the maintainer's last words only when
+    the ledger wants them. It reads nothing itself."""
+    p = seen.pr
+    return ledger.Outcome(
+        number=p.number, title=p.title, kind=pr_type(p.title), body=p.body,
+        state={"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}[p.state],
+        opened=parse_ts(p.created), merged=parse_ts(p.merged), closed=parse_ts(p.closed),
+        lines=p.additions + p.deletions, changes_requested=seen.review_decision == "CHANGES_REQUESTED",
+        later=later, said=said)
 
-    def diffs_of(numbers: list[int], repo: str = repo) -> dict[int, str]:
+
+def pr_outcomes(hub: github.GitHub, t: Target, repo: str, follow_from: dt.date) -> list[ledger.Outcome]:
+    """What GitHub holds for each PR of mine in one of a target's repos, as the ledger's sync takes it."""
+    prs = hub.authored(repo, USER)
+    # Every sync asks: a revert that merged this fortnight can undo a PR of any age.
+    merged = hub.merged_since(repo, follow_from.isoformat())
+    mine = [a.pr for a in prs if a.pr.merged and parse_ts(a.pr.merged).astimezone().date() >= follow_from]
+
+    def diffs_of(numbers: list[int]) -> dict[int, str]:
         with cf.ThreadPoolExecutor(max_workers=4) as pool:
-            return dict(zip(numbers, pool.map(
-                lambda n: gh("pr", "diff", str(n), "--repo", repo, json_out=False), numbers)))
+            return dict(zip(numbers, pool.map(lambda n: hub.diff(repo, n), numbers)))
 
     later = undone_later(t, mine, merged, diffs_of)
-    return [ledger.Outcome(
-        number=p["number"], title=p["title"], kind=pr_type(p["title"]), body=p.get("body", ""),
-        state={"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}[p["state"]],
-        opened=parse_ts(p["createdAt"]), merged=parse_ts(p.get("mergedAt")), closed=parse_ts(p.get("closedAt")),
-        lines=p["additions"] + p["deletions"], changes_requested=p.get("reviewDecision") == "CHANGES_REQUESTED",
-        later=later.get(p["number"]) or "", said=lambda n=p["number"]: maintainer_reason(t, repo, n)) for p in prs]
+    return [outcome(a, later.get(a.pr.number) or "",
+                    lambda n=a.pr.number: maintainer_words(t.maintainer, hub.said(repo, n))) for a in prs]
 
 
-def issue_taker(t: Target, number: int) -> ledger.Taken | None:
+def first_taker(opened: str, prs: list[github.PR]) -> ledger.Taken | None:
+    """Someone else's first PR among those that close an issue opened at `opened`. None when no PR closes it or
+    one of mine does. It reads nothing."""
+    if not prs or any(p.author == USER for p in prs):
+        return None
+    first = min(prs, key=lambda p: p.created)
+    hours = (parse_ts(first.created) - parse_ts(opened)).total_seconds() / 3600
+    return ledger.Taken(by=first.author or "ghost", number=first.number, hours=hours)  # GitHub's name for a deleted account
+
+
+def issue_taker(hub: github.GitHub, t: Target, number: int) -> ledger.Taken | None:
     """Someone else's first PR that closes an issue of t's code repo. None when no PR closes it, when one of
     mine does, or when GitHub can't be read."""
     try:
-        issue = gh("issue", "view", str(number), "--repo", t.code.repo,
-                   "--json", "createdAt,closedByPullRequestsReferences")
-        prs = [gh("pr", "view", ref["url"], "--json", "number,author,createdAt")
-               for ref in issue.get("closedByPullRequestsReferences") or []]
+        seen = hub.closers(t.code.repo, number)
+        prs = [hub.pr(url) for url in seen.prs]
     except GhError:
         return None
-    if not prs or any(p["author"]["login"] == USER for p in prs):
-        return None
-    first = min(prs, key=lambda p: p["createdAt"])
-    hours = (parse_ts(first["createdAt"]) - parse_ts(issue["createdAt"])).total_seconds() / 3600
-    return ledger.Taken(by=first["author"]["login"], number=first["number"], hours=hours)
+    return first_taker(seen.opened, prs)
 
 
 # ---------------------------------------------------------------- scans
@@ -3460,7 +3467,8 @@ def cmd_ledger(a):
     file = Path(a.ledger) if a.ledger else None  # --ledger: that one file, outside the tasks repo
     since = dt.date.fromisoformat(a.since) if a.since and a.action in ("sync", "unexplained") else None
     if a.action == "sync":
-        added, updated, failed = ledger.sync(pr_outcomes, issue_taker, GhError, since, file)
+        added, updated, failed = ledger.sync(lambda t, repo, day: pr_outcomes(a.hub, t, repo, day),
+                                             lambda t, issue: issue_taker(a.hub, t, issue), GhError, since, file)
         print(f"{file or ledger.path()}: {added} rows added, {updated} updated")
         for problem in failed:
             print(f"WARN not synced, rows left as they were: {problem}")

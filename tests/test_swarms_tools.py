@@ -522,10 +522,22 @@ class KyeIssues(unittest.TestCase):
 class LedgerOutcomes(unittest.TestCase):
     """What swarms.py reads from GitHub for the ledger's sync. The ledger's own rules are in test_ledger.py."""
 
+    def sync(self, hub, *args, pick=None):
+        """Run ledger sync on a file of its own, with one pick in it first when given: (exit code, output, rows).
+        --ledger keeps it out of the Tasks root, which is pointed at the same temp folder all the same."""
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(tmp) / "tasks")}), \
+                contextlib.redirect_stdout(out):
+            path = Path(tmp) / "outcomes.tsv"
+            if pick:
+                swarms.ledger.add_pick(FW, **pick, file=path)
+            code = swarms.main(["ledger", "sync", "--ledger", str(path), *args], hub=hub)
+            return code, out.getvalue(), swarms.ledger.rows(path)
+
     def test_later_marks_a_revert_and_someone_elses_fix_that_removes_my_lines(self):
         def pr(n, title, day, author="someone", files=("swarms/a.py",), body=""):
-            return {"number": n, "title": title, "body": body, "author": {"login": author},
-                    "mergedAt": f"2026-11-{day:02d}T12:00:00Z", "files": [{"path": f} for f in files]}
+            return github.Merged(github.PR(number=n, title=title, body=body, author=author, state="MERGED",
+                                           merged=f"2026-11-{day:02d}T12:00:00Z"), tuple(files))
 
         def diff(sign, n, path="swarms/a.py"):
             return f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n{sign}    value_{n} = compute_the_thing({n})\n"
@@ -541,80 +553,134 @@ class LedgerOutcomes(unittest.TestCase):
         diffs = {n: diff("+", n) for n in (1, 2, 3, 4, 5)}
         diffs.update({11: diff("-", 2), 12: diff("-", 3), 13: diff("-", 4), 14: diff("-", 5, "tests/test_a.py")})
         asked = []
-        later = swarms.undone_later(FW, mine, merged, lambda numbers: asked.extend(numbers) or diffs)
+        later = swarms.undone_later(FW, [m.pr for m in mine], merged, lambda numbers: asked.extend(numbers) or diffs)
         self.assertEqual(later, {1: "reverted by #10", 2: "changed by fix #11"})
         self.assertEqual(asked, [2, 3, 4, 5, 11])  # no diff is read for a pair the dates and files rule out
 
-    def test_sync_marks_a_revert_of_a_pr_that_merged_months_ago(self):
-        old = {"number": 7, "title": "[FIX][a][Fix it]", "state": "MERGED", "createdAt": "2026-08-01T10:00:00Z",
-               "mergedAt": "2026-08-01T12:00:00Z", "additions": 1, "deletions": 1, "reviewDecision": "", "body": ""}
-        revert = {"number": 9, "title": 'Revert "[FIX][a][Fix it]"', "body": "Reverts kyegomez/swarms#7",
-                  "author": {"login": "kyegomez"}, "mergedAt": "2026-11-15T12:00:00Z", "files": []}
+    def test_sync_marks_a_revert_of_a_pr_that_merged_months_ago_when_the_revert_merged_this_fortnight(self):
+        ago = lambda days: (swarms.now_utc() - dt.timedelta(days=days)).strftime("%Y-%m-%dT12:00:00Z")  # noqa: E731
+        old = [github.PR(repo=FW.code.repo, number=n, title=f"[FIX][a][Fix {n}]", state="MERGED", author=swarms.USER,
+                         created="2026-08-01T10:00:00Z", merged="2026-08-01T12:00:00Z", additions=1, deletions=1)
+               for n in (6, 7)]
+        reverts = [github.PR(repo=FW.code.repo, number=n, title=f'Revert "[FIX][a][Fix {undoes}]"', author="kyegomez",
+                             body=f"Reverts kyegomez/swarms#{undoes}", state="MERGED", merged=ago(days))
+                   for n, undoes, days in ((8, 6, 40), (9, 7, 2))]
+        code, _, rows = self.sync(github.Memory(prs=old + reverts),
+                                  pick=dict(item=old[1].title, pr="kyegomez/swarms#7", listed="2026-08-01"))
+        self.assertEqual(code, 0)
+        # #8 merged before the fortnight the sync asks about, so this sync doesn't see it.
+        self.assertEqual([(r["pr"], r["later"], r["state"], r["hours"]) for r in rows],
+                         [("kyegomez/swarms#6", "", "merged", "2.0"), ("kyegomez/swarms#7", "reverted by #9", "merged", "2.0")])
 
-        def fake(*args, **kwargs):
-            found = [old] if "--author" in args else [revert]
-            return found if FW.code.repo in args else []
-
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()):
-            path = Path(tmp) / "outcomes.tsv"
-            swarms.ledger.add_pick(FW, old["title"], pr="kyegomez/swarms#7", listed="2026-08-01", file=path)
-            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path)]), 0)
-            row, = swarms.ledger.rows(path)
-        self.assertEqual((row["later"], row["state"], row["hours"]), ("reverted by #9", "merged", "2.0"))
+    def test_sync_reads_the_diffs_of_a_fix_and_of_my_pr_only_when_mine_merged_since_the_day_it_follows_from(self):
+        repo = FW.code.repo
+        ago = lambda days: (swarms.now_utc() - dt.timedelta(days=days)).strftime("%Y-%m-%dT12:00:00Z")  # noqa: E731
+        diff = lambda sign, n: f"--- a/swarms/a.py\n+++ b/swarms/a.py\n@@ -1 +1 @@\n{sign}    value_{n} = compute({n})\n"  # noqa: E731
+        mine = [github.PR(repo=repo, number=n, title=f"[PERF][a][Do {n}]", state="MERGED", author=swarms.USER,
+                          created=ago(days + 1), merged=ago(days), additions=1, deletions=0) for n, days in ((1, 20), (2, 12))]
+        fixes = [github.PR(repo=repo, number=n, title=f"[FIX][a][Fix {n}]", state="MERGED", author="someone", merged=ago(days))
+                 for n, days in ((11, 13), (12, 9))]
+        hub = github.Memory(prs=mine + fixes, changed={(repo, n): ("swarms/a.py",) for n in (1, 2, 11, 12)},
+                            diffs={(repo, 2): diff("+", 2), (repo, 12): diff("-", 2)})  # no other diff is asked for
+        code, _, rows = self.sync(hub, pick=dict(item="an old pick", listed="2026-08-01"))
+        self.assertEqual(code, 0)
+        # #11 merged a week after #1 and touches the same file, but #1 merged before the fortnight.
+        self.assertEqual([(r["pr"], r["later"]) for r in rows if r["pr"]],
+                         [(f"{repo}#1", ""), (f"{repo}#2", "changed by fix #12")])
 
     def test_sync_stores_what_the_maintainer_last_said_on_a_close_and_notes_a_close_without_a_word(self):
-        def closed(n):
-            return {"number": n, "title": f"[FIX][a][Fix {n}]", "state": "CLOSED", "createdAt": "2026-12-01T10:00:00Z",
-                    "closedAt": "2026-12-02T12:00:00Z", "mergedAt": None, "additions": 1, "deletions": 1,
-                    "reviewDecision": "", "body": "Closes #40."}
-        said = {"1": {"comments": [{"author": {"login": "kyegomez"}, "createdAt": "2026-12-02T11:00:00Z", "body": "first"},
-                                   {"author": {"login": "someone"}, "createdAt": "2026-12-02T12:30:00Z", "body": "not his"}],
-                      "reviews": [{"author": {"login": "kyegomez"}, "submittedAt": "2026-12-02T12:00:00Z", "body": "not\nneeded"}]},
-                "2": {}}
-
-        def fake(*args, **kwargs):
-            if args[:2] == ("pr", "view"):
-                return said[args[2]]
-            return [closed(1), closed(2)] if "--author" in args and FW.code.repo in args else []
-
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()):
-            path = Path(tmp) / "outcomes.tsv"
-            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path), "--since", "2026-12-01"]), 0)
-            rows = swarms.ledger.rows(path)
+        repo = FW.code.repo
+        closed = [github.PR(repo=repo, number=n, title=f"[FIX][a][Fix {n}]", state="CLOSED", author=swarms.USER,
+                            created="2026-12-01T10:00:00Z", closed="2026-12-02T12:00:00Z", additions=1, deletions=1,
+                            body="Closes #40.") for n in (1, 2)]
+        said = github.Activity(
+            comments=(github.Comment("kyegomez", "2026-12-02T11:00:00Z", "first"),
+                      github.Comment("someone", "2026-12-02T12:30:00Z", "not his")),
+            reviews=(github.Review("kyegomez", "COMMENTED", "2026-12-02T12:00:00Z", "not\nneeded"),))
+        code, _, rows = self.sync(github.Memory(prs=closed, activities={(repo, 1): said}), "--since", "2026-12-01")
+        self.assertEqual(code, 0)
         self.assertEqual([(r["state"], r["reason"], r["source"]) for r in rows],
                          [("closed", "not needed", "issue #40"), ("closed", "closed with no comment from Kye", "issue #40")])
 
+    def test_the_maintainers_last_words_skip_empty_ones_and_other_people_and_stop_at_300_characters(self):
+        said = github.Activity(
+            comments=(github.Comment("kyegomez", "2026-12-02T11:00:00Z", "a " * 200),
+                      github.Comment("kyegomez", "2026-12-02T13:00:00Z", " \n"),
+                      github.Comment("someone", "2026-12-02T14:00:00Z", "not his")),
+            reviews=(github.Review("kyegomez", "APPROVED", "2026-12-02T12:30:00Z", ""),
+                     github.Review("kyegomez", "COMMENTED", "2026-12-02T10:00:00Z", "an earlier review")))
+        self.assertEqual(swarms.maintainer_words("kyegomez", said), ("a " * 200).strip()[:300])
+        self.assertEqual(swarms.maintainer_words("nobody", said), "")
+        self.assertEqual(swarms.maintainer_words("kyegomez", github.Activity()), "")
+
+    def test_a_pr_of_mine_becomes_the_outcome_the_ledger_takes(self):
+        seen = github.Activity(github.PR(number=5, title="[FIX][a][Fix it]", body="Closes #40.", state="MERGED",
+                                         created="2026-12-01T10:00:00Z", merged="2026-12-01T12:00:00Z",
+                                         closed="2026-12-01T12:00:00Z", additions=2, deletions=1),
+                               review_decision="CHANGES_REQUESTED")
+        found = swarms.outcome(seen, "reverted by #9", lambda: "his words")
+        self.assertEqual(
+            (found.number, found.title, found.kind, found.body, found.state, found.opened, found.merged, found.closed,
+             found.lines, found.changes_requested, found.later, found.said()),
+            (5, "[FIX][a][Fix it]", "FIX", "Closes #40.", "merged", swarms.parse_ts("2026-12-01T10:00:00Z"),
+             swarms.parse_ts("2026-12-01T12:00:00Z"), swarms.parse_ts("2026-12-01T12:00:00Z"), 3, True,
+             "reverted by #9", "his words"))
+        still_open = swarms.outcome(github.Activity(dataclasses.replace(seen.pr, state="OPEN", merged="", closed="")), "", str)
+        self.assertEqual((still_open.state, still_open.merged, still_open.closed, still_open.changes_requested),
+                         ("open", None, None, False))
+
     def test_a_repo_gh_cant_read_is_reported_and_the_command_exits_1(self):
-        def fake(*args, **kwargs):
-            if FW.code.repo in args:
-                raise swarms.GhError("HTTP 502")
-            return []
+        hub = github.Memory()
+        hub.fail("authored", FW.code.repo, "HTTP 502")
+        code, out, _ = self.sync(hub, "--since", "2026-12-01")
+        self.assertEqual(code, 1)
+        self.assertIn(f"WARN not synced, rows left as they were: {FW.code.repo}: HTTP 502", out)
 
-        out = io.StringIO()
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
-            path = Path(tmp) / "outcomes.tsv"
-            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path), "--since", "2026-12-01"]), 1)
-        self.assertIn(f"WARN not synced, rows left as they were: {FW.code.repo}: HTTP 502", out.getvalue())
+    def test_a_maintainers_words_gh_cant_read_leave_that_repo_unsynced(self):
+        closed = github.PR(repo=FW.code.repo, number=1, title="[FIX][a][Fix 1]", state="CLOSED", author=swarms.USER,
+                           created="2026-12-01T10:00:00Z", closed="2026-12-02T12:00:00Z")
+        hub = github.Memory(prs=[closed])
+        hub.fail("said", FW.code.repo, "gh pr view 1 --repo ...: HTTP 502")
+        code, out, _ = self.sync(hub, "--since", "2026-12-01")
+        self.assertEqual(code, 1)
+        self.assertIn(f"WARN not synced, rows left as they were: {FW.code.repo}: gh pr view 1 --repo ...: HTTP 502", out)
 
-    def test_an_issue_is_taken_when_someone_elses_pr_closes_it(self):
-        issue = {"createdAt": "2026-11-22T22:06:00Z", "closedByPullRequestsReferences": [{"url": "u/3696"}]}
-        theirs = {"number": 3696, "author": {"login": "Steve-Dusty"}, "createdAt": "2026-11-23T17:12:00Z"}
-        mine = {"number": 3700, "author": {"login": swarms.USER}, "createdAt": "2026-11-24T17:12:00Z"}
-
-        def taker(*prs, fail=False):
-            def fake(*args, **kwargs):
-                if fail:
-                    raise swarms.GhError("HTTP 502")
-                self.assertIn(FW.code.repo, args) if args[:2] == ("issue", "view") else None
-                return {**issue, "closedByPullRequestsReferences": [{"url": p["number"]} for p in prs]} \
-                    if args[:2] == ("issue", "view") else next(p for p in prs if p["number"] == args[2])
-            with mock.patch.object(swarms, "gh", fake):
-                return swarms.issue_taker(FW, 3676)
-        found = taker(theirs)
+    def test_an_issue_is_taken_by_the_first_pr_that_closes_it_unless_one_of_mine_does(self):
+        theirs = github.PR(number=3696, author="Steve-Dusty", created="2026-11-23T17:12:00Z")
+        later = github.PR(number=3699, author="someone", created="2026-11-23T18:00:00Z")
+        mine = github.PR(number=3700, author=swarms.USER, created="2026-11-24T17:12:00Z")
+        opened = "2026-11-22T22:06:00Z"
+        found = swarms.first_taker(opened, [later, theirs])
         self.assertEqual((found.by, found.number, round(found.hours, 1)), ("Steve-Dusty", 3696, 19.1))
-        self.assertIsNone(taker())  # nobody's PR closes it
-        self.assertIsNone(taker(theirs, mine))  # one of mine does
-        self.assertIsNone(taker(theirs, fail=True))  # GitHub can't be read: asked again at the next sync
+        self.assertIsNone(swarms.first_taker(opened, []))  # nobody's PR closes it
+        self.assertIsNone(swarms.first_taker(opened, [theirs, mine]))  # one of mine does
+        gone = github.PR(number=3690, author="", created="2026-11-23T10:00:00Z")  # its author's account was deleted
+        self.assertEqual(swarms.first_taker(opened, [gone, theirs]).by, "ghost")
+
+    def test_an_issues_taker_is_read_from_the_prs_that_close_it_on_the_targets_code_repo(self):
+        repo = FW.code.repo
+        theirs = github.PR(repo=repo, number=3696, url=github.pr_url(repo, 3696), author="Steve-Dusty",
+                           created="2026-11-23T17:12:00Z")
+        hub = github.Memory(prs=[theirs], closers={
+            (repo, 3676): github.Closers("2026-11-22T22:06:00Z", (theirs.url,)),
+            (repo, 3677): github.Closers("2026-11-22T22:06:00Z")})
+        found = swarms.issue_taker(hub, FW, 3676)
+        self.assertEqual((found.by, found.number, round(found.hours, 1)), ("Steve-Dusty", 3696, 19.1))
+        self.assertIsNone(swarms.issue_taker(hub, FW, 3677))  # nobody's PR closes it
+        for read in ("closers", "pr"):  # GitHub can't be read: asked again at the next sync
+            hub.fail(read, None, "HTTP 502")
+            self.assertIsNone(swarms.issue_taker(hub, FW, 3676))
+        self.assertEqual(swarms.issue_taker(hub, FW, 3676).number, 3696)
+
+    def test_sync_marks_a_pick_taken_when_someone_elses_pr_closes_its_issue(self):
+        repo = FW.code.repo
+        theirs = github.PR(repo=repo, number=3696, url=github.pr_url(repo, 3696), author="Steve-Dusty",
+                           created="2026-11-23T17:12:00Z")
+        hub = github.Memory(prs=[theirs], closers={(repo, 3676): github.Closers("2026-11-22T22:06:00Z", (theirs.url,))})
+        code, _, rows = self.sync(hub, pick=dict(item="[FEAT][a][Add it]", source="issue #3676"))
+        self.assertEqual(code, 0)
+        self.assertEqual([(r["state"], r["hours"], r["reason"]) for r in rows],
+                         [("taken", "19.1", "taken by Steve-Dusty in #3696")])
 
 
 class Publish(unittest.TestCase):
