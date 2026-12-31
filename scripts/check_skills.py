@@ -5,14 +5,14 @@
 - Invocation: `disable-model-invocation: true` and agents/openai.yaml's `allow_implicit_invocation: false` agree.
 - Links: every `../<skill>/<path>` a skill names exists in this repo, down to the file.
 - CLI: every swarms.py call in backticks or a code block names a real command, subcommand and flags.
-- Writing, for skills written here, the README, the instruction files, DECISIONS.md and GLOSSARY.md: no em
-  dashes, en dashes, curly quotes or unslop rule 7 words.
+- Writing, for skills written here, the README, its docs pages, the instruction files, DECISIONS.md and
+  GLOSSARY.md: no em dashes, en dashes, curly quotes or unslop rule 7 words.
   A skill folder with its own LICENSE is someone else's (unslop, Theo's tstack copies) and keeps its upstream text.
-- Upstream guidance, for skills written here, the README and the instruction files: no copy of the title type
+- Upstream guidance, for skills written here, the README, its docs pages and the instruction files: no copy of the title type
   to label table, a labels line with values or placeholders, a formatter setting with its value, the
   disclosure line or commit trailer with its text, or the API's docs wording. The profiles and checks own
   those. Naming one in backticks, such as the `Labels:` line or `--line-length`, is fine.
-- The README's skill table lists every skill.
+- The skill table in docs/skills.md lists every skill.
 """
 from __future__ import annotations
 
@@ -35,6 +35,11 @@ if swarms is None:
     spec = importlib.util.spec_from_file_location("swarms_cli", SCRIPTS / "swarms.py")
     swarms = sys.modules["swarms_cli"] = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(swarms)
+
+
+# The pages the README links to for the detail.
+PAGES = tuple(f"docs/{name}.md" for name in
+              ("daily-run", "approvals", "tasks-root", "setup", "guards", "skills", "credits"))
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -197,11 +202,11 @@ def main() -> int:
             errors.extend(upstream_errors(rel, body))
             for line, msg in swarms.lint_text(body, vocabulary=vocabulary):
                 errors.append(f"{rel}:{line}: {msg}")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    table = (ROOT / "docs/skills.md").read_text(encoding="utf-8")
     for name in names:
-        if f"`{name}`" not in readme:
-            errors.append(f"README.md: the skill table doesn't list `{name}`")
-    for doc in ("README.md", "AGENTS.md", "global/AGENTS.md", "swarms/RULES.md", "swarms/DECISIONS.md", "GLOSSARY.md"):
+        if f"| `{name}` |" not in table:
+            errors.append(f"docs/skills.md: the skill table doesn't list `{name}`")
+    for doc in ("README.md", *PAGES, "AGENTS.md", "global/AGENTS.md", "swarms/RULES.md", "swarms/DECISIONS.md", "GLOSSARY.md"):
         body = (ROOT / doc).read_text(encoding="utf-8")
         errors.extend(cli_errors(doc, body, parser))
         if not doc.endswith(("DECISIONS.md", "GLOSSARY.md")):  # these record what Kye said, and name its terms

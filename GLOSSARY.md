@@ -110,3 +110,13 @@ _Avoid_: tasks folder (the old one inside the swarms clone)
 **Ledger**:
 The record of every picked item and posted PR, with its target and what became of it.
 _Avoid_: outcomes file, tracker
+
+### How results are counted
+
+**PR total**:
+Every PR Khalil has merged across both targets, code and docs. It is the public merged PRs plus the private count, as on Khalil's portfolio.
+_Avoid_: contributions, PR count
+
+**Private count**:
+The number of PRs merged into the API's code repo, which is private. It is only ever a number and a date, never a list of titles or links.
+_Avoid_: hidden PRs, private PRs
