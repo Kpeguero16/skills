@@ -286,7 +286,7 @@ class TasksRoot(unittest.TestCase):
     def test_status_pushes_its_json_to_the_tasks_repo(self):
         self.clone("mac")
         data = {"generated": "now", "prs": [], "errors": [], "merged_24h": []}
-        with mock.patch.object(swarms, "collect_status", lambda: data), mock.patch("sys.stdout"):
+        with mock.patch.object(swarms, "collect_status", lambda hub: data), mock.patch("sys.stdout"):
             self.assertEqual(swarms.main(["status"]), 0)
         check = self.pushed()
         self.assertEqual(json.loads((check / "pr-status" / f"{dt.date.today()}.json").read_text()), data)

@@ -96,8 +96,9 @@ def venv_python(t: Target) -> Path:
 # ---------------------------------------------------------------- gh
 
 
-# The publish path reaches GitHub through github.py, as the `hub` main() passes down. gh(), gh_pages() and
-# raw_file() below serve the commands that haven't moved there yet.
+# The publish path and every read of a PR's facts reach GitHub through github.py, as the `hub` main() passes
+# down. gh(), gh_pages() and raw_file() below serve the commands that haven't moved there yet: prune, the
+# Ledger sync, the rules watch, the picks and doctor.
 TRANSIENT = github.TRANSIENT
 
 
@@ -255,7 +256,7 @@ def discord_escape(title: str) -> str:
 DISCORD_LIMIT = 2000  # Discord rejects a message of this many characters or more
 
 
-def discord_messages(groups: dict[str, list[dict]], limit: float = DISCORD_LIMIT) -> list[str]:
+def discord_messages(groups: dict[str, list[github.PR]], limit: float = DISCORD_LIMIT) -> list[str]:
     """The list as messages under the limit, split at line breaks. A section that goes on in the next
     message repeats its heading there. A repo with no PRs gets no heading."""
     messages: list[str] = []
@@ -263,8 +264,8 @@ def discord_messages(groups: dict[str, list[dict]], limit: float = DISCORD_LIMIT
     for repo, prs in groups.items():
         side = TARGETS.owning(repo)[1]
         heading = f"**{side.label if side else repo}**"
-        for i, pr in enumerate(sorted(prs, key=lambda p: p["createdAt"])):
-            item = f"- {discord_escape(pr['title'])} - <{pr['url']}>"
+        for i, pr in enumerate(sorted(prs, key=lambda p: p.created)):
+            item = f"- {discord_escape(pr.title)} - <{pr.url}>"
             add = [item] if i else ([""] if lines else []) + [heading, item]
             if lines and len("\n".join(lines + add)) >= limit:
                 messages.append("\n".join(lines))
@@ -449,17 +450,6 @@ def style_findings(t: Target, path: str, text: str, added: set[int] | None,
 
 # ---------------------------------------------------------------- PR facts
 
-VIEW_FIELDS = (
-    "number,title,url,state,author,isDraft,createdAt,updatedAt,mergedAt,closedAt,mergeable,"
-    "mergeStateStatus,reviewDecision,additions,deletions,changedFiles,headRefOid,headRefName,"
-    "baseRefName,labels,statusCheckRollup"
-)
-
-
-def search_prs(*filters: str, fields: str = "url,number,title,createdAt,state,repository") -> list[dict]:
-    return gh("search", "prs", *filters, "--limit", "1000", "--json", fields) or []
-
-
 def report_repos() -> list[str]:
     """Every target's code and docs repo, the default target first: the standup's and the Discord list's repos."""
     return [side.repo for n in target_names() for side in TARGETS[n].repos]
@@ -470,14 +460,11 @@ def target_names() -> list[str]:
     return [DEFAULT_TARGET] + [n for n in TARGETS if n != DEFAULT_TARGET]
 
 
-def prs_on_day(day: dt.date, repos: list[str] | None = None) -> dict[str, list[dict]]:
+def prs_on_day(hub: github.GitHub, day: dt.date, repos: list[str] | None = None) -> dict[str, list[github.PR]]:
     """My PRs created on day, per repo: every target's repo that report_repos names, unless repos says."""
     start, end = day_range(day)
-    out = {}
-    for repo in report_repos() if repos is None else repos:
-        out[repo] = search_prs("--author=@me", "--repo", repo, f"--created={start}..{end}",
-                               fields="number,title,url,createdAt,state,labels")
-    return out
+    return {repo: hub.search(author="@me", repo=repo, created=f"{start}..{end}")
+            for repo in (report_repos() if repos is None else repos)}
 
 
 def noise_checks(repo: str) -> frozenset[str]:
@@ -509,26 +496,21 @@ def check_results(rollup: list[dict] | None, repo: str) -> list[dict]:
     return [{"name": n, "result": r} for n, r in sorted(results.items())]
 
 
-_branch_checks: dict[str, dict[str, str]] = {}
+RAN_CLEAN = ("success", "neutral", "skipped")  # a check run's conclusions that aren't a failure
 
 
-def default_branch_checks(repo: str) -> dict[str, str]:
-    """Check results on the default branch: the newest result per check name over the last 10 commits."""
-    if repo in _branch_checks:
-        return _branch_checks[repo]
+def default_branch_checks(hub: github.GitHub, repo: str) -> dict[str, str]:
+    """Check results on the default branch: the newest result per check name over the last 10 commits. What was
+    read before GitHub refused a call is kept."""
     seen: dict[str, str] = {}
     try:
         side = TARGETS.owning(repo)[1]
-        commits = gh("api", f"repos/{repo}/commits?sha={side.base if side else 'main'}&per_page=10") or []
-        for c in commits:
-            runs = gh("api", f"repos/{repo}/commits/{c['sha']}/check-runs?per_page=100") or {}
-            for run in runs.get("check_runs", []):
-                if run.get("status") != "completed" or run["name"] in seen:
-                    continue
-                seen[run["name"]] = "pass" if run.get("conclusion") in ("success", "neutral", "skipped") else "fail"
+        for c in hub.commits(repo, side.base if side else "main"):
+            for run in hub.check_runs(repo, c.sha):
+                if run.status == "completed" and run.name not in seen:
+                    seen[run.name] = "pass" if run.conclusion in RAN_CLEAN else "fail"
     except GhError as e:
         seen["__error__"] = str(e)
-    _branch_checks[repo] = seen
     return seen
 
 
@@ -608,13 +590,12 @@ def defs_on_base(t: Target, where: Path, ref: str, names: list[str]) -> dict[str
     return out
 
 
-def defs_in_open_prs(t: Target, skip: int | None = None) -> dict[int, dict[str, set[str]]]:
+def defs_in_open_prs(hub: github.GitHub, t: Target, skip: int | None = None) -> dict[int, dict[str, set[str]]]:
     """The functions each of my open PRs in the target's code repo adds, as name -> files."""
     repo = t.code.repo
-    prs = gh("pr", "list", "--repo", repo, "--author", USER, "--state", "open", "--limit", "100", "--json", "number") or []
-    numbers = [p["number"] for p in prs if p["number"] != skip]
+    numbers = [p.number for p in hub.prs(repo, author=USER, state="open", limit=100) if p.number != skip]
     with cf.ThreadPoolExecutor(max_workers=4) as pool:
-        diffs = list(pool.map(lambda n: gh("pr", "diff", str(n), "--repo", repo, json_out=False), numbers))
+        diffs = list(pool.map(lambda n: hub.diff(repo, n), numbers))
     return {n: {name: e["files"] for name, e in added_defs(t, d).items()} for n, d in zip(numbers, diffs)}
 
 
@@ -637,41 +618,122 @@ def copy_findings(added: dict[str, dict], on_base: dict[str, set[str]], in_prs: 
     return out
 
 
-def copies_for(t: Target, diff: str, where: Path, ref: str, allow: set[str], skip: int | None = None,
-               fetch: tuple[str, str] | None = None) -> list[str]:
+def copies_for(hub: github.GitHub, t: Target, diff: str, where: Path, ref: str, allow: set[str],
+               skip: int | None = None, fetch: tuple[str, str] | None = None) -> list[str]:
     added = {name: entry for name, entry in added_defs(t, diff).items() if name not in allow}
     if not added:
         return []
     if fetch:
         git(where, "fetch", "--quiet", *fetch)
-    return copy_findings(added, defs_on_base(t, where, ref, sorted(added)), defs_in_open_prs(t, skip))
+    return copy_findings(added, defs_on_base(t, where, ref, sorted(added)), defs_in_open_prs(hub, t, skip))
 
 
-def superseded(repo: str, number: int, base: str) -> str | None:
-    """Return a reason when none of the lines the PR removes are still on the base branch."""
-    diff = gh("pr", "diff", str(number), "--repo", repo, json_out=False)
-    removed = removed_lines_by_file(diff)
-    total = sum(len(v) for v in removed.values())
-    if total < 3 or len(removed) > 10:
+def worth_comparing(removed: dict[str, list[str]]) -> bool:
+    """Whether a PR removes enough lines, in few enough files, for their absence from the base to mean anything."""
+    return sum(len(v) for v in removed.values()) >= 3 and len(removed) <= 10
+
+
+def gone_from_base(removed: dict[str, list[str]], texts: dict[str, str | None], base: str) -> str | None:
+    """A reason when none of the lines a PR removes are still on the base branch. `texts` is each file it
+    removes from as the base has it, None for a file the base doesn't have."""
+    if not worth_comparing(removed):
         return None
     still = 0
     for path, lines in removed.items():
-        text = raw_file(repo, path, base)
+        text = texts.get(path)
         if text is None:
             continue
         have = {line.strip() for line in text.splitlines()}
         still += sum(1 for line in lines if line in have)
     if still == 0:
-        return f"{base} no longer has any of the {total} lines this PR removes"
+        return f"{base} no longer has any of the {sum(len(v) for v in removed.values())} lines this PR removes"
     return None
 
 
-def pr_facts(url: str) -> dict:
-    """Everything the status skill needs about one open PR, plus mechanical signals and a verdict hint."""
-    fields = VIEW_FIELDS + ",body,reviews,comments,commits,latestReviews,reviewRequests,headRepositoryOwner"
-    pr = gh("pr", "view", url, "--json", fields)
-    repo = "/".join(url.split("/")[3:5])
-    n = pr["number"]
+def superseded(hub: github.GitHub, repo: str, number: int, base: str) -> str | None:
+    """Return a reason when none of the lines the PR removes are still on the base branch."""
+    removed = removed_lines_by_file(hub.diff(repo, number))
+    texts = {path: hub.file(repo, path, base) for path in removed} if worth_comparing(removed) else {}
+    return gone_from_base(removed, texts, base)
+
+
+# A PR's status is two halves, like the publish check: status_facts reads GitHub and the clock, and status_row
+# turns what it found into the row the status file holds and reads nothing.
+
+
+@dataclass(frozen=True)
+class StatusFacts:
+    """What GitHub holds about one open PR, fetched once.
+
+    `record` is the PR as github's view() gives it, with its activity. `inline` is the comments on lines of its
+    diff, `compared` its head against its base and `since` what the base gained after the branch point, None
+    when it gained nothing. `base_checks` is default_branch_checks' answer, None when no counted check fails.
+    `waits` is each code PR a docs PR's body names, by number, without the numbers that are issues. `gone` is
+    superseded's answer, None too when the PR removes too little to ask.
+    """
+
+    url: str
+    record: dict
+    now: dt.datetime
+    inline: tuple[github.Comment, ...] | Failed = ()
+    compared: github.Comparison | Failed = github.Comparison()
+    since: github.Comparison | Failed | None = None
+    base_checks: dict[str, str] | None = None
+    waits: tuple[tuple[str, github.PR | Failed], ...] = ()
+    gone: str | Failed | None = None
+
+
+def url_repo(url: str) -> str:
+    return "/".join(url.split("/")[3:5])
+
+
+def counted_checks(owner: Target | None, checks: list[dict], result: str) -> list[str]:
+    """The names of the checks with a result. A target whose profile says ci "none" has no CI that runs, so its
+    checks count neither for nor against a PR."""
+    return [c["name"] for c in checks if c["result"] == result and (not owner or owner.ci != "none")]
+
+
+def code_prs_named(owner: Target, body: str) -> list[str]:
+    """The numbers a docs PR's body names in the target's code repo, by link or in short form, lowest first."""
+    code_repo = owner.code.repo
+    nums = set(re.findall(rf"github\.com/{re.escape(code_repo)}/pull/(\d+)", body))
+    nums |= set(re.findall(rf"\b{re.escape(code_repo)}#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
+    return sorted(nums, key=int)
+
+
+def status_facts(hub: github.GitHub, url: str, base_checks=None) -> StatusFacts:
+    """Fetch one open PR's facts. `base_checks` answers default_branch_checks for a repo; a status run gives one
+    that asks GitHub once per repo."""
+    record = hub.view(url, activity=True)
+    repo = url_repo(url)
+    owner, side = TARGETS.owning(repo)
+    n, base = record["number"], record["baseRefName"]
+    inline = fetched(hub.review_comments, repo, n)
+    on_base = None
+    if side and counted_checks(owner, check_results(record.get("statusCheckRollup"), repo), "fail"):
+        on_base = base_checks(repo) if base_checks else default_branch_checks(hub, repo)
+    compared = fetched(hub.compare, repo, base, record["headRefOid"])
+    since = None
+    if not isinstance(compared, Failed) and compared.behind:
+        since = fetched(hub.compare, repo, compared.merge_base, base)
+    waits = []
+    if owner and side is owner.docs:  # a docs PR waits for the code PR it documents
+        for num in code_prs_named(owner, record.get("body") or ""):
+            try:
+                waits.append((num, hub.pr(owner.code.repo, num)))
+            except github.Absent:
+                continue  # an issue, such as the one the framework PR closes; nothing waits on it
+            except GhError as e:
+                waits.append((num, Failed(str(e))))
+    gone = fetched(superseded, hub, repo, n, base) if record.get("deletions", 0) >= 3 and side else None
+    return StatusFacts(url, record, now_utc(), inline, compared, since, on_base, tuple(waits), gone)
+
+
+def status_row(f: StatusFacts) -> dict:
+    """Judge the facts: everything the status skill needs about one open PR, plus mechanical signals and a
+    verdict hint. It reads nothing."""
+    pr = dict(f.record)
+    repo = url_repo(f.url)
     me = USER.lower()
     owner, side = TARGETS.owning(repo)
     pr["repo"], pr["target"] = repo, owner.name if owner else ""
@@ -679,15 +741,12 @@ def pr_facts(url: str) -> dict:
     signals: list[str] = []
     hint = "wait"
 
-    # A target whose profile says ci "none" has no CI that runs, so checks count neither for nor against a PR.
-    counted = not owner or owner.ci != "none"
-    failing = [c["name"] for c in pr["checks"] if c["result"] == "fail" and counted]
-    pending = [c["name"] for c in pr["checks"] if c["result"] == "pending" and counted]
+    failing = counted_checks(owner, pr["checks"], "fail")
+    pending = counted_checks(owner, pr["checks"], "pending")
     pr_caused, also_on_base = [], []
     if failing and side:
-        base_checks = default_branch_checks(repo)
         for name in failing:
-            (also_on_base if base_checks.get(name) == "fail" else pr_caused).append(name)
+            (also_on_base if (f.base_checks or {}).get(name) == "fail" else pr_caused).append(name)
     else:
         pr_caused = failing
     pr["ci"] = {"failing_pr_caused": pr_caused, "failing_also_on_base": also_on_base, "pending": pending}
@@ -698,17 +757,16 @@ def pr_facts(url: str) -> dict:
         events.append(("comment", c["author"]["login"], c["createdAt"], c.get("body", "")))
     for r in pr.get("reviews") or []:
         events.append((f"review {r.get('state', '').lower()}", r["author"]["login"], r.get("submittedAt"), r.get("body", "")))
-    try:
-        for c in gh_pages(f"repos/{repo}/pulls/{n}/comments"):
-            events.append(("inline comment", c["user"]["login"], c["created_at"], c.get("body", "")))
-    except GhError as e:
-        signals.append(f"inline comments unread: {e}")
+    if isinstance(f.inline, Failed):
+        signals.append(f"inline comments unread: {f.inline.error}")
+    else:
+        events += [("inline comment", c.author, c.at, c.body) for c in f.inline]
     for c in pr.get("commits") or []:
         authors = [a.get("login") or a.get("name") or "" for a in c.get("authors") or []]
         events.append(("commit", authors[0] if authors else "", c.get("committedDate"), c.get("messageHeadline", "")))
     events = [e for e in events if e[2]]
     events.sort(key=lambda e: e[2])
-    cutoff = now_utc() - dt.timedelta(hours=24)
+    cutoff = f.now - dt.timedelta(hours=24)
     pr["activity_24h"] = [
         {"kind": k, "who": w, "at": local(parse_ts(t)), "text": (b or "")[:200]}
         for k, w, t, b in events if parse_ts(t) >= cutoff and not is_bot(w)
@@ -720,43 +778,32 @@ def pr_facts(url: str) -> dict:
                   and e[0] not in ("commit", "review approved") and (e[3] or "").strip()]
     pr["unanswered"] = [{"kind": k, "who": w, "at": local(parse_ts(t)), "text": (b or "")[:300]} for k, w, t, b in unanswered]
     last = parse_ts(humans[-1][2]) if humans else parse_ts(pr["updatedAt"])
-    pr["age_days"] = round((now_utc() - parse_ts(pr["createdAt"])).total_seconds() / 86400, 1)
-    pr["idle_days"] = round((now_utc() - last).total_seconds() / 86400, 1)
+    pr["age_days"] = round((f.now - parse_ts(pr["createdAt"])).total_seconds() / 86400, 1)
+    pr["idle_days"] = round((f.now - last).total_seconds() / 86400, 1)
     ai_label = owner.ai_label if owner else ""  # empty when the repo has no AI label
     pr["has_ai_label"] = any(label["name"] == ai_label for label in pr.get("labels") or []) if ai_label else None
 
     # Drift: commits on the base since the branch point that touch this PR's files.
     base = pr["baseRefName"]
     pr["behind_by"], pr["base_touched_files"] = None, []
-    try:
-        cmp = gh("api", f"repos/{repo}/compare/{base}...{pr['headRefOid']}")
-        pr["behind_by"] = cmp.get("behind_by")
-        mine_files = {f["filename"] for f in cmp.get("files") or []}
-        if pr["behind_by"]:
-            since = gh("api", f"repos/{repo}/compare/{cmp['merge_base_commit']['sha']}...{base}")
-            pr["base_touched_files"] = sorted(mine_files & {f["filename"] for f in since.get("files") or []})
-    except GhError as e:
-        signals.append(f"compare failed: {e}")
+    for cmp in (f.compared, f.since):
+        if isinstance(cmp, Failed):
+            signals.append(f"compare failed: {cmp.error}")
+    if not isinstance(f.compared, Failed):
+        pr["behind_by"] = f.compared.behind
+        if f.since and not isinstance(f.since, Failed):
+            pr["base_touched_files"] = sorted(set(f.compared.files) & set(f.since.files))
 
     # A docs PR waits for the swarms PR it documents.
     pr["waits_on"], security_fixes = [], []  # code PRs it waits on; those that are security fixes get no docs PR
     code_repo = owner.code.repo if owner else None
-    if owner and side is owner.docs:
-        body = pr.get("body") or ""
-        nums = set(re.findall(rf"github\.com/{re.escape(code_repo)}/pull/(\d+)", body))
-        nums |= set(re.findall(rf"\b{re.escape(code_repo)}#(\d+)", body))  # "Merge after kyegomez/swarms#3124"
-        for num in sorted(nums, key=int):
-            try:
-                code_pr = gh("pr", "view", num, "--repo", code_repo, "--json", "state,title,labels")
-                state = code_pr["state"]
-                if owner.security_docs and marks_security(code_pr.get("title") or "", [
-                        label["name"] for label in code_pr.get("labels") or []]):
-                    security_fixes.append(f"{code_repo}#{num}")
-            except GhError as e:
-                if "Could not resolve to a PullRequest" in str(e):
-                    continue  # an issue, such as the one the framework PR closes; nothing waits on it
-                state = "UNKNOWN"
-            pr["waits_on"].append({"pr": f"{code_repo}#{num}", "state": state})
+    for num, code_pr in f.waits:
+        state = "UNKNOWN"
+        if not isinstance(code_pr, Failed):
+            state = code_pr.state
+            if owner.security_docs and marks_security(code_pr.title, list(code_pr.labels)):
+                security_fixes.append(f"{code_repo}#{num}")
+        pr["waits_on"].append({"pr": f"{code_repo}#{num}", "state": state})
 
     if owner and side is owner.code and owner.docs_linked:  # the target's rule asks a Docs: line of every PR
         said = docs_line(pr.get("body") or "")
@@ -770,11 +817,10 @@ def pr_facts(url: str) -> dict:
             signals.append("no Docs: line, which the target's rule asks of every PR" if said is None else f"Docs: {said[:100]}")
 
     gone = None
-    if pr.get("deletions", 0) >= 3 and side:
-        try:
-            gone = superseded(repo, n, base)
-        except GhError as e:
-            signals.append(f"superseded check failed: {e}")
+    if isinstance(f.gone, Failed):
+        signals.append(f"superseded check failed: {f.gone.error}")
+    else:
+        gone = f.gone
 
     conflicting = pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY"
     if gone:
@@ -815,6 +861,11 @@ def pr_facts(url: str) -> dict:
     for key in ("comments", "reviews", "commits", "body"):
         pr.pop(key, None)
     return pr
+
+
+def pr_facts(hub: github.GitHub, url: str, base_checks=None) -> dict:
+    """Everything the status skill needs about one open PR: its facts fetched, then judged."""
+    return status_row(status_facts(hub, url, base_checks))
 
 
 MIX_DAYS = 7  # the status reports the mix over this many days
@@ -863,31 +914,37 @@ def lead_slots(found: dict[str, int], total: int = 10) -> tuple[dict[str, int], 
     return slots, notes
 
 
-def collect_status(workers: int = 4) -> dict:
+def collect_status(hub: github.GitHub, workers: int = 4) -> dict:
     errors: list[str] = []
     try:
-        mine = search_prs("--author=@me", "--state=open")
+        mine = hub.search(author="@me", state="open")
     except GhError as e:
         return {"errors": [f"listing your open PRs failed, so this report is empty: {e}"], "prs": []}
     try:
-        theirs = [p for p in search_prs(f"--owner={USER}", "--state=open") if p["url"] not in {m["url"] for m in mine}]
+        theirs = [p for p in hub.search(owner=USER, state="open") if p.url not in {m.url for m in mine}]
     except GhError as e:
         theirs, errors = [], errors + [f"listing others' PRs on your repos failed: {e}"]
     since = (now_utc() - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        merged = search_prs("--author=@me", f"--merged-at=>={since}", fields="url,number,title,repository,closedAt")
+        merged = hub.search(author="@me", merged=f">={since}")
     except GhError as e:
         merged, errors = [], errors + [f"listing merged PRs failed: {e}"]
     week = (dt.date.today() - dt.timedelta(days=MIX_DAYS)).isoformat()
     try:
-        opened = search_prs("--author=@me", f"--created=>={week}", fields="url,repository")
-        mix = code_mix(p["repository"]["nameWithOwner"] for p in opened)
+        mix = code_mix(p.repo for p in hub.search(author="@me", created=f">={week}"))
     except GhError as e:
         mix, errors = None, errors + [f"listing this week's PRs for the mix failed: {e}"]
-    urls = [(p["url"], "mine") for p in mine] + [(p["url"], "theirs") for p in theirs]
+    urls = [(p.url, "mine") for p in mine] + [(p.url, "theirs") for p in theirs]
+    on_base: dict[str, dict[str, str]] = {}  # the default branch's checks, read once per repo by whichever PR asks first
+
+    def base_checks(repo: str) -> dict[str, str]:
+        if repo not in on_base:
+            on_base[repo] = default_branch_checks(hub, repo)
+        return on_base[repo]
+
     prs = []
     with cf.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(pr_facts, url): (url, whose) for url, whose in urls}
+        futures = {pool.submit(pr_facts, hub, url, base_checks): (url, whose) for url, whose in urls}
         for fut in cf.as_completed(futures):
             url, whose = futures[fut]
             try:
@@ -897,7 +954,8 @@ def collect_status(workers: int = 4) -> dict:
             except GhError as e:
                 errors.append(f"{url}: {e}")
         # GitHub works out mergeability only once asked, so after a merge on the base the first answer is UNKNOWN.
-        again = {pool.submit(pr_facts, p["url"]): i for i, p in enumerate(prs) if p.get("mergeable") == "UNKNOWN"}
+        again = {pool.submit(pr_facts, hub, p["url"], base_checks): i for i, p in enumerate(prs)
+                 if p.get("mergeable") == "UNKNOWN"}
         for fut, i in again.items():
             try:
                 prs[i] = {**fut.result(), "whose": prs[i]["whose"]}
@@ -911,7 +969,7 @@ def collect_status(workers: int = 4) -> dict:
         "generated": local(now_utc()),
         "counts": {"open": len(prs), "repos": len({p["repo"] for p in prs})},
         "mix": mix,
-        "merged_24h": [{"pr": f"{p['repository']['nameWithOwner']}#{p['number']}", "title": p["title"], "url": p["url"]} for p in merged],
+        "merged_24h": [{"pr": f"{p.repo}#{p.number}", "title": p.title, "url": p.url} for p in merged],
         "errors": errors,
         "prs": prs,
     }
@@ -1222,28 +1280,41 @@ def merged_prs(repo: str, days: int, fields: str = "number,title,author,mergedAt
 # ---------------------------------------------------------------- competition
 
 
-def competition(repo: str, terms: list[str], removed: str | None, allow: set[int]) -> list[dict]:
+def rival_rows(found: dict[str, list[github.PR]], diffs: dict[int, str | Failed], removed: str | None,
+               allow: set[int]) -> list[dict]:
+    """One row per PR that a search for one of the terms found, newest first, with the terms that found it.
+    With `removed`, a pattern, each row says whether its diff removes a line that matches: None, with the
+    error, for a diff that couldn't be read. It reads nothing."""
     seen: dict[int, dict] = {}
-    for term in terms:
-        for p in gh("pr", "list", "--repo", repo, "--state", "all", "--search", term, "--limit", "50", "--json",
-                    "number,title,state,author,additions,deletions,url,updatedAt,createdAt") or []:
-            if p["number"] in allow:
+    for term, prs in found.items():
+        for p in prs:
+            if p.number in allow:
                 continue
-            entry = seen.setdefault(p["number"], {**p, "author": p["author"]["login"], "terms": []})
+            entry = seen.setdefault(p.number, {
+                "number": p.number, "title": p.title, "state": p.state, "author": p.author, "additions": p.additions,
+                "deletions": p.deletions, "url": p.url, "updatedAt": p.updated, "createdAt": p.created, "terms": []})
             entry["terms"].append(term)
     if removed:
         pattern = re.compile(removed)
         for entry in seen.values():
-            try:
-                diff = gh("pr", "diff", str(entry["number"]), "--repo", repo, json_out=False)
+            diff = diffs[entry["number"]]
+            if isinstance(diff, Failed):
+                entry["removes_same"] = None
+                entry["error"] = diff.error
+            else:
                 entry["removes_same"] = any(
                     line.startswith("-") and not line.startswith("---") and pattern.search(line)
                     for line in diff.splitlines()
                 )
-            except GhError as e:
-                entry["removes_same"] = None
-                entry["error"] = str(e)
     return sorted(seen.values(), key=lambda e: -e["number"])
+
+
+def competition(hub: github.GitHub, repo: str, terms: list[str], removed: str | None, allow: set[int]) -> list[dict]:
+    """Fetch what rival_rows judges: the PRs each term finds, and their diffs when a pattern is given."""
+    found = {term: hub.prs(repo, state="all", search=term, limit=50) for term in terms}
+    numbers = dict.fromkeys(p.number for prs in found.values() for p in prs if p.number not in allow)
+    diffs = {n: fetched(hub.diff, repo, n) for n in numbers} if removed else {}
+    return rival_rows(found, diffs, removed, allow)
 
 
 # ---------------------------------------------------------------- verification
@@ -1355,7 +1426,7 @@ def upstream_remote(clone: Path, repo: str) -> str:
                      "then git fetch upstream")
 
 
-def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> list[dict]:
+def checkout(hub: github.GitHub, run: Path, items: list[tuple[str, str]], base_too: bool = True) -> list[dict]:
     """Detached worktrees under run/ for PR heads (and their merge bases) or plain refs.
 
     items are (repo, ref) where ref is 'pr:<n>', a branch on the upstream repo, or a SHA.
@@ -1380,7 +1451,7 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
                 if path.exists():
                     facts[ref] = json.loads(path.read_text(encoding="utf-8"))
                 else:
-                    facts[ref] = gh("pr", "view", n, "--repo", repo, "--json", VIEW_FIELDS)
+                    facts[ref] = hub.view(repo, n)
                     path.write_text(json.dumps(facts[ref], indent=1), encoding="utf-8")
                 specs.append(f"refs/pull/{n}/head")  # objects only; no ref left behind
                 if facts[ref]["baseRefName"] != base:
@@ -2195,10 +2266,9 @@ def auto_close_problem(side: Repo | None, text: str) -> str:
 # ---------------------------------------------------------------- models
 
 
-def pr_commits(repo: str, number: int | str) -> list[tuple[str, str, int]]:
-    """A PR's commits as (sha, message, parent count)."""
-    return [(c["sha"], c["commit"]["message"], len(c["parents"]))
-            for c in gh_pages(f"repos/{repo}/pulls/{number}/commits?per_page=100")]
+def credits(commits) -> list[tuple[str, str, int]]:
+    """Commits as the models checks read them: (sha, message, parent count)."""
+    return [(c.sha, c.message, c.parents) for c in commits]
 
 
 def tree_commits(tree: Path, side: Repo, ref: str) -> tuple[str, list[tuple[str, str, int]]]:
@@ -2218,41 +2288,21 @@ def pr_model_problems(t: Target, body: str | None, commits: list[tuple[str, str,
         [f"the PR body {p}" for p in models.body_problems(body, t.disclosure, commits, t.models)] if body is not None else [])
 
 
-def open_pr_of(repo: str, head: str) -> dict | None:
-    """The open PR on `repo` from the branch `head`, as owner:branch, or None."""
-    found = gh("api", f"repos/{repo}/pulls?state=open&head={urllib.parse.quote(head, safe=':')}") or []
-    return found[0] if found else None
-
-
-OPEN_PRS = """query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:25,after:$endCursor){
-pageInfo{hasNextPage endCursor} nodes{... on PullRequest{url body commits(first:100){totalCount
-nodes{commit{oid message parents{totalCount}}}}}}}}"""
-
-
-def open_pr_models(repo: str) -> list[tuple[str, str, list[tuple[str, str, int]], int]]:
-    """(URL, body, commits, commit count) for each open PR of mine on a repo, 25 to a request."""
-    pages = gh("api", "graphql", "--paginate", "--slurp", "-f", f"query={OPEN_PRS}",
-               "-f", f"q=repo:{repo} is:pr is:open author:{USER}") or []
-    return [(pr["url"], pr["body"] or "",
-             [(n["commit"]["oid"], n["commit"]["message"], n["commit"]["parents"]["totalCount"]) for n in pr["commits"]["nodes"]],
-             pr["commits"]["totalCount"])
-            for page in pages for pr in page["data"]["search"]["nodes"]]
-
-
-def scan_open_models() -> int:
+def scan_open_models(hub: github.GitHub) -> int:
     """Check every open PR of mine on every target's repos, one request chain per repo at a time. Read-only."""
     jobs = [(t, side.repo) for t in TARGETS.values() for side in t.repos]
     with cf.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        found = list(pool.map(open_pr_models, [repo for _, repo in jobs]))
+        found = list(pool.map(lambda repo: hub.open_pr_commits(repo, USER), [repo for _, repo in jobs]))
     bad = total = 0
     for (t, _), prs in zip(jobs, found):
-        for url, body, commits, count in prs:
-            problems = pr_model_problems(t, body, commits)
-            if len(commits) != count:
-                problems.append(f"only {len(commits)} of its {count} commits were read")
+        for mine in prs:
+            commits = credits(mine.commits)
+            problems = pr_model_problems(t, mine.pr.body, commits)
+            if len(commits) != mine.total:
+                problems.append(f"only {len(commits)} of its {mine.total} commits were read")
             total += 1
             bad += bool(problems)
-            print("".join(f"FAIL {url} {p}\n" for p in problems), end="")
+            print("".join(f"FAIL {mine.pr.url} {p}\n" for p in problems), end="")
     print(f"RESULT {bad} of {total} open PRs name a refused, unnamed or left-out model. Only credits are read, so a PR "
           "that leaves a model out of both its commits and its body passes")
     return 1 if bad else 0
@@ -2264,18 +2314,18 @@ def cmd_models(a):
         print(t.start_model)
         return 0
     if a.open:
-        return scan_open_models()
+        return scan_open_models(a.hub)
     if a.number:
         repo = t.repo_for(a.repo).repo
-        pr = gh("api", f"repos/{repo}/pulls/{a.number}")
-        commits, body, where = pr_commits(repo, a.number), pr.get("body") or "", pr["html_url"]
+        pr = a.hub.pr(repo, a.number, rest=True)
+        commits, body, where = credits(a.hub.pr_commits(repo, a.number)), pr.body, pr.url
     elif a.tree:
         tree = Path(a.tree).resolve()
         side = TARGETS.of_tree(tree)[1] or t.code
         base, commits = tree_commits(tree, side, a.commit)
-        pr = open_pr_of(side.repo, a.head_branch) if a.head_branch else None
-        body, where = (pr.get("body") or "") if pr else None, f"{a.commit} since {base}"
-        where += f" and {pr['html_url']}" if pr else ""
+        pr = a.hub.open_pr_from(side.repo, a.head_branch) if a.head_branch else None
+        body, where = pr.body if pr else None, f"{a.commit} since {base}"
+        where += f" and {pr.url}" if pr else ""
     else:
         raise SystemExit("FAIL give a PR number, --tree, --open or --start")
     problems = pr_model_problems(t, body, commits)
@@ -2411,7 +2461,7 @@ def fetched(fetch, *args, **kwargs):
 def manifest_texts(task: Path, m: dict) -> dict[str, str]:
     """The text of every title and body file the manifest names, "" for one that's missing."""
     return {name: (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
-            for pr in m["prs"] for name in text_gate.texts(pr)}
+            for pr in text_gate.prs(m) for name in text_gate.texts(pr)}
 
 
 def docs_pr_link(t: Target, body: str, security: bool) -> str | None:
@@ -2426,7 +2476,7 @@ def docs_pr_link(t: Target, body: str, security: bool) -> str | None:
 def docs_facts(hub: github.GitHub, t: Target, m: dict, texts: dict[str, str]) -> dict[str, str | Failed]:
     """The state of each docs PR that a code body links by URL, under a linked docs rule."""
     states: dict[str, str | Failed] = {}
-    for pr in m["prs"] if t.docs_linked else []:
+    for pr in text_gate.prs(m) if t.docs_linked else []:
         if pr["repo"] == t.code.repo:
             security = marks_security(texts[pr["title"]], pr["labels"])
             for name in text_gate.texts(pr)[1:]:
@@ -2443,7 +2493,7 @@ def docs_line_checks(t: Target, m: dict, pr: dict, name: str, body: str, securit
     fix, by its title or labels, gets no docs PR, and its line says what the profile's `security_docs_line` gives.
     `states` is what docs_facts found."""
     tag, value = f"[{pr['id']}] {name}", docs_line(body)
-    docs_prs = [p for p in m["prs"] if p["repo"] == t.docs.repo]
+    docs_prs = [p for p in text_gate.prs(m) if p["repo"] == t.docs.repo]
     if security and t.security_docs:
         if says_security_docs(t, value):
             return [f"PASS {tag} Docs: {t.security_docs}, since a security fix gets no docs PR"]
@@ -2484,12 +2534,12 @@ def docs_lines(t: Target, m: dict, texts: dict[str, str], states: dict[str, str 
     if not t.docs_linked:
         return []
     lines = []
-    code_ids = sorted(p["id"] for p in m["prs"] if p["repo"] == t.code.repo)
-    security = any(marks_security(texts[p["title"]], p["labels"]) for p in m["prs"] if p["repo"] == t.code.repo)
-    if m.get("security") and t.security_docs and not security:
+    code_ids = sorted(p["id"] for p in text_gate.prs(m) if p["repo"] == t.code.repo)
+    security = any(marks_security(texts[p["title"]], p["labels"]) for p in text_gate.prs(m) if p["repo"] == t.code.repo)
+    if text_gate.security(m) and t.security_docs and not security:
         lines.append(f"FAIL publish.json marks a security fix, but no {t.code.label} title or label does; give it a "
                      "`[SECURITY]` title, which takes the security label, so reviewers see why it has no docs PR")
-    for pr in m["prs"]:
+    for pr in text_gate.prs(m):
         if pr["repo"] == t.code.repo:
             for name in text_gate.texts(pr)[1:]:
                 problem = sections_problem(t, texts[name])
@@ -2527,7 +2577,7 @@ def named_code_pr(t: Target, docs_body: str) -> str | None:
 def closed_issues(t: Target, m: dict, texts: dict[str, str], recorded: int | None) -> set[int]:
     """The issues the code PR bodies link, with the recorded one."""
     numbers = {recorded} if recorded else set()
-    for pr in (p for p in m["prs"] if p["repo"] == t.code.repo):
+    for pr in (p for p in text_gate.prs(m) if p["repo"] == t.code.repo):
         for name in text_gate.texts(pr)[1:]:
             body = strip_code(texts[name])
             if issue_ref(t, body):
@@ -2538,11 +2588,11 @@ def closed_issues(t: Target, m: dict, texts: dict[str, str], recorded: int | Non
 def issue_facts(hub: github.GitHub, t: Target, m: dict, texts: dict[str, str], recorded: int | None = None) -> IssueFacts:
     """Fetch what issue_lines judges. A code PR body that can't be read raises GhError; an issue that can't
     is a Failed."""
-    if m.get("security") and not recorded:
+    if text_gate.security(m) and not recorded:
         return IssueFacts()
     bodies = {}
     if recorded and t.docs_linked:
-        for pr in (p for p in m["prs"] if p["repo"] == t.docs.repo):
+        for pr in (p for p in text_gate.prs(m) if p["repo"] == t.docs.repo):
             number = named_code_pr(t, texts[pr["body"]])
             if number:
                 bodies[number] = hub.pr(t.code.repo, number).body
@@ -2553,11 +2603,11 @@ def issue_facts(hub: github.GitHub, t: Target, m: dict, texts: dict[str, str], r
 def issue_lines(t: Target, m: dict, texts: dict[str, str], recorded: int | None = None,
                 found: IssueFacts = IssueFacts()) -> list[str]:
     """Each code PR closes an open issue, and each docs PR names it. A security fix needs one only when its record names one."""
-    if m.get("security") and not recorded:
+    if text_gate.security(m) and not recorded:
         return []
     lines = []
     code = t.code.repo
-    for pr in (p for p in m["prs"] if p["repo"] == code):
+    for pr in (p for p in text_gate.prs(m) if p["repo"] == code):
         for name in text_gate.texts(pr)[1:]:
             where = f" in its first {t.issue_link_lines} lines" if t.issue_link_lines else ""
             if not issue_ref(t, strip_code(texts[name])):
@@ -2568,7 +2618,7 @@ def issue_lines(t: Target, m: dict, texts: dict[str, str], recorded: int | None 
         if numbers - {recorded}:
             lines.append(f"FAIL code PR must name recorded issue #{recorded}")
         if t.docs_linked:
-            for pr in m["prs"]:
+            for pr in text_gate.prs(m):
                 number = named_code_pr(t, texts[pr["body"]]) if pr["repo"] == t.docs.repo else None
                 if number:
                     body = strip_code(found.code_bodies[number])
@@ -2582,7 +2632,7 @@ def issue_lines(t: Target, m: dict, texts: dict[str, str], recorded: int | None 
         else:
             ok = found.issue.state == "OPEN" and not found.issue.is_pr
             lines.append(f"PASS #{number} is an open issue" if ok else f"FAIL #{number} is not an open issue")
-        for pr in (p for p in m["prs"] if p["repo"] != code and not t.docs_linked):  # a linked one names its code PR
+        for pr in (p for p in text_gate.prs(m) if p["repo"] != code and not t.docs_linked):  # a linked one names its code PR
             for name in text_gate.texts(pr)[1:]:
                 refs = re.findall(rf"(?<![\w.-]){re.escape(code)}(?:#|/issues/)(\d+)\b", texts[name], re.I)
                 if str(number) not in refs:
@@ -2663,7 +2713,7 @@ class PublishFacts:
 
 
 def entry_facts(hub: github.GitHub, t: Target, pr: dict) -> EntryFacts:
-    """Fetch one entry's facts. The copies check and competition still reach GitHub their own way."""
+    """Fetch one entry's facts."""
     repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
     head = f"{owner}:{pr['sha']}"
     live = fetched(hub.head, f"{owner}/{repo.split('/')[1]}", branch)
@@ -2678,15 +2728,15 @@ def entry_facts(hub: github.GitHub, t: Target, pr: dict) -> EntryFacts:
                 if added_defs(t, patch):  # only then does it need the clone
                     clone = t.code.clone()
                     remote = upstream_remote(clone, repo)
-                    copies = copies_for(t, patch, clone, f"{remote}/{pr['base']}", set(pr.get("copies_allow") or []),
-                                        fetch=(remote, pr["base"]))
+                    copies = copies_for(hub, t, patch, clone, f"{remote}/{pr['base']}",
+                                        set(pr.get("copies_allow") or []), fetch=(remote, pr["base"]))
             except (SystemExit, GhError) as e:
                 copies = Failed(str(e))
         if compared.behind:
             since = fetched(hub.compare, repo, compared.merge_base, pr["base"])
     comp = pr.get("competition") or {}
     if comp.get("terms"):
-        rivals = fetched(competition, repo, comp["terms"], comp.get("removed"), set(comp.get("allow") or []))
+        rivals = fetched(competition, hub, repo, comp["terms"], comp.get("removed"), set(comp.get("allow") or []))
     base_texts = {check["path"]: hub.file(repo, check["path"], pr["base"]) for check in pr.get("base_counts") or []}
     return EntryFacts(live, posted, compared, copies, since, rivals, base_texts)
 
@@ -2707,7 +2757,7 @@ def publish_facts(hub: github.GitHub, t: Target, task: Path, m: dict) -> Publish
         if not permit.legacy:
             issues = fetched(issue_facts, hub, t, m, texts, permit.number)
     docs = docs_facts(hub, t, m, texts)
-    entries = {pr["id"]: entry_facts(hub, t, pr) for pr in m["prs"]}
+    entries = {pr["id"]: entry_facts(hub, t, pr) for pr in text_gate.prs(m)}
     return PublishFacts(dt.date.today(), now_utc(), login, texts, permit, entries, text_approved, changed, upstream,
                         issues, docs)
 
@@ -2722,20 +2772,20 @@ def publish_lines(t: Target, m: dict, on: str | None, facts: PublishFacts) -> li
 
     if on and facts.today.isoformat() != on:
         say("FAIL", f"today is {facts.today}, but this publish is for {on}; a missed T3 run moves to next week")
-    owners = {pr["head"].split(":")[0] for pr in m["prs"]}
+    owners = {pr["head"].split(":")[0] for pr in text_gate.prs(m)}
     if isinstance(facts.login, Failed):
         say("FAIL", f"gh auth: {facts.login.error}")
     else:
         say("PASS" if facts.login in owners else "FAIL", f"gh logged in as {facts.login}")
     approved_at = facts.text_approved or facts.now
-    ids = {pr["id"] for pr in m["prs"]}
-    order = [pr["id"] for pr in m["prs"]]
-    for i, pr in enumerate(m["prs"]):
+    ids = {pr["id"] for pr in text_gate.prs(m)}
+    order = [pr["id"] for pr in text_gate.prs(m)]
+    for i, pr in enumerate(text_gate.prs(m)):
         later = sorted({ref for ref, _ in REF.findall(texts[pr["title"]])} & set(order[i:]))
         if later:
             say("FAIL", f"[{pr['id']}] {pr['title']} names {', '.join(later)}, which posts after it; "
                         "titles aren't edited after posting, so reorder publish.json")
-    for pr in m["prs"]:
+    for pr in text_gate.prs(m):
         for name in text_gate.texts(pr):
             unknown = sorted({ref for ref, _ in REF.findall(texts[name])} - ids)
             if unknown:
@@ -2759,7 +2809,7 @@ def publish_lines(t: Target, m: dict, on: str | None, facts: PublishFacts) -> li
         elif not facts.permit.legacy:
             lines += issue_lines(t, m, texts, facts.permit.number, facts.issues)
     lines += docs_lines(t, m, texts, facts.docs)
-    for pr in m["prs"]:
+    for pr in text_gate.prs(m):
         repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
         fork = f"{owner}/{repo.split('/')[1]}"
         tag = f"[{pr['id']}]"
@@ -2776,7 +2826,7 @@ def publish_lines(t: Target, m: dict, on: str | None, facts: PublishFacts) -> li
             closes = auto_close_problem(t.side(repo), text)
             if closes:
                 say("FAIL", f"{tag} {name} {closes}")
-        if repo == t.code.repo and marks_security(title, pr["labels"]) and not m.get("security"):
+        if repo == t.code.repo and marks_security(title, pr["labels"]) and not text_gate.security(m):
             say("FAIL", f'{tag} its title or labels mark a security fix, but publish.json doesn\'t: set "security": true, '
                         "so it gets no public issue and goes only to #management or product channel")
         if repo == t.code.repo and t.label_mode == "at-create":
@@ -2799,7 +2849,7 @@ def publish_lines(t: Target, m: dict, on: str | None, facts: PublishFacts) -> li
             say("FAIL", f"{tag} compare failed: {cmp.error}")
         else:
             say("INFO", f"{tag} ahead {cmp.ahead}, behind {cmp.behind} of {pr['base']}")
-            commits = [(c.sha, c.message, c.parents) for c in cmp.commits]
+            commits = credits(cmp.commits)
             early = council.early_commits(direction_approved, cmp.commits)
             if early:
                 say("FAIL", f"{tag} {', '.join(sha[:8] for sha in early)} written before the council approved the spec at "
@@ -2933,7 +2983,7 @@ def publish_post(hub: github.GitHub, t: Target, task: Path, m: dict, label_wait:
     def edit_body(pr: dict, body: str) -> None:
         hub.edit_body(pr["repo"], posted[pr["id"]]["number"], body, how=body_edit_how(pr["repo"]))
 
-    for pr in m["prs"]:
+    for pr in text_gate.prs(m):
         title = render((task / pr["title"]).read_text(encoding="utf-8").strip(), posted)
         if "(linked in a moment)" in title:  # publish check refuses this order; kept as a guard
             if posted:
@@ -2960,7 +3010,7 @@ def publish_post(hub: github.GitHub, t: Target, task: Path, m: dict, label_wait:
                                  labels=tuple(pr["labels"]))
         except GhError as e:
             done = ", ".join(p["url"] for p in posted.values()) or "nothing"
-            left = ", ".join(p["id"] for p in m["prs"] if p["id"] not in posted)
+            left = ", ".join(p["id"] for p in text_gate.prs(m) if p["id"] not in posted)
             if posted:
                 record_post(m, posted)
             print(f"RESULT PARTIAL: [{pr['id']}] gh pr create failed ({e}); already posted: {done}; "
@@ -2975,7 +3025,7 @@ def publish_post(hub: github.GitHub, t: Target, task: Path, m: dict, label_wait:
                   "Labels: line", flush=True)
     # Bodies that named a PR posted after them get the real link now.
     unfinished: dict[str, str] = {}
-    for pr in m["prs"]:
+    for pr in text_gate.prs(m):
         template = (task / pr["body"]).read_text(encoding="utf-8")
         if any(ref not in posted or list(posted).index(ref) > list(posted).index(pr["id"]) for ref, _ in REF.findall(template)):
             try:
@@ -2986,7 +3036,7 @@ def publish_post(hub: github.GitHub, t: Target, task: Path, m: dict, label_wait:
                 keep.write_text(render(template, posted), encoding="utf-8")
                 print(f"WARN [{pr['id']}] could not fill the links: {e}")
                 unfinished[pr["id"]] = body_edit_command(pr["repo"], posted[pr["id"]]["url"], keep)
-    for pr in m["prs"]:
+    for pr in text_gate.prs(m):
         if not pr["label"]:
             continue
         url = posted[pr["id"]]["url"]
@@ -3010,8 +3060,8 @@ def publish_post(hub: github.GitHub, t: Target, task: Path, m: dict, label_wait:
               f"Fix it with the approved text, links filled: {'; '.join(unfinished.values())}")
     else:
         print(f"RESULT posted {urls}")
-    lead = posted[m["prs"][0]["id"]]
-    if m.get("security"):
+    lead = posted[text_gate.prs(m)[0]["id"]]
+    if text_gate.security(m):
         print("DISCORD #management or product channel only: this is a security PR")
     else:
         print("DISCORD")
@@ -3022,7 +3072,7 @@ def publish_post(hub: github.GitHub, t: Target, task: Path, m: dict, label_wait:
 
 def record_post(m: dict, posted: dict[str, dict]) -> None:
     """The ledger row for the lead PR, written as soon as it exists."""
-    first = m["prs"][0]
+    first = text_gate.prs(m)[0]
     lead = posted[first["id"]]
     pr = f"{first['repo']}#{lead['number']}"
     try:
@@ -3162,7 +3212,7 @@ def cmd_discord(a):
     """One block per target, since each target has its own Discord channel: its code PRs and docs PRs. Every
     security PR goes in a last block for the management channel instead."""
     day = parse_day(a.date)
-    groups = prs_on_day(day)
+    groups = prs_on_day(a.hub, day)
     if a.out:  # an earlier run's files at the same --out would read as today's list for a channel
         out = Path(a.out)
         names = "|".join(map(re.escape, [*TARGETS, MANAGEMENT]))
@@ -3170,8 +3220,7 @@ def cmd_discord(a):
         for f in out.parent.iterdir() if out.parent.is_dir() else ():
             if re.fullmatch(mine, f.name):
                 f.unlink()
-    security = {r: [p for p in prs if marks_security(p["title"], [label["name"] for label in p.get("labels") or []])]
-                for r, prs in groups.items()}
+    security = {r: [p for p in prs if marks_security(p.title, list(p.labels))] for r, prs in groups.items()}
     channels = []  # (file name, label, what it holds, its messages)
     for name in target_names():
         t = TARGETS[name]
@@ -3207,11 +3256,11 @@ def cmd_prs_today(a):
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     code = [TARGETS[n].code.repo for n in target_names()]  # the standup skips docs PRs
-    groups = prs_on_day(parse_day(a.date), code)
+    groups = prs_on_day(a.hub, parse_day(a.date), code)
     for repo, prs in groups.items():
         for p in prs:
-            facts = gh("pr", "view", str(p["number"]), "--repo", repo, "--json", VIEW_FIELDS)
-            path = out / f"{owner_repo(repo).short}-{p['number']}.json"
+            facts = a.hub.view(repo, p.number)
+            path = out / f"{owner_repo(repo).short}-{p.number}.json"
             path.write_text(json.dumps(facts, indent=1), encoding="utf-8")
             print(path)
     if not any(groups.values()):
@@ -3230,7 +3279,7 @@ def cmd_checkout(a):
             short, _, n = path.stem.rpartition("-")
             if n.isdigit() and short in repos:
                 items.append((repos[short], f"pr:{n}"))
-    print(json.dumps(checkout(Path(a.run), items, base_too=not a.no_base), indent=1))
+    print(json.dumps(checkout(a.hub, Path(a.run), items, base_too=not a.no_base), indent=1))
 
 
 def cmd_cleanup(a):
@@ -3293,108 +3342,130 @@ def log_failures(log: str) -> set[str]:
     return found
 
 
-# gh 2.97.0 refuses to print a raw body with terminal escape sequences, as job logs have, unless given this
-# flag, even into a pipe. Older gh has no such flag and prints them anyway, so the flag is dropped there.
-ESCAPE_FLAG = "--allow-escape-sequences"
-ESCAPE_GH = (2, 97, 0)
-escape_flag = [ESCAPE_FLAG]
+ESCAPE_FLAG = github.ESCAPE_FLAG
+ESCAPE_GH = (2, 97, 0)  # the first gh that needs the flag to print a job log
 
 
-def job_log(repo: str, job_id) -> str:
-    path = f"repos/{repo}/actions/jobs/{job_id}/logs"
-    try:
-        return gh("api", *escape_flag, path, json_out=False)
-    except GhError as e:
-        if not escape_flag or f"unknown flag: {ESCAPE_FLAG}" not in str(e):
-            raise
-    escape_flag.clear()  # this gh predates the flag: leave it off from now on
-    return gh("api", path, json_out=False)
-
-
-def base_jobs(repo: str, sha: str) -> dict[str, dict]:
+def base_jobs(hub: github.GitHub, repo: str, sha: str) -> dict[str, github.Run]:
     """The newest completed run of each check on the default branch, over the 10 commits up to sha."""
-    jobs: dict[str, dict] = {}
-    commits = gh("api", f"repos/{repo}/commits?sha={sha}&per_page=10") or []
-    for c in commits:
-        runs = gh("api", f"repos/{repo}/commits/{c['sha']}/check-runs?per_page=100") or {}
-        for run in runs.get("check_runs", []):
-            if run.get("status") == "completed" and run["name"] not in jobs:
-                jobs[run["name"]] = run
+    jobs: dict[str, github.Run] = {}
+    for c in hub.commits(repo, sha):
+        for run in hub.check_runs(repo, c.sha):
+            if run.status == "completed" and run.name not in jobs:
+                jobs[run.name] = run
     return jobs
 
 
-def still_running(repo: str, check: dict) -> bool:
-    """Whether a check in a PR's status rollup hasn't finished; status contexts and noise checks never count."""
-    name = check.get("name") or check.get("context", "")
-    return name not in noise_checks(repo) and (check.get("status") or "").upper() != "COMPLETED" and "context" not in check
+def still_running(repo: str, check: github.Check) -> bool:
+    """Whether a check on a PR hasn't finished; commit statuses and noise checks never count."""
+    return check.running and check.name not in noise_checks(repo)
 
 
-def ci_report(repo: str, number: int) -> tuple[list[str], int]:
-    """Each failing check on the PR, and its failures that the same job didn't have on the base the run tested against."""
+# ci is two halves as well: ci_facts reads the checks, the logs and the base's runs, and ci_lines judges them.
+
+
+@dataclass(frozen=True)
+class CiFacts:
+    """What `ci` judges about one PR. `logs` holds, by job id, the log of each failing check and of the base's
+    run it is compared with. `fork` is the PR's merge base, read only when a log names no commit the run tested
+    against. `bases` is base_jobs' answer for each commit a run tested against."""
+
+    base: str
+    checks: tuple[github.Check, ...]
+    logs: dict[str, str] = dataclasses.field(default_factory=dict)
+    fork: str | None = None
+    bases: dict[str, dict[str, github.Run]] = dataclasses.field(default_factory=dict)
+
+
+def tested_against(log: str, fork: str | None) -> str | None:
+    """The base commit a job ran against: a pull_request run tests the PR merged into the base as it was then,
+    and says so in its log. Otherwise it is the PR's merge base."""
+    tested = MERGE_LINE.search(log)
+    return tested[1] if tested else fork
+
+
+def failed_jobs(repo: str, checks) -> list[github.Check]:
+    """The checks that failed and have a GitHub Actions job, whose log can be read."""
+    return [c for c in checks if c.name not in noise_checks(repo) and not still_running(repo, c) and not c.passed and c.job]
+
+
+def ci_facts(hub: github.GitHub, repo: str, number: int) -> CiFacts:
     side = TARGETS.owning(repo)[1]
     base = side.base if side else "main"
-    pr = gh("pr", "view", str(number), "--repo", repo, "--json", "statusCheckRollup,headRefOid")
-    lines, bases, fork, new, unknown, pending = [], {}, None, False, False, False
-    for check in pr.get("statusCheckRollup") or []:
-        name = check.get("name") or check.get("context", "")
+    checks = hub.checks(repo, number)
+    logs, bases, fork = {}, {}, None
+    for check in failed_jobs(repo, checks):
+        log = logs[check.job] = hub.job_log(repo, check.job)
+        if tested_against(log, None) is None and fork is None:
+            fork = hub.compare(repo, base, hub.pr(repo, number).sha).merge_base
+        sha = tested_against(log, fork)
+        if sha not in bases:
+            bases[sha] = base_jobs(hub, repo, sha)
+        on_base = bases[sha].get(check.name)
+        if on_base and on_base.conclusion not in RAN_CLEAN:
+            logs[str(on_base.id)] = hub.job_log(repo, on_base.id)
+    return CiFacts(base, checks, logs, fork, bases)
+
+
+def ci_lines(repo: str, f: CiFacts) -> tuple[list[str], int]:
+    """Each failing check on the PR, and its failures that the same job didn't have on the base the run tested
+    against. It reads nothing."""
+    base = f.base
+    lines, new, unknown, pending = [], False, False, False
+    for check in f.checks:
+        name = check.name
         if name in noise_checks(repo):
             continue
         if still_running(repo, check):
             lines.append(f"INFO {name}: still running")
             pending = True
             continue
-        if (check.get("conclusion") or check.get("state") or "").upper() in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+        if check.passed:
             continue
-        m = re.search(r"/job/(\d+)", check.get("detailsUrl") or "")
-        if not m:
+        if not check.job:
             lines.append(f"WARN {name}: failed, and it isn't a GitHub Actions job, so there is no log to compare")
             unknown = True
             continue
-        log = job_log(repo, m.group(1))
-        tested = MERGE_LINE.search(log)  # a pull_request run tests the PR merged into the base as it was then
-        if not tested and fork is None:
-            fork = gh("api", f"repos/{repo}/compare/{base}...{pr['headRefOid']}")["merge_base_commit"]["sha"]
-        sha = tested[1] if tested else fork
-        if sha not in bases:
-            bases[sha] = base_jobs(repo, sha)
-        on_base = bases[sha].get(name)
+        log = f.logs[check.job]
+        on_base = f.bases[tested_against(log, f.fork)].get(name)
         if on_base is None:
             lines.append(f"WARN {name}: failed, and it hasn't run on {base} lately")
             unknown = True
             continue
-        if on_base.get("conclusion") in ("success", "neutral", "skipped"):
+        if on_base.conclusion in RAN_CLEAN:
             lines.append(f"FAIL {name}: fails here and passes on {base}")
             new = True
             continue
-        here, there = log_failures(log), log_failures(job_log(repo, on_base["id"]))
+        here, there = log_failures(log), log_failures(f.logs[str(on_base.id)])
         if not here:
             lines.append(f"WARN {name}: fails here and on {base}, and the log names no test or lint finding")
             unknown = True
             continue
         only = sorted(here - there)
         lines.append(f"{'FAIL' if only else 'PASS'} {name}: {len(here)} failures here, {len(only)} not on {base}")
-        lines += [f"  {f}" for f in only]
+        lines += [f"  {failure}" for failure in only]
         new = new or bool(only)
     verdict = "new failures" if new else "pending" if pending else "unknown" if unknown else "clean"
     lines.append(f"RESULT {verdict}")
     return lines, 0 if verdict == "clean" else 1
 
 
+def ci_report(hub: github.GitHub, repo: str, number: int) -> tuple[list[str], int]:
+    return ci_lines(repo, ci_facts(hub, repo, number))
+
+
 def cmd_ci(a):
     repo = a.t.repo_for(a.repo).repo
-    deadline = time.monotonic() + a.wait * 60
-    while a.wait and time.monotonic() < deadline and any(
-        still_running(repo, c)
-        for c in gh("pr", "view", str(a.number), "--repo", repo, "--json", "statusCheckRollup")["statusCheckRollup"] or []
-    ):
-        time.sleep(max(0, min(60, deadline - time.monotonic())))
-    lines, code = ci_report(repo, a.number)
+    deadline = github.clock() + a.wait * 60
+    while a.wait and github.clock() < deadline and any(still_running(repo, c) for c in a.hub.checks(repo, a.number)):
+        github.sleep(max(0, min(60, deadline - github.clock())))
+    lines, code = ci_report(a.hub, repo, a.number)
     print("\n".join(lines))
     return code
 
 
 def cmd_status(a):
-    data = collect_status()
+    data = collect_status(a.hub)
     out = Path(a.out) if a.out else tasks_root.root() / "pr-status" / f"{dt.date.today()}.json"
     with contextlib.nullcontext() if a.out else tasks_root.write(f"status {dt.date.today()}"):  # --out: no git
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -3630,7 +3701,7 @@ def cmd_outside_claims(a):
 
 def cmd_competition(a):
     repo = a.t.repo_for(a.repo).repo
-    rows = competition(repo, a.terms, a.removed, set(a.allow or []))
+    rows = competition(a.hub, repo, a.terms, a.removed, set(a.allow or []))
     if not rows:
         print("none")
         return
@@ -3932,9 +4003,9 @@ def run_council(a):
 def direction_permit(hub, t, task, m):
     """The Council record's answer to whether the item may publish this manifest's PRs. A mark for an existing PR
     is judged against what GitHub holds for it, fetched here."""
-    want, pr = council.legacy_pr(task), m["prs"][0]
-    found = posted_pr(hub, pr) if want and len(m["prs"]) == 1 and pr["repo"] == want["repo"] else None
-    return council.may_publish(task, t.name, text_gate.destinations(m), bool(m.get("security")),
+    want, pr = council.legacy_pr(task), text_gate.prs(m)[0]
+    found = posted_pr(hub, pr) if want and len(text_gate.prs(m)) == 1 and pr["repo"] == want["repo"] else None
+    return council.may_publish(task, t.name, text_gate.destinations(m), text_gate.security(m),
                                found and {"number": found.number, "state": found.state})
 
 
@@ -4066,8 +4137,7 @@ def change_under_review(a):
     its files."""
     if a.number:
         repo = a.t.code.repo
-        diff = gh("pr", "diff", str(a.number), "--repo", repo, json_out=False)
-        return diff, lambda path: raw_file(repo, path, f"refs/pull/{a.number}/head")
+        return a.hub.diff(repo, a.number), lambda path: a.hub.file(repo, path, f"refs/pull/{a.number}/head")
     if not a.tree:
         raise SystemExit("FAIL give a PR number or --tree")
     tree = Path(a.tree).resolve()
@@ -4095,7 +4165,7 @@ def cmd_test_budget(a):
 def cmd_copies(a):
     diff, _ = change_under_review(a)
     where = Path(a.tree).resolve() if a.tree else a.t.code.clone()
-    found = copies_for(a.t, diff, where, a.base, set(a.allow or []), a.number)
+    found = copies_for(a.hub, a.t, diff, where, a.base, set(a.allow or []), a.number)
     for line in found:
         print(line)
     if found:

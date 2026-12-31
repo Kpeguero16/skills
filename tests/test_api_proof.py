@@ -105,7 +105,7 @@ class ApiRun(unittest.TestCase):
         run.mkdir()
         (run / "swarms-api-7.json").write_text(json.dumps({"baseRefName": "main", "headRefOid": head}))
         with mock.patch.dict(os.environ, {API.code.clone_env: str(c.path)}):
-            return swarms.checkout(run, [(API.code.repo, "pr:7")])[0]
+            return swarms.checkout(swarms.github.Memory(), run, [(API.code.repo, "pr:7")])[0]
 
     def test_checkout_makes_head_and_base_trees_for_an_api_pr(self):
         c = MainClone(self.tmp, API.code.repo, "main")

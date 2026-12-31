@@ -11,11 +11,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from _load import ROOT, swarms, target
 
 TARGETS = target.load()
+github = swarms.github
 LINE = "🤖 Generated with [Claude Code](https://claude.com/claude-code) "
 OPUS = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 SONNET = "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
@@ -106,30 +106,24 @@ class Credits(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
-    def run_models(self, *args, gh):
+    def run_models(self, *args, hub):
         out = io.StringIO()
-        with mock.patch.object(swarms, "gh", gh), contextlib.redirect_stdout(out):
-            return swarms.main(["models", *args]), out.getvalue()
+        with contextlib.redirect_stdout(out):
+            return swarms.main(["models", *args], hub=hub), out.getvalue()
 
     def test_a_pr_by_number_and_the_open_scan(self):
         credit, trailers = CLOSED["swarms#4261"]
-        made = commits(*trailers)
-
-        def gh(*args, **kwargs):
-            path = next((a for a in args if "repos/" in a or a.startswith("q=")), "")
-            if path.startswith("q="):
-                nodes = [{"commit": {"oid": s, "message": m, "parents": {"totalCount": n}}} for s, m, n in made]
-                pr = {"url": "https://x/1", "body": LINE + credit, "commits": {"totalCount": 1, "nodes": nodes}}
-                return [{"data": {"search": {"nodes": [pr] if "swarms-api-docs" in path else []}}}]
-            if "/commits" in path:
-                return [[{"sha": s, "commit": {"message": m}, "parents": [{}] * n} for s, m, n in made]]
-            return {"body": LINE + credit, "html_url": "https://x/1"}
-
-        for args in (["4261"], ["--open"]):
-            code, out = self.run_models(*args, gh=gh)
+        made = tuple(github.Commit(sha, message, parents) for sha, message, parents in commits(*trailers))
+        docs = "The-Swarm-Corporation/swarms-api-docs"
+        hub = github.Memory(prs=[github.PR(repo=repo, number=4261, url="https://x/1", body=LINE + credit, author=swarms.USER)
+                                 for repo in ("kyegomez/swarms", docs)],
+                            commits={("kyegomez/swarms", 4261): made, (docs, 4261): made})
+        for args in (["4261", "--target", "framework"], ["--open"]):
+            code, out = self.run_models(*args, hub=hub)
             self.assertEqual(code, 1, out)
             self.assertIn("credits Claude Sonnet 5.5", out)
             self.assertIn("leaves out Claude Sonnet 5.5", out)
+        self.assertIn("RESULT 2 of 2 open PRs name", out)  # the scan read every target's repos
 
     def test_a_branch_is_checked_with_its_open_prs_body(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,14 +133,17 @@ class Command(unittest.TestCase):
             git(tmp, "update-ref", "refs/remotes/upstream/main", "HEAD")
             git(tmp, "commit", "-q", "--allow-empty", "-m", "x\n\n" + OPUS.replace("5.5", "5.6"))
             args = ("--tree", tmp, "--head-branch", "Kpeguero16:fix")
-            pr = {"body": LINE + "(Claude Opus 5.5)", "html_url": "https://x/1"}
-            code, out = self.run_models(*args, gh=lambda *a, **k: [pr])
+            docs = "The-Swarm-Corporation/swarms-framework-docs"
+            pr = lambda body: github.Memory(prs=[github.PR(repo=docs, number=1, url="https://x/1", body=body,
+                                                           head_owner="Kpeguero16", branch="fix")])
+            code, out = self.run_models(*args, hub=pr(LINE + "(Claude Opus 5.5)"))
             self.assertEqual(code, 1, out)
             self.assertIn("leaves out Claude Opus 5.6", out)
             self.assertIn("Add the missing model", out)
-            pr["body"] = LINE + "(Claude Opus 5.5, rebased with Claude Opus 5.6)"
-            self.assertEqual(self.run_models(*args, gh=lambda *a, **k: [pr])[0], 0)
-            self.assertEqual(self.run_models(*args, gh=lambda *a, **k: [])[0], 0)
+            code, out = self.run_models(*args, hub=pr(LINE + "(Claude Opus 5.5, rebased with Claude Opus 5.6)"))
+            self.assertEqual(code, 0, out)
+            self.assertIn("and https://x/1 credit only accepted models", out)
+            self.assertEqual(self.run_models(*args, hub=github.Memory())[0], 0)  # no PR is open from the branch yet
 
 
 if __name__ == "__main__":
