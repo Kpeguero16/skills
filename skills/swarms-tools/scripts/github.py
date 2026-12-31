@@ -852,9 +852,10 @@ class Memory(GitHub):
         unanswered   {(repo, branch): error}, the branches whose delete lands and fails all the same
 
     A write changes that state, so a later read sees it, and is also kept in `opened`, `opened_issues`,
-    `labeled`, `edits`, `dropped` and `synced`. A read of something that isn't there raises Absent or returns nothing, as GitHub
-    would. The login, a comparison, an activity, a view, a diff, a PR's checks and commits, a branch's history
-    a log and a default branch have no such answer, so asking for one that was never stated raises Unseeded.
+    `labeled`, `edits`, `dropped` and `synced`. A read of something that isn't there raises Absent or returns
+    nothing, as GitHub would. The login, a comparison, an activity, a view, a diff, a PR's checks and commits,
+    a branch's history, a log and a default branch have no such answer, so asking for one that was never
+    stated raises Unseeded.
     `fail` states a failure. An activity, a view, a PR's checks or a move may be an InTurn, for a fact that
     changes between two reads. every_pr() refuses a list as long as its limit, as Gh does.
 

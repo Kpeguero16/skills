@@ -56,6 +56,11 @@ class ForkRules(unittest.TestCase):
         self.assertEqual(lines(swarms.fork_rows(framework(), f, swarms.Protect())),
                          ["DELETE fork Kpeguero16/swarms fix/a aaaaaaaa F1 #5"])
 
+    def test_f1_knows_my_fork_whatever_case_github_gives_my_login_in(self):
+        f = facts(mine=[pr(5, "MERGED", "fix/a", sha("a"), owner=ME.lower())], fork={"fix/a": sha("a"), "master": sha("0")})
+        self.assertEqual(lines(swarms.fork_rows(framework(), f, swarms.Protect())),
+                         ["DELETE fork Kpeguero16/swarms fix/a aaaaaaaa F1 #5"])
+
     def test_f1_keeps_a_moved_tip_an_open_pr_a_protected_name_and_the_default_branch(self):
         mine = [pr(5, "MERGED", "fix/a", sha("a")), pr(6, "MERGED", "fix/b", sha("b")),
                 pr(7, "MERGED", "fix/c", sha("c")), pr(8, "MERGED", "master", sha("0")),
@@ -381,6 +386,11 @@ class Command(PruneCase):
         self.assertEqual(code, 1)
         self.assertEqual(out, "FAIL gh is logged in as someone, not Kpeguero16; run gh auth switch -u Kpeguero16\n")
         self.assertEqual((wrong.dropped, wrong.synced), ([], []))
+
+    def test_the_login_check_ignores_case(self):
+        code, out, _ = self.run_prune(hub(login=ME.lower()))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL gh is logged in", out)
 
     def test_a_failed_query_skips_that_repo_and_exits_1_while_the_others_go_on(self):
         seen = hub([pr(5, "MERGED", "fix/a", sha("a"))], {FORK: {"fix/a": sha("a"), "master": sha("0")}})
