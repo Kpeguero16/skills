@@ -57,6 +57,28 @@ class ApiRun(unittest.TestCase):
         self.assertIn(f"api from {tree / 'api'}", out)
         self.assertIn("['', '', 'kept']", out)
 
+    def test_warns_when_the_venv_is_not_at_the_trees_lock(self):
+        tree = api_tree(self.tmp / "tree", 1)
+        (tree / "uv.lock").write_text("", encoding="utf-8")
+        (self.tmp / "venv/bin").mkdir(parents=True)
+        (self.tmp / "venv/pyvenv.cfg").write_text("", encoding="utf-8")
+        python = self.tmp / "venv/bin/python"
+        old = "Would install 2 packages\n - black==25.9.0\n + black==26.10.1\n + mcp==2.3.0\nerror: The environment is outdated\n"
+        for uv, rc, err, want in (("uv", 1, old, "black 25.9.0 (lock 26.10.1), mcp missing (lock 2.3.0)"),
+                                  ("uv", 0, "Would make no changes\n", ""),
+                                  ("uv", 2, "error: bad lock\n", "could not compare"),
+                                  (None, 0, "", "uv isn't installed")):
+            done = subprocess.CompletedProcess([], rc, "", err)
+            with mock.patch.object(swarms.shutil, "which", return_value=uv), \
+                    mock.patch.object(swarms.subprocess, "run", return_value=done) as run:
+                line = swarms.lock_drift(API, tree, python)
+            self.assertIn(want, line)
+            self.assertEqual(bool(line), bool(want), line)
+            if uv:
+                self.assertIn("--check", run.call_args.args[0])  # without it, uv would change the venv
+                self.assertEqual(run.call_args.kwargs["env"]["UV_PROJECT_ENVIRONMENT"], str(self.tmp / "venv"))
+        self.assertEqual(swarms.lock_drift(swarms.TARGETS["framework"], tree, python), "")
+
     def test_prove_needs_red_on_base_and_green_on_head(self):
         base, head = api_tree(self.tmp / "base", 1), api_tree(self.tmp / "head", 2)
         check = ["--", "python", "-c", "import api.thing as t; assert t.f() == 2"]

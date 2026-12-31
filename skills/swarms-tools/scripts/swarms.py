@@ -1332,6 +1332,26 @@ def package_origin(t: Target, tree: Path, python: Path) -> list[Path]:
     return list(dict.fromkeys(Path(line).resolve() for line in p.stdout.splitlines() if line.strip()))
 
 
+def lock_drift(t: Target, tree: Path, python: Path) -> str:
+    """A WARN line when python's venv has other versions than the API tree's uv.lock, or an empty string. It changes nothing."""
+    venv = python.parent.parent
+    if t.proof != "api-tests" or not (tree / "uv.lock").is_file() or not (venv / "pyvenv.cfg").is_file():
+        return ""
+    uv = shutil.which("uv")
+    if not uv:
+        return f"WARN uv isn't installed, so {venv} wasn't compared with the tree's uv.lock"
+    # --inexact ignores packages the lock doesn't have, as `uv run` does.
+    p = subprocess.run([uv, "sync", "--frozen", "--check", "--inexact", "--offline", "--no-python-downloads", "--python", str(python)],
+                       cwd=tree, env={**pinned_env(t, tree), "UV_PROJECT_ENVIRONMENT": str(venv)},
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode == 0:
+        return ""
+    have, want = (dict(re.findall(rf"^ {re.escape(sign)} (\S+)==(\S+)", p.stderr, re.M)) for sign in "-+")
+    drift = ", ".join(f"{name} {have.get(name, 'missing')} (lock {version})" for name, version in want.items())
+    return (f"WARN {venv} isn't at the tree's uv.lock: {drift}. verify-swarms says how to sync it" if drift
+            else f"WARN could not compare {venv} with the tree's uv.lock: {p.stderr.strip()[-300:]}")
+
+
 def run_pinned(t: Target, tree: Path, cmd: list[str], python: Path, log: Path | None = None) -> int:
     tree = tree.resolve()
     package = t.code.package
@@ -1345,13 +1365,17 @@ def run_pinned(t: Target, tree: Path, cmd: list[str], python: Path, log: Path | 
                          f"not from the tree under test {tree}")
     origin = ", ".join(map(str, origins))
     print(f"{package} from {origin}", flush=True)
+    drift = lock_drift(t, tree, python)
+    if drift:
+        print(drift, flush=True)
     full = resolve_command(cmd, python)
     p = subprocess.run(full, cwd=tree, env=pinned_env(t, tree), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     output = p.stdout + p.stderr
     if log:
+        note = f"# {drift}\n" if drift else ""
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(f"$ {' '.join(full)}\n# cwd {tree}\n# {package} from {origin}\n{output}\n# exit {p.returncode}\n", encoding="utf-8")
+        log.write_text(f"$ {' '.join(full)}\n# cwd {tree}\n# {package} from {origin}\n{note}{output}\n# exit {p.returncode}\n", encoding="utf-8")
     sys.stdout.write(output[-6000:])
     print(f"exit {p.returncode}")
     return p.returncode
