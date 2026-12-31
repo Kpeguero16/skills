@@ -92,6 +92,32 @@ class TasksRoot(unittest.TestCase):
         tasks_root.pull(again=True)
         self.assertTrue((mac / "later.md").exists())
 
+    def test_a_pull_leaves_loose_files_alone_until_the_remote_has_something_new(self):
+        mac = self.clone("mac")
+        (mac / "spec.md").write_text("one\n", encoding="utf-8")
+        (mac / "README.md").write_text("edited\n", encoding="utf-8")
+        before = git(mac, "rev-parse", "HEAD")
+        tasks_root.pull(again=True)
+        self.assertEqual(git(mac, "rev-parse", "HEAD"), before)
+        self.assertEqual((mac / "README.md").read_text(encoding="utf-8"), "edited\n")
+        self.other_machine_pushes("pc.md")
+        tasks_root.pull(again=True)
+        self.assertEqual(git(mac, "log", "-1", "--format=%s"), "Files written on mac")
+        self.assertEqual(git(mac, "status", "--porcelain"), "")
+        self.assertTrue((mac / "pc.md").exists())
+
+    def test_a_write_whose_message_comes_out_empty_stays_on_disk_for_the_next_write(self):
+        mac = self.clone("mac")
+        before = self.remote.head()
+        with tasks_root.write(lambda: None) as root:
+            (root / "first.md").write_text("1\n", encoding="utf-8")
+        self.assertEqual(self.remote.head(), before)
+        self.assertEqual(git(mac, "status", "--porcelain"), "?? first.md")
+        with tasks_root.write(lambda: "both") as root:
+            (root / "second.md").write_text("2\n", encoding="utf-8")
+        self.assertEqual(self.remote.subjects(), ["both", "seed"])
+        self.assertTrue((self.pushed() / "first.md").exists())
+
     def test_two_clones_writing_at_once_both_keep_their_rows(self):
         runs = [subprocess.Popen(
             [sys.executable, str(SCRIPT), "ledger", "add", "--item", f"[FIX][{who}{n}][Fix it]", "--source", "speed"],
@@ -170,6 +196,7 @@ class TasksRoot(unittest.TestCase):
     def test_a_write_waits_out_another_sessions_index_lock(self):
         mac = self.clone("mac")
         (mac / "spec.md").write_text("one\n", encoding="utf-8")
+        self.other_machine_pushes("pc.md")  # so the pull has to commit
         lock = mac / ".git" / "index.lock"
         lock.write_text("")  # another session's git is in the middle of a command
         with mock.patch.object(gitrun, "sleep", lambda s: lock.unlink()):
@@ -321,6 +348,94 @@ class TasksRoot(unittest.TestCase):
             self.assertEqual(wait(runs, *flags), want, runs)
         ledger.record_post("o/r#1", "x", kind="", lead=f"/home/me/tasks/{other}")
         self.assertEqual(wait([seat], "--stall", "0"), (0, f"RESULT finished {other} o/r#1"))
+
+    def test_wait_times_an_uncommitted_record_by_its_file_and_a_committed_one_by_its_commit(self):
+        mac = self.clone("mac")
+        record = mac / "pin/item.json"
+        record.parent.mkdir()
+        run = {"seat": "proof", "model": "sol", "revision": "b"}
+        record.write_text(json.dumps({"source": "leads/2026-12-27/19-pin.md", "runs": [run]}), encoding="utf-8")
+        key = ledger.lead_key("leads/2026-12-27/19-pin.md")
+        os.utime(record, (1000, 1000))
+        self.assertEqual(swarms.pending_seats(mac, key), [("proof", "sol", 1000.0)])  # never committed
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "@5000 +0000"}):
+            tasks_root.sync("opened")
+        self.assertEqual(swarms.pending_seats(mac, key), [("proof", "sol", 5000.0)])
+        record.write_text(record.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        os.utime(record, (9000, 9000))
+        self.assertEqual(swarms.pending_seats(mac, key), [("proof", "sol", 9000.0)])
+
+    def test_the_council_commits_a_round_when_it_opens_and_closes(self):
+        mac = self.clone("mac")
+        task = mac / "fix"
+        task.mkdir()
+        spec, reply, question = task / "spec.md", self.base / "reply", self.base / "question"
+        spec.write_text("Issue: new\nFix lookup", encoding="utf-8")
+        seats = dict(proof="sol", kye="opus", minimalist="hydrogen", portfolio="sonnet")
+        count = len(self.remote.subjects())
+
+        def council(action, *args):
+            with mock.patch("sys.stdout", io.StringIO()) as out:
+                self.assertEqual(swarms.main(["council", action, str(task), *args]), 0)
+            return out.getvalue().strip()
+
+        def committed(*want):
+            """The commits pushed since the last call, oldest first."""
+            nonlocal count
+            subjects = self.remote.subjects()
+            new, count = subjects[:len(subjects) - count][::-1], len(subjects)
+            self.assertEqual(new, list(want))
+
+        def dispatch(number, *names):
+            return {seat: council("dispatch", seat, number, seats[seat]) for seat in names}
+
+        def save(header, verdict="APPROVE"):
+            reply.write_text(f"{header}\n{verdict}", encoding="utf-8")
+            council("save", str(reply))
+
+        should, blocker = "CHANGES\nshould fix `x`", "CHANGES\nblocker broken `x`"
+        council("init", "--source", "lead", "--owner", "astra", "--issue", "new")
+        council("update", "--changes", "smaller")
+        first = dispatch("1", "proof", "kye", "minimalist")
+        save(first["proof"])  # a quick reply, before the last dispatch
+        committed()
+        first |= dispatch("1", "portfolio")
+        committed("Council round 1 opened for fix: proof, kye, minimalist, portfolio")
+        first["minimalist"] = council("retry", "minimalist", "hydrogen")
+        committed("Council retry for fix")
+        save(first["kye"], should)
+        save(first["minimalist"], should)
+        committed()
+        save(first["portfolio"])
+        committed("Council round 1 closed for fix: 2 APPROVE, 2 CHANGES (kye, minimalist)")
+
+        second = dispatch("2", "kye")  # only the seats with open findings rerun
+        committed()
+        second |= dispatch("2", "minimalist")
+        committed("Council round 2 opened for fix: kye, minimalist")
+        save(second["kye"])
+        committed()
+        save(second["minimalist"], should)
+        committed("Council round 2 closed for fix: 1 APPROVE, 1 CHANGES (minimalist)")
+
+        spec.write_text("Issue: new\nFix lookup, smaller", encoding="utf-8")
+        third = dispatch("3", *seats)
+        committed("Council round 3 opened for fix: proof, kye, minimalist, portfolio")
+        for seat, header in third.items():
+            save(header, blocker if seat == "kye" else should if seat == "proof" else "APPROVE")
+        committed("Council round 3 closed for fix: 2 APPROVE, 2 CHANGES (proof, kye)")
+        header = council("dispatch", "kye", "ruling", "opus")
+        committed("Council round 3 ruling opened for fix: kye")
+        save(header, "APPROVE\nnote resolved blocker broken `x`")
+        committed("Council round 3 ruling closed for fix: 1 APPROVE")
+
+        question.write_text(council("status"), encoding="utf-8")
+        council("decide", "split", "approve", "--question", str(question), "--answer", "Yes")
+        council("check")
+        committed("Council decide for fix")
+        self.assertEqual(git(mac, "status", "--porcelain"), "")
+        record = json.loads((self.pushed() / "fix/item.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(record["runs"]), 12)  # every dispatch and retry is still in the record
 
 
 if __name__ == "__main__":

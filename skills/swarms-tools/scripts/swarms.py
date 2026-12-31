@@ -3751,8 +3751,11 @@ def pending_seats(root: Path, key: str) -> list[tuple[str, str, float]]:
         seats = council.pending_seats(task)
         if not seats or ledger.lead_key(council.source(task)) != key:
             continue
-        # The commit time, since a pull stamps a file from another machine with this machine's clock.
-        changed = git(root, "log", "-1", "--format=%ct", "--", f"{task.name}/item.json", check=False).stdout.strip()
+        # The commit time, since a pull stamps a file from another machine with this machine's clock. Changes that
+        # aren't committed yet were made on this machine, so the file's own time is right for them.
+        name = f"{task.name}/item.json"
+        loose = git(root, "status", "--porcelain", "--", name, check=False).stdout.strip()
+        changed = None if loose else git(root, "log", "-1", "--format=%ct", "--", name, check=False).stdout.strip()
         out += [(seat, model, float(changed or path.stat().st_mtime)) for seat, model in seats]
     return out
 
@@ -3879,12 +3882,14 @@ def cmd_doctor(a):
 
 
 def cmd_council(a):
-    message = None if a.action in ("status", "check") else f"Council {a.action} for {a.task.name}"
-    with tasks_root.access(a.task, message):
-        return run_council(a)
+    message = None
+    with tasks_root.access(a.task, None if a.action in ("status", "check") else lambda: message):
+        message = run_council(a)
 
 
 def run_council(a):
+    """Run the action. Returns the message to commit it under, or None to leave it on disk: a round is committed
+    when it opens and when it closes, and a retry, a decision or a legacy mark right away."""
     task, typed = a.task, a.t.name if a.target_given else None
 
     def given(count, what):
@@ -3914,9 +3919,10 @@ def run_council(a):
     elif a.action == "update":
         print(council.update(task, a.trigger or [], a.ask_me, a.changes, typed))
     elif a.action == "save":
-        council.save(task, text(given(1, "reply file")[0]), typed)
+        return council.save(task, text(given(1, "reply file")[0]), typed)
     elif a.action == "dispatch":
         print(council.dispatch(task, *given(3, "seat round model"), a.changes, typed))
+        return council.opened(task)
     elif a.action == "retry":
         print(council.retry(task, *given(2, "seat model"), a.answer, a.unavailable, a.changes, typed))
     elif a.action == "decide":
@@ -3927,6 +3933,7 @@ def run_council(a):
         print("\n".join(council.status(task, a.changes, typed)))
     else:
         print(council.check(task, a.push, a.changes, typed))
+    return f"Council {a.action} for {task.name}" if a.action in ("legacy", "retry", "decide") else None
 
 
 def direction_permit(hub, t, task, m):
@@ -4252,7 +4259,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("tasks", help="the tasks repo: pull, sync (commit and push what's written) or wait")
     p.add_argument("action", choices=["pull", "sync", "wait"])
     p.add_argument("leads", nargs="*", help="wait: the lead of each running item, leads/<date>/<file>")
-    p.add_argument("--stall", type=float, default=15, help="wait: minutes a council seat may go without a verdict")
+    p.add_argument("--stall", type=float, default=30, help="wait: minutes a council seat may go without a verdict")
     p.add_argument("--limit", type=float, default=60, help="wait: minutes before it gives up")
     p.add_argument("--every", type=float, default=300, help="wait: seconds between checks")
     p.add_argument("-m", "--message", help="sync: the commit message")

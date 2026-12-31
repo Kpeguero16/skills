@@ -617,7 +617,9 @@ class CouncilSync(CouncilCli):
         self.assertTrue((self.task / "note.md").exists())  # pulled first
         self.assertEqual(self.remote.subjects()[0], "pc wrote lookup/note.md")  # and a read pushes nothing
         self.council("dispatch", "proof", 1, "sol")
-        self.assertEqual(self.remote.subjects()[0], "Council dispatch for lookup")
+        self.assertEqual(self.remote.subjects()[0], "pc wrote lookup/note.md")  # the round isn't open yet
+        self.council("retry", "proof", "sol")
+        self.assertEqual(self.remote.subjects()[0], "Council retry for lookup")
         self.assertIn("proof", git(self.remote.bare, "show", "main:lookup/item.json"))
         sent = self.remote.head()
         self.council("dispatch", "proof", 1, "sol", fail="pending")

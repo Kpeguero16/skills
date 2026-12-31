@@ -1,6 +1,6 @@
 # The tasks root
 
-The tasks root is a clone of the private repo `Kpeguero16/swarms-tasks`, one per machine, at `~/Documents/Programming/swarms-tasks` or `SWARMS_TASKS`. `swarms.py` pulls it before reading and commits and pushes after writing, so every machine sees the same reports, leads, item specs, PR text and ledger. Proof runs and standup checkouts use temp folders that the skills remove.
+The tasks root is a clone of the private repo `Kpeguero16/swarms-tasks`, one per machine, at `~/Documents/Programming/swarms-tasks` or `SWARMS_TASKS`. `swarms.py` pulls it before reading and commits and pushes after writing, so every machine sees the same reports, leads, item specs, PR text and ledger. A council round is pushed when it opens and when it closes, so its newest replies are only on the machine running it until then. Proof runs and standup checkouts use temp folders that the skills remove.
 
 | Path | Written by | What it holds |
 | --- | --- | --- |

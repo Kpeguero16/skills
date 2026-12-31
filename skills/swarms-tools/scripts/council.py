@@ -174,6 +174,7 @@ def _save(item, reply):
     run.update(reply=reply, verdict="CHANGES" if changes else "APPROVE", blocker="blocker" in levels)
     if triggers:
         run["triggers"] = triggers
+    return run
 
 
 def complete(votes):
@@ -191,6 +192,24 @@ def split(votes):
     return (round_finished(votes) and any(v["round"] >= 3 or v.get("requested") for v in votes.values())
             and not any(v["blocker"] for v in votes.values())
             and any(v["verdict"] == "CHANGES" for v in votes.values()))
+
+
+def _round_line(item, run, state):
+    """How a commit names the round of this run, or None unless every seat due in it is dispatched, for "opened",
+    or has its verdict, for "closed"."""
+    votes = latest(item, run["revision"])
+    due = {s: v for s, v in votes.items() if v["round"] == run["round"] and v["ruling"] == run["ruling"]}
+    if state == "closed":
+        ready = round_finished(votes)
+        changes = [s for s in due if due[s].get("verdict") == "CHANGES"]
+        counts = [f"{len(due) - len(changes)} APPROVE"] if len(due) > len(changes) else []
+        said = ", ".join(counts + ([f"{len(changes)} CHANGES ({', '.join(changes)})"] if changes else []))
+    else:
+        # A seat still on an earlier round with open findings is due too. A ruling is for its one seat.
+        ready = run["ruling"] or len(votes) == len(MODELS) and all(s in due or v.get("verdict") == "APPROVE" for s, v in votes.items())
+        said = ", ".join(due)
+    name = f"round {run['round']}" + (" ruling" if run["ruling"] else "")
+    return f"Council {name} {state} for {item['item']}: {said}" if ready else None
 
 
 def _answer(item, kind, rev):
@@ -366,10 +385,17 @@ def retry(task, seat, model, words=None, unavailable=None, changes=None, target=
 
 
 def save(task, reply, target=None):
-    """Save a seat's whole reply as its verdict."""
+    """Save a seat's whole reply as its verdict. Returns the commit line when it closes the round, else None."""
     item = _ordinary(task, target)
-    _save(item, reply)
+    run = _save(item, reply)
     _keep(task, item)
+    return _round_line(item, run, "closed")
+
+
+def opened(task):
+    """The commit line when the newest dispatch opened its round, None while a seat due is still undispatched."""
+    item = load(task)
+    return _round_line(item, item["runs"][-1], "opened")
 
 
 def decide(task, kind, result, question, answer, changes=None, target=None):
