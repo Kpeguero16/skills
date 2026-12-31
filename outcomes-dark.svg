@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 254" width="840" height="254" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title id="t">What happened to the PRs, public repos</title>
+<desc id="d">Swarms framework: 261 merged, 68 open, 33 closed; Framework docs: 145 merged, 51 open, 17 closed; API docs: 12 merged, 32 open, 1 closed.</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#9da7b1"/></marker></defs>
+<rect x="0.5" y="0.5" width="839" height="253" rx="10" fill="#0d1117" stroke="#30363d"/>
+<text x="24" y="38" fill="#efefef" font-size="20" font-weight="600" text-anchor="start">What happened to the PRs, public repos</text>
+<text x="590" y="72" fill="#9da7b1" font-size="14" font-weight="400" text-anchor="end">Merged</text>
+<rect x="524" y="61" width="12" height="12" rx="3" fill="#9887ef"/>
+<text x="690" y="72" fill="#9da7b1" font-size="14" font-weight="400" text-anchor="end">Open</text>
+<rect x="636" y="61" width="12" height="12" rx="3" fill="#00a888"/>
+<text x="790" y="72" fill="#9da7b1" font-size="14" font-weight="400" text-anchor="end">Closed</text>
+<rect x="727" y="61" width="12" height="12" rx="3" fill="#eb6263"/>
+<text x="24" y="107" fill="#efefef" font-size="15" font-weight="400" text-anchor="start">Swarms framework</text>
+<rect x="170" y="92" width="235.044" height="20" rx="4" fill="#9887ef"/>
+<rect x="407.044" y="92" width="61.2376" height="20" rx="4" fill="#00a888"/>
+<rect x="470.282" y="92" width="29.7182" height="20" rx="4" fill="#eb6263"/>
+<text x="590" y="107" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">261</text>
+<text x="690" y="107" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">68</text>
+<text x="790" y="107" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">33</text>
+<text x="24" y="151" fill="#efefef" font-size="15" font-weight="400" text-anchor="start">Framework docs</text>
+<rect x="170" y="136" width="221.925" height="20" rx="4" fill="#9887ef"/>
+<rect x="393.925" y="136" width="78.0563" height="20" rx="4" fill="#00a888"/>
+<rect x="473.981" y="136" width="26.0188" height="20" rx="4" fill="#eb6263"/>
+<text x="590" y="151" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">145</text>
+<text x="690" y="151" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">51</text>
+<text x="790" y="151" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">17</text>
+<text x="24" y="195" fill="#efefef" font-size="15" font-weight="400" text-anchor="start">API docs</text>
+<rect x="170" y="180" width="86.9333" height="20" rx="4" fill="#9887ef"/>
+<rect x="258.933" y="180" width="231.822" height="20" rx="4" fill="#00a888"/>
+<rect x="492.756" y="180" width="7.24444" height="20" rx="3.62222" fill="#eb6263"/>
+<text x="590" y="195" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">12</text>
+<text x="690" y="195" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">32</text>
+<text x="790" y="195" fill="#efefef" font-size="15" font-weight="400" text-anchor="end">1</text>
+<text x="24" y="236" fill="#9da7b1" font-size="13" font-weight="400" text-anchor="start">Each bar is all the PRs I opened in that repo. As of Dec 31, 2026.</text>
+</svg>

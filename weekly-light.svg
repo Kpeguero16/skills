@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 336" width="840" height="336" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title id="t">PRs merged per week, public repos</title>
+<desc id="d">week of Oct 12: 1 code, 0 docs; week of Oct 19: 0 code, 0 docs; week of Oct 26: 9 code, 0 docs; week of Nov 2: 38 code, 15 docs; week of Nov 9: 23 code, 9 docs; week of Nov 16: 40 code, 24 docs; week of Nov 23: 33 code, 15 docs; week of Nov 30: 29 code, 22 docs; week of Dec 7: 18 code, 15 docs; week of Dec 14: 29 code, 18 docs; week of Dec 21: 25 code, 27 docs.</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#57606a"/></marker></defs>
+<rect x="0.5" y="0.5" width="839" height="335" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="24" y="38" fill="#191919" font-size="20" font-weight="600" text-anchor="start">PRs merged per week, public repos</text>
+<rect x="650" y="25" width="13" height="13" rx="3" fill="#257de0"/>
+<text x="670" y="37" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">Code</text>
+<rect x="735" y="25" width="13" height="13" rx="3" fill="#f47230"/>
+<text x="755" y="37" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">Docs</text>
+<path d="M62 268 L816 268" fill="none" stroke="#c2c2c2" stroke-width="1" stroke-linejoin="round"/>
+<text x="52" y="273" fill="#57606a" font-size="14" font-weight="400" text-anchor="end">0</text>
+<path d="M62 224 L816 224" fill="none" stroke="#e7e7e7" stroke-width="1" stroke-linejoin="round"/>
+<text x="52" y="229" fill="#57606a" font-size="14" font-weight="400" text-anchor="end">20</text>
+<path d="M62 180 L816 180" fill="none" stroke="#e7e7e7" stroke-width="1" stroke-linejoin="round"/>
+<text x="52" y="185" fill="#57606a" font-size="14" font-weight="400" text-anchor="end">40</text>
+<path d="M62 136 L816 136" fill="none" stroke="#e7e7e7" stroke-width="1" stroke-linejoin="round"/>
+<text x="52" y="141" fill="#57606a" font-size="14" font-weight="400" text-anchor="end">60</text>
+<path d="M62 92 L816 92" fill="none" stroke="#e7e7e7" stroke-width="1" stroke-linejoin="round"/>
+<text x="52" y="97" fill="#57606a" font-size="14" font-weight="400" text-anchor="end">80</text>
+<path d="M84.2727 268V266.9Q84.2727 265.8 85.3727 265.8H107.173Q108.273 265.8 108.273 266.9V268Z" fill="#257de0"/>
+<text x="96.2727" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Oct 12</text>
+<text x="164.818" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Oct 19</text>
+<path d="M221.364 268V252.2Q221.364 248.2 225.364 248.2H241.364Q245.364 248.2 245.364 252.2V268Z" fill="#257de0"/>
+<text x="233.364" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Oct 26</text>
+<path d="M289.909 268V184.4Q289.909 184.4 289.909 184.4H313.909Q313.909 184.4 313.909 184.4V268Z" fill="#257de0"/>
+<path d="M289.909 182.4V155.4Q289.909 151.4 293.909 151.4H309.909Q313.909 151.4 313.909 155.4V182.4Z" fill="#f47230"/>
+<text x="301.909" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Nov 2</text>
+<path d="M358.455 268V217.4Q358.455 217.4 358.455 217.4H382.455Q382.455 217.4 382.455 217.4V268Z" fill="#257de0"/>
+<path d="M358.455 215.4V201.6Q358.455 197.6 362.455 197.6H378.455Q382.455 197.6 382.455 201.6V215.4Z" fill="#f47230"/>
+<text x="370.455" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Nov 9</text>
+<path d="M427 268V180Q427 180 427 180H451Q451 180 451 180V268Z" fill="#257de0"/>
+<path d="M427 178V131.2Q427 127.2 431 127.2H447Q451 127.2 451 131.2V178Z" fill="#f47230"/>
+<text x="439" y="119.2" fill="#191919" font-size="15" font-weight="600" text-anchor="middle">64</text>
+<text x="439" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Nov 16</text>
+<path d="M495.545 268V195.4Q495.545 195.4 495.545 195.4H519.545Q519.545 195.4 519.545 195.4V268Z" fill="#257de0"/>
+<path d="M495.545 193.4V166.4Q495.545 162.4 499.545 162.4H515.545Q519.545 162.4 519.545 166.4V193.4Z" fill="#f47230"/>
+<text x="507.545" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Nov 23</text>
+<path d="M564.091 268V204.2Q564.091 204.2 564.091 204.2H588.091Q588.091 204.2 588.091 204.2V268Z" fill="#257de0"/>
+<path d="M564.091 202.2V159.8Q564.091 155.8 568.091 155.8H584.091Q588.091 155.8 588.091 159.8V202.2Z" fill="#f47230"/>
+<text x="576.091" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Nov 30</text>
+<path d="M632.636 268V228.4Q632.636 228.4 632.636 228.4H656.636Q656.636 228.4 656.636 228.4V268Z" fill="#257de0"/>
+<path d="M632.636 226.4V199.4Q632.636 195.4 636.636 195.4H652.636Q656.636 195.4 656.636 199.4V226.4Z" fill="#f47230"/>
+<text x="644.636" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Dec 7</text>
+<path d="M701.182 268V204.2Q701.182 204.2 701.182 204.2H725.182Q725.182 204.2 725.182 204.2V268Z" fill="#257de0"/>
+<path d="M701.182 202.2V168.6Q701.182 164.6 705.182 164.6H721.182Q725.182 164.6 725.182 168.6V202.2Z" fill="#f47230"/>
+<text x="713.182" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Dec 14</text>
+<path d="M769.727 268V213Q769.727 213 769.727 213H793.727Q793.727 213 793.727 213V268Z" fill="#257de0"/>
+<path d="M769.727 211V157.6Q769.727 153.6 773.727 153.6H789.727Q793.727 153.6 793.727 157.6V211Z" fill="#f47230"/>
+<text x="781.727" y="290" fill="#57606a" font-size="13" font-weight="400" text-anchor="middle">Dec 21</text>
+<text x="24" y="320" fill="#57606a" font-size="13" font-weight="400" text-anchor="start">Weeks start on Monday. Full weeks only, as of Dec 31, 2026.</text>
+</svg>
