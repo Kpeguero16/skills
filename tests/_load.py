@@ -5,6 +5,7 @@ unittest's discover puts this folder on sys.path, so a test file starts with `fr
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -31,7 +32,8 @@ __all__ = ["ROOT", "script", "swarms", "target"]
 
 
 def approved_item(task, target="framework", mode="1", draft=None, repo="code"):
-    """A task after the four seats approved its spec, before the text gate."""
+    """A task after the four seats approved its spec, before the text gate, as a record from before the
+    approval time was kept."""
     council = swarms.council
     (task / "spec.md").write_text("Fix lookup", encoding="utf-8")
     item = dict(item=task.name, target=target, owner="astra", source="lead", repo=repo, mode=mode,
@@ -43,5 +45,6 @@ def approved_item(task, target="framework", mode="1", draft=None, repo="code"):
         item["runs"].append(dict(seat=seat, round=1, model=models[0], verdict="APPROVE",
                                  revision=rev, blocker=False, reply="APPROVE"))
     if draft:
-        item["decisions"].append(dict(kind="issue", result="approve", revision=council.digest(council.read(draft))))
-    council.write(task, item)
+        item["decisions"].append(dict(kind="issue", result="approve",
+                                      revision=council.digest(draft.read_text(encoding="utf-8"))))
+    (task / "item.json").write_text(json.dumps(item, indent=2) + "\n", encoding="utf-8")

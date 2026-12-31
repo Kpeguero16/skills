@@ -638,15 +638,6 @@ class Publish(unittest.TestCase):
         found = swarms.PLACEHOLDER.findall("tests: <N> passed by <model>; Docs: <docs PR link>; see <https://x.y>")
         self.assertEqual(found, ["<N>", "<model>", "<docs PR link>"])
 
-    def test_manifest_defaults(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "publish.json").write_text(
-                '{"prs": [{"id": "framework", "repo": "kyegomez/swarms", "head": "Kpeguero16:refactor/x",'
-                ' "sha": "abc", "title": "t.txt", "body": "b.md"}]}', encoding="utf-8")
-            m = swarms.load_manifest(Path(tmp), FW)[0]
-            pr = m["prs"][0]
-            self.assertEqual((pr["base"], pr["label"], pr["drift"]), ("master", True, "fail"))
-            self.assertEqual(swarms.approved_files(m), ["publish.json", "t.txt", "b.md"])
 
 
 class FakeGh:
@@ -850,27 +841,13 @@ class PublishFlow(unittest.TestCase):
         swarms.gh = answer
         return swarms.publish_checks(FW, self.task, swarms.load_manifest(self.task, FW)[0], on)
 
-    def test_migration_skips_missing_manifest_and_marks_valid_task(self):
-        import contextlib
-        import io
-
-        self.approve()
-        item = self.task / "item.json"
-        item.unlink()
-        root = self.task.parent
-        (root / "approved.sha256").touch()
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            swarms.main(["council", "migrate", str(root)])
-        self.assertIn(f"Skipped {root}, missing publish.json", out.getvalue())
-        self.assertFalse((root / "item.json").exists())
-        self.assertTrue(json.loads(item.read_text())["legacy"])
-
-    def test_recorded_issue_and_migration(self):
+    def test_a_folder_marked_legacy_posts_only_its_manifests_prs(self):
         self.approve()
         item = self.task / "item.json"
         item.unlink()
         self.assertTrue(any("item.json" in line for line in self.checks()))
-        swarms.main(["council", "migrate", str(self.task)])
+        marked = swarms.text_gate.destinations(swarms.load_manifest(self.task, FW)[0])
+        swarms.council.mark_legacy(self.task, "framework", marked)  # as the finished migration left such folders
         self.assertFalse([line for line in self.checks() if line.startswith("FAIL")])
         self.manifest["prs"][0]["head"] = "Kpeguero16:other"
         (self.task / "publish.json").write_text(json.dumps(self.manifest))
@@ -990,42 +967,16 @@ class PublishFlow(unittest.TestCase):
         self.assertIn("docs_body.md", str(stop.exception))
         self.manifest["approved_by"] = "khalil"  # a folder approved before the gate question was recorded
         (self.task / "publish.json").write_text(json.dumps(self.manifest), encoding="utf-8")
-        files = swarms.approved_files(swarms.load_manifest(self.task, FW)[0])
-        (self.task / "approved.sha256").write_text("".join(f"{swarms.sha256(self.task / f)}  {f}\n" for f in files), encoding="utf-8")
+        files = ["publish.json", "pr_title.txt", "pr_body.md", "pr_body_relabel.md", "docs_title.txt", "docs_body.md"]
+        (self.task / "approved.sha256").write_text(
+            "".join(f"{hashlib.sha256((self.task / f).read_bytes()).hexdigest()}  {f}\n" for f in files), encoding="utf-8")
         fails = [line for line in self.checks() if line.startswith("FAIL")]
         self.assertTrue(any("no record of Khalil's answer at the text gate" in f for f in fails), fails)
         self.approve()
-        self.assertEqual(swarms.load_manifest(self.task, FW)[0]["approval"]["answer"], "Approve and post now")
+        self.assertTrue(swarms.text_gate.answered(swarms.load_manifest(self.task, FW)[0]))
         (self.task / "text-gate.md").write_text("Sol: APPROVE", encoding="utf-8")
         fails = [line for line in self.checks() if line.startswith("FAIL")]
         self.assertTrue(any("approved text changed or missing: text-gate.md" in f for f in fails), fails)
-
-    def test_an_approval_survives_other_line_endings_but_not_an_edit(self):
-        self.approve()
-        files = swarms.approved_files(swarms.load_manifest(self.task, FW)[0])
-        lf = {f: (self.task / f).read_bytes().replace(b"\r\n", b"\n") for f in files}
-        ends = {"LF": lf, "CRLF": {f: raw.replace(b"\n", b"\r\n") for f, raw in lf.items()}}
-        changed = lambda: swarms.approval_changes(self.task, swarms.load_manifest(self.task, FW)[0])
-        written = (self.task / "approved.sha256").read_text(encoding="utf-8")
-        approvals = {"new": written}  # and the raw-byte hashes each machine saved before
-        for name, side in ends.items():
-            approvals[name] = "".join(f"{hashlib.sha256(raw).hexdigest()}  {f}\n" for f, raw in side.items())
-        for saved, hashes in approvals.items():
-            (self.task / "approved.sha256").write_text(hashes, encoding="utf-8")
-            for here, side in ends.items():
-                with self.subTest(saved=saved, here=here):
-                    for f, raw in side.items():
-                        (self.task / f).write_bytes(raw)
-                    self.assertEqual(changed(), [])
-                    for edit in (b" ", b"\n", b"\r\n"):  # a trailing space or an added blank line is a real edit
-                        (self.task / "pr_body.md").write_bytes(side["pr_body.md"] + edit)
-                        self.assertEqual(changed(), ["pr_body.md"])
-        mixed = b"One.\r\nTwo.\n"  # a raw-byte approval of a file with both endings still holds where it was made
-        (self.task / "pr_body.md").write_bytes(mixed)
-        (self.task / "approved.sha256").write_text(
-            approvals["LF"].replace(hashlib.sha256(lf["pr_body.md"]).hexdigest(), hashlib.sha256(mixed).hexdigest()),
-            encoding="utf-8")
-        self.assertEqual(changed(), [])
 
     def test_checks_fail_a_pr_that_adds_a_copy(self):
         self.approve()
@@ -1038,12 +989,12 @@ class PublishFlow(unittest.TestCase):
 
     def test_code_written_before_the_council_approved_fails(self):
         self.approve()
-        old = swarms.council.load(self.task)  # from before approved_at existed
+        old = json.loads((self.task / "item.json").read_text(encoding="utf-8"))  # from before approved_at existed
         new = dict(old, approved_at="2026-12-23T20:12:00+00:00")
         for item, date, status in ((new, "2026-12-23T20:04:00Z", "FAIL"), (new, "2026-12-23T20:12:00Z", "PASS"),
                                    (new, "2026-12-23T20:30:00Z", "PASS"), (old, "2026-12-23T20:04:00Z", None)):
             with self.subTest(date=date, status=status):
-                swarms.council.write(self.task, item)
+                (self.task / "item.json").write_text(json.dumps(item), encoding="utf-8")
                 commit = dict(COMMITS[0], commit=dict(COMMITS[0]["commit"], author={"date": date}))
                 lines = self.checks(commits=[commit])
                 found = [line for line in lines if "the council approved the spec" in line]

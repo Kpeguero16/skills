@@ -94,6 +94,10 @@ A separate request for Khalil to approve a direction after council review becaus
 Khalil's approval of a PR's exact title and body. Posting happens only after it.
 _Avoid_: full stop, PR approval, gate 2
 
+**Text gate record**:
+The publish manifest, the title and body files it names, the gate question as Khalil saw it and the hashes of what he approved, in the task folder.
+_Avoid_: manifest (one file of the record), approval file
+
 **Owner thread**:
 The one thread that carries an item through both gates.
 

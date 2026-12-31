@@ -1,18 +1,21 @@
+"""The Council record through its own interface, then the CLI commands that reach it."""
 import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from _load import swarms
 
-
+council = swarms.council
 SEATS = dict(proof="sol", kye="opus", minimalist="hydrogen", portfolio="sonnet")
 
 
-class Council(unittest.TestCase):
+class Record(unittest.TestCase):
+    """A task folder with a spec, an issue draft and a new record. Nothing here reaches GitHub."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -21,10 +24,438 @@ class Council(unittest.TestCase):
         self.spec.write_text("Issue: new\nFix lookup")
         self.draft = self.task / "issue.md"
         self.draft.write_text("[FIX][lookup][Fails]\nBroken lookup")
+        self.init()
+
+    def ask(self, question, *args, fail=None, **kwargs):
+        """The record's answer, or with `fail` its refusal, which must name that word."""
+        try:
+            answer = question(self.task, *args, **kwargs)
+        except SystemExit as refusal:
+            if fail is None:
+                self.fail(str(refusal))
+            self.assertIn(fail, str(refusal))
+            return None
+        if fail is not None:
+            self.fail(f"expected a refusal naming {fail!r}, got {answer!r}")
+        return answer
+
+    def item(self):
+        return json.loads((self.task / "item.json").read_text(encoding="utf-8"))
+
+    def set_item(self, item):
+        (self.task / "item.json").write_text(json.dumps(item), encoding="utf-8")
+
+    def init(self, issue="new", owner="astra", **kwargs):
+        (self.task / "item.json").unlink(missing_ok=True)
+        self.ask(council.init, "framework", "lead", owner, issue, **kwargs)
+
+    def dispatch(self, seat, number=1, model=None, **kwargs):
+        return self.ask(council.dispatch, seat, number, model or SEATS[seat], **kwargs)
+
+    def save(self, header, verdict="APPROVE", **kwargs):
+        return self.ask(council.save, header + "\n" + verdict, **kwargs)
+
+    def approve(self, number=1, **votes):
+        for seat in SEATS:
+            self.save(self.dispatch(seat, number), votes.get(seat, "APPROVE"))
+
+    def retry(self, seat, model, **kwargs):
+        return self.ask(council.retry, seat, model, **kwargs)
+
+    def update(self, **kwargs):
+        return self.ask(council.update, **kwargs)
+
+    def status(self):
+        return "\n".join(self.ask(council.status))
+
+    def check(self, **kwargs):
+        return self.ask(council.check, **kwargs)
+
+    def decision(self, kind, result="approve", fail=None):
+        question = self.status() + "\n" + self.draft.read_text(encoding="utf-8")
+        self.ask(council.decide, kind, result, question, "My reply", fail=fail)
+
+
+class Council(Record):
+    def test_blank_lines_in_verdict_survive_save(self):
+        header = self.dispatch("proof")
+        verdict = "\nCHANGES\n  \nshould lookup.py:4 check input\n"
+        self.save(header, verdict)
+        run = json.loads((self.task / "item.json").read_text())["runs"][-1]
+        self.assertEqual(run["verdict"], "CHANGES")
+        self.assertEqual(run["reply"], header + "\n" + verdict)
+
+    def test_current_dispatch_required(self):
+        header = self.dispatch("proof", model="hydrogen")
+        self.save(header.replace(self.task.name, "another"), fail="dispatch")
+        self.save(header.replace(header.split()[-1], "abcd"), fail="dispatch")
+        self.save(header, "CHANGES\nnit lookup.py:4 typo")
+        self.save(header, fail="dispatch")
+        self.check(fail="kye")
+        for seat in list(SEATS)[1:]:
+            self.save(self.dispatch(seat))
+        self.assertIn("hydrogen", self.check())
+        self.spec.write_text("Changed")
+        self.check(fail="proof")
+        self.approve(2)
+        self.check()
+
+    def test_split_and_escalation_are_independent(self):
+        self.update(triggers=["dependency"])
+        self.dispatch("proof", model="astra", fail="model")
+        self.dispatch("proof", model="opus", fail="model")
+        self.decision("split", fail="split")
+        objection = "CHANGES\nshould x.py:1 use helper"
+        self.approve(kye=objection)
+        self.check(fail="kye")
+        self.decision("split", fail="split")
+        for n in (2, 3):
+            self.save(self.dispatch("kye", n), objection)
+        self.decision("split")
+        self.check(fail="escalation")
+        self.decision("escalation")
+        self.check()
+        self.spec.write_text("another change")
+        self.check(fail="proof")
+
+    def test_the_first_approval_time_is_kept(self):
+        def approved_at():
+            return self.item().get("approved_at", "no key")
+
+        self.update(ask=True)
+        self.approve()
+        self.assertIsNone(approved_at())  # the seats agree, but Khalil hasn't answered
+        self.decision("escalation")
+        self.assertRegex(approved_at(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
+        # A trigger found while coding goes back to the council and keeps the first time.
+        first = "2026-01-02T03:04:05+00:00"
+        self.set_item(dict(self.item(), approved_at=first))
+        self.check()
+        self.update(triggers=["size"])
+        self.spec.write_text("larger change")
+        self.approve()
+        self.decision("escalation")
+        self.check()
+        self.assertEqual(approved_at(), first)
+        # An item saved before the time was recorded never gets a late one.
+        item = self.item()
+        del item["approved_at"]
+        self.set_item(item)
+        self.check()
+        self.spec.write_text("changed again")
+        self.approve()
+        self.decision("escalation")
+        self.check()
+        self.assertEqual(approved_at(), "no key")
+
+    def test_requested_round(self):
+        objection = "CHANGES\nshould x.py:1 use helper"
+        self.approve(proof=objection)
+        for n in (2, 3):
+            self.save(self.dispatch("proof", n), objection)
+        self.decision("split", "change")
+        self.check(fail="change")
+        self.spec.write_text("revision")
+        self.approve(4)
+        self.check()
+
+    def test_upheld_blocker_ends_review_even_after_an_edit(self):
+        blocker = "CHANGES\nblocker x.py:1 broken"
+        self.approve(proof=blocker)
+        self.save(self.dispatch("proof", 2), blocker)
+        self.dispatch("proof", 3, fail="drop")
+        self.spec.write_text("changed")
+        self.dispatch("kye", 3, fail="drop")
+        self.check(fail="drop")
+
+    def test_escalation_change_gets_one_full_round(self):
+        self.update(ask=True)
+        self.approve()
+        self.decision("escalation", "change")
+        self.spec.write_text("requested")
+        self.dispatch("proof", fail="next round")
+        self.approve(2, kye="CHANGES\nshould x.py:1 smaller")
+        self.dispatch("kye", 3, fail="invalid round")
+        self.decision("split")
+        self.decision("escalation")
+        self.check()
+
+    def test_early_requested_blocker_is_terminal(self):
+        self.update(ask=True)
+        self.approve()
+        self.decision("escalation", "change")
+        self.spec.write_text("requested")
+        self.approve(2, proof="CHANGES\nblocker x.py:1 broken")
+        self.check(fail="drop")
+        self.dispatch("proof", 3, fail="drop")
+
+    def test_escalation_change_after_unanimous_third_round(self):
+        self.update(ask=True)
+        for n in (1, 2, 3):
+            self.spec.write_text(str(n))
+            self.approve(n)
+        self.decision("escalation", "change")
+        self.spec.write_text("requested")
+        self.dispatch("proof", fail="next round")
+        self.approve(4, proof="CHANGES\nblocker x.py:1 broken")
+        self.check(fail="drop")
+
+    def test_resolved_blocker_and_new_blocker_get_one_ruling(self):
+        self.approve(proof="CHANGES\nshould x.py:1 smaller")
+        self.save(self.dispatch("proof", 2), "CHANGES\nblocker x.py:2 missing check")
+        self.save(self.dispatch("proof", 3),
+                  "CHANGES\nnote resolved blocker x.py:2 missing check\nblocker x.py:3 wrong result")
+        self.save(self.dispatch("proof", "ruling"))
+        self.dispatch("proof", "ruling", fail="ruling")
+        self.check()
+
+    def test_last_blocker(self):
+        for n in (1, 2, 3):
+            self.spec.write_text(str(n))
+            self.approve(n, proof="CHANGES\nblocker x.py:1 broken" if n == 3 else "APPROVE")
+        self.decision("split", fail="split")
+        self.save(self.dispatch("proof", "ruling"), "CHANGES\nblocker x.py:1 broken")
+        self.check(fail="drop")
+
+    def test_ask_me_and_model_conflict(self):
+        self.init(ask=True, owner="GPT Sol")
+        self.dispatch("proof", fail="model")
+        self.decision("escalation", fail="proof")
+        self.save(self.dispatch("proof", model="hydrogen"))
+        for seat in list(SEATS)[1:]:
+            self.save(self.dispatch(seat))
+        self.check(fail="escalation")
+        self.decision("escalation")
+        self.check()
+        self.check(push=True, fail="issue")
+        self.spec.write_text("revise")
+        for seat in SEATS:
+            self.save(self.dispatch(seat, 2, "hydrogen" if seat == "proof" else None))
+        self.check(fail="escalation")
+
+    def test_edit_during_dispatch_and_retry(self):
+        header = self.dispatch("proof")
+        self.spec.write_text("changed during review")
+        self.save(header)
+        self.check(fail="proof")
+        self.dispatch("kye", 2)
+        self.dispatch("kye", 2, model="sonnet", fail="retry")
+        self.retry("kye", "opus")
+        header = self.retry("kye", "sonnet")
+        self.save(header)
+        self.check(fail="proof")
+
+    def test_khalil_can_name_a_substitute_model(self):
+        self.approve(minimalist="CHANGES\nshould x.py:1 smaller change")
+        self.dispatch("minimalist", 2)
+        self.retry("minimalist", "opus", fail="ask Khalil")
+        self.retry("minimalist", "opus", words=" ", fail="ask Khalil")
+        self.retry("minimalist", "astra", words="Use astra", fail="invalid model")
+        self.save(self.retry("minimalist", "opus", words="Use opus for that seat"))
+        self.assertIn("minimalist APPROVE (opus on Khalil's word, round 2)", self.check())
+        self.assertEqual(self.item()["runs"][-1]["substitute"], "Use opus for that seat")
+        for owner, model in (("Claude Haiku 4.5", "haiku"), ("opus5", "opus"), ("opus", "claudeopus"), ("sol", "gpt")):
+            with self.subTest(owner=owner, model=model):
+                self.init(owner=owner)
+                self.dispatch("portfolio")
+                self.retry("portfolio", model, words="Use it", fail="invalid model")
+
+    def test_sonnet_stands_in_when_neither_of_a_seats_models_can_run(self):
+        for seat, first, second in (("proof", "sol", "hydrogen"), ("minimalist", "hydrogen", "sol")):
+            self.dispatch(seat)
+            self.retry(seat, second, fail=f"{first} next")
+            self.retry(seat, first)
+            self.retry(seat, "sonnet", fail=f"{second} next")
+            self.retry(seat, second)
+            self.save(self.retry(seat, "sonnet"))
+        # A limit skips the second try, but not the fallback.
+        self.dispatch("kye")
+        self.retry("kye", "sonnet", unavailable=" ", fail="opus next")
+        self.save(self.retry("kye", "sonnet", unavailable="usage limit"))
+        self.save(self.dispatch("portfolio"))
+        line = self.check()
+        for seat in ("proof APPROVE (sonnet standing in, round 1)", "kye APPROVE (sonnet, round 1)",
+                     "minimalist APPROVE (sonnet standing in, round 1)"):
+            self.assertIn(seat, line)
+        runs = self.item()["runs"]
+        self.assertEqual([r["unavailable"] for r in runs if "unavailable" in r], ["usage limit"])
+
+    def test_a_seat_with_no_model_left_asks_khalil(self):
+        for owner, seat, models in (("sonnet", "proof", ("sol", "hydrogen")), ("sol", "proof", ("hydrogen", "sonnet")),
+                                    ("opus", "kye", ("sonnet",))):
+            with self.subTest(owner=owner, seat=seat):
+                self.init(owner=owner)
+                self.dispatch(seat, model=models[0])
+                for model in models[1:]:
+                    self.retry(seat, model, unavailable="not signed in")
+                self.retry(seat, owner, unavailable="not signed in", fail="no model left")
+
+    def test_a_split_cannot_skip_an_open_seat_in_the_last_round(self):
+        objection = "CHANGES\nshould x.py:1 smaller change"
+        self.approve(kye=objection, proof=objection)
+        for seat in ("kye", "proof"):
+            self.save(self.dispatch(seat, 2), objection)
+        self.save(self.dispatch("proof", 3), objection)
+        self.decision("split", fail="split")
+        self.save(self.dispatch("kye", 3))
+        self.decision("split", "drop")
+        self.check(fail="drop")
+
+    def test_after_three_rounds_a_new_escalation_starts_fresh(self):
+        for n in (1, 2, 3):
+            self.spec.write_text(str(n))
+            self.approve(n)
+        self.update(triggers=["size"])
+        self.spec.write_text("larger change")
+        self.approve()
+        self.check(fail="escalation")
+
+    def test_a_trigger_a_seat_names_needs_khalil_and_no_new_round(self):
+        blocker = "blocker x.py:1 broken"
+        self.approve(proof=f"CHANGES\n{blocker}\ntrigger security x.py:9 client sees a new error")
+        self.check(fail="proof")
+        self.decision("escalation", fail="proof")
+        self.save(self.dispatch("proof", 2), f"APPROVE\nnote resolved {blocker}")
+        self.assertIn("a seat named: security", self.status())
+        self.check(fail="escalation")
+        self.assertIsNone(self.item()["approved_at"])
+        self.decision("escalation")
+        self.check()
+        # It still counts after the spec changes.
+        self.spec.write_text("changed")
+        self.approve()
+        self.check(fail="escalation")
+
+    def test_a_trigger_line_is_not_a_finding(self):
+        header = self.dispatch("proof")
+        for line in ("trigger", "trigger speed x.py:1", "trigger size over the limit"):
+            self.save(header, "APPROVE\n" + line, fail="trigger needs")
+        self.save(header, "CHANGES\ntrigger size `git diff --stat`", fail="invalid findings")
+        self.save(header, "APPROVE\ntrigger size `git diff --stat`")
+
+    def test_question_must_show_revision(self):
+        self.approve()
+        self.ask(council.decide, "issue", "approve", self.draft.read_text(), "yes", fail="revision")
+        for answer in ("", " ", None):
+            self.ask(council.decide, "issue", "approve", self.status() + self.draft.read_text(), answer, fail="his answer")
+
+    def test_requested_revision_drops_a_blocker_or_returns_a_split(self):
+        objection = "CHANGES\nshould x.py:1 smaller"
+        self.approve(proof=objection)
+        for n in (2, 3):
+            self.save(self.dispatch("proof", n), objection)
+        self.decision("split", "change")
+        self.spec.write_text("first request")
+        self.approve(4, proof=objection)
+        self.check(fail="proof")
+        self.decision("split", "change")
+        self.spec.write_text("second request")
+        self.approve(5, kye="CHANGES\nblocker x.py:2 broken")
+        self.decision("split", fail="split")
+        self.check(fail="drop")
+
+    def test_cannot_create_a_verdict_or_cite_an_unsupported_claim(self):
+        self.save("no dispatch", fail="dispatch")
+        header = self.dispatch("portfolio")
+        self.save(header, "CHANGES\nshould duplicate", fail="command")
+        self.save(header, "CHANGES", fail="findings")
+
+    def test_only_a_matching_approved_record_may_publish(self):
+        prs = [dict(id="framework", repo="kyegomez/swarms", head="Kpeguero16:fix", base="master")]
+        self.ask(council.may_publish, "framework", prs, fail="proof missing approval")
+        self.approve()
+        self.ask(council.may_publish, "framework", prs, fail="missing recorded issue")
+        for issue, security, refusal in (("security", True, None), ("security", False, "security exemption mismatch"),
+                                         ("7", True, None), ("7", False, None)):
+            with self.subTest(issue=issue, security=security):
+                self.init(issue=issue)
+                self.approve()
+                permit = self.ask(council.may_publish, "framework", prs, security, fail=refusal)
+                if not refusal:
+                    self.assertEqual((permit.legacy, permit.number), (False, 7 if issue == "7" else None))
+                    self.assertEqual(permit.approved_at, self.item()["approved_at"])
+        self.ask(council.may_publish, "api", prs, fail="item target mismatch")
+        self.init()
+        self.approve()
+        self.set_item(dict(self.item(), number=7))  # a new issue's number never excuses the mark
+        self.ask(council.may_publish, "framework", prs, True, fail="security exemption mismatch")
+        self.init(issue="7", repo="docs")
+        self.approve()
+        self.ask(council.may_publish, "framework", prs, fail="code repo's issue")
+
+    def test_a_legacy_mark_covers_only_its_own_prs(self):
+        prs = [dict(id="framework", repo="kyegomez/swarms", head="Kpeguero16:fix", base="master")]
+        self.ask(council.mark_legacy, "framework", prs, fail="already has an item")
+        self.assertIsNone(council.legacy_pr(self.task))
+        # A manifest Khalil approved before the council existed.
+        (self.task / "item.json").unlink()
+        self.assertIsNone(council.legacy_pr(self.task))
+        self.ask(council.mark_legacy, "framework", prs)
+        self.assertEqual(self.ask(council.may_publish, "framework", prs), (True, None, None))
+        self.ask(council.may_publish, "framework", [dict(prs[0], head="Kpeguero16:other")], fail="approved manifest PRs")
+        self.assertIsNone(council.legacy_pr(self.task))
+        self.check(fail="legacy PR only")
+        # One existing PR, judged against what GitHub holds for it.
+        (self.task / "item.json").unlink()
+        mark = dict(repo="kyegomez/swarms", number=42)
+        self.ask(council.mark_legacy, "framework", [mark])
+        self.assertEqual(council.legacy_pr(self.task), mark)
+        self.assertTrue(self.ask(council.may_publish, "framework", prs, posted=dict(number=42, state="OPEN")).legacy)
+        docs = [dict(prs[0], repo="kyegomez/swarms-framework-docs")]
+        for posted, these in ((None, prs), (dict(number=41, state="OPEN"), prs), (dict(number=42, state="CLOSED"), prs),
+                              (dict(number=42, state="OPEN"), docs), (dict(number=42, state="OPEN"), prs * 2)):
+            self.ask(council.may_publish, "framework", these, posted=posted, fail="only the existing PR")
+        self.init(issue="8")  # a rework replaces the mark
+        self.check(fail="proof")
+
+    def test_pending_seats_are_the_newest_revisions_open_dispatches(self):
+        self.assertEqual(council.pending_seats(self.task), [])
+        self.assertEqual(council.source(self.task), "lead")
+        header = self.dispatch("proof")
+        self.dispatch("kye")
+        self.assertEqual(council.pending_seats(self.task), [("proof", "sol"), ("kye", "opus")])
+        self.save(header)
+        self.retry("kye", "opus")
+        self.retry("kye", "sonnet")
+        self.assertEqual(council.pending_seats(self.task), [("kye", "sonnet")])
+        self.spec.write_text("a spec edit replaces the round")
+        self.dispatch("minimalist", 2)
+        self.assertEqual(council.pending_seats(self.task), [("minimalist", "hydrogen")])
+
+    def test_an_issue_opens_only_from_the_approved_draft(self):
+        self.ask(council.issue_to_open, "code", self.draft, fail="proof missing approval")
+        self.approve()
+        self.ask(council.issue_to_open, "code", self.draft, fail="missing issue approval")
+        self.decision("issue")
+        self.ask(council.issue_to_open, "docs", self.draft, fail="no new issue in this repo")
+        self.ask(council.issue_to_open, "code", self.task / "none.md", fail="missing")
+        text, revision = self.ask(council.issue_to_open, "code", self.draft)
+        self.assertEqual(text, self.draft.read_text())
+        self.assertIn(f"Issue {revision}", self.status())
+        self.draft.write_text(text + "edited")
+        self.ask(council.issue_to_open, "code", self.draft, fail="missing issue approval")
+        self.ask(council.record_issue, 9, revision)
+        self.assertEqual((self.item()["number"], self.item()["opened"]), (9, revision))
+        self.ask(council.issue_to_open, "code", self.draft, fail="no new issue in this repo")
+        self.assertEqual(self.ask(council.may_publish, "framework", []).number, 9)
+        self.spec.write_text("Issue: #9\nFix lookup")  # naming the new issue leaves the direction revision alone
+        self.assertEqual(self.ask(council.may_publish, "framework", []).number, 9)
+
+    def test_commits_written_before_direction_passed_are_early(self):
+        commits = [dict(sha=sha, commit=dict(author=dict(date=date)))
+                   for sha, date in (("a", "2026-12-23T20:04:00Z"), ("b", "2026-12-23T20:12:00Z"), ("c", "2026-12-23T20:30:00Z"))]
+        self.assertEqual(council.early_commits("2026-12-23T20:12:00+00:00", commits), ["a"])
+        self.assertEqual(council.early_commits(None, commits), [])  # a record from before the time was kept
+
+
+class CouncilCli(Record):
+    """The commands that reach the record, with gh faked."""
+
+    def setUp(self):
+        super().setUp()
         fake = patch.object(swarms, "gh")
         self.gh = fake.start()
         self.addCleanup(fake.stop)
-        self.init()
 
     def cli(self, *args, fail=None):
         with redirect_stdout(io.StringIO()) as out:
@@ -44,169 +475,6 @@ class Council(unittest.TestCase):
     def council(self, action, *args, **kwargs):
         return self.cli("council", action, self.task, *args, **kwargs)
 
-    def init(self, *args, issue="new", owner="astra"):
-        self.council("init", "--source", "lead", "--owner", owner, "--issue", issue, *args)
-
-    def dispatch(self, seat, number=1, model=None, **kwargs):
-        return self.council("dispatch", seat, number, model or SEATS[seat], **kwargs)
-
-    def save(self, header, verdict="APPROVE", **kwargs):
-        reply = self.task / "reply"
-        reply.write_text(header + "\n" + verdict)
-        return self.council("save", reply, **kwargs)
-
-    def approve(self, number=1, **votes):
-        for seat in SEATS:
-            self.save(self.dispatch(seat, number), votes.get(seat, "APPROVE"))
-
-    def test_blank_lines_in_verdict_survive_save(self):
-        header = self.dispatch("proof")
-        verdict = "\nCHANGES\n  \nshould lookup.py:4 check input\n"
-        self.save(header, verdict)
-        run = json.loads((self.task / "item.json").read_text())["runs"][-1]
-        self.assertEqual(run["verdict"], "CHANGES")
-        self.assertEqual(run["reply"], header + "\n" + verdict)
-
-    def test_current_dispatch_required(self):
-        header = self.dispatch("proof", model="hydrogen")
-        self.save(header.replace(self.task.name, "another"), fail="dispatch")
-        self.save(header.replace(header.split()[-1], "abcd"), fail="dispatch")
-        self.save(header, "CHANGES\nnit lookup.py:4 typo")
-        self.save(header, fail="dispatch")
-        self.council("check", fail="kye")
-        for seat in list(SEATS)[1:]:
-            self.save(self.dispatch(seat))
-        self.assertIn("hydrogen", self.council("check"))
-        self.spec.write_text("Changed")
-        self.council("check", fail="proof")
-        self.approve(2)
-        self.council("check")
-
-    def decision(self, kind, result="approve", fail=None):
-        q = self.task / "question"
-        q.write_text(self.council("status") + "\n" + self.draft.read_text(encoding="utf-8"), encoding="utf-8")
-        self.council("decide", kind, result, "--question", q, "--answer", "My reply", fail=fail)
-
-    def test_split_and_escalation_are_independent(self):
-        self.council("update", "--trigger", "dependency")
-        self.dispatch("proof", model="astra", fail="model")
-        self.dispatch("proof", model="opus", fail="model")
-        self.decision("split", fail="split")
-        objection = "CHANGES\nshould x.py:1 use helper"
-        self.approve(kye=objection)
-        self.council("check", fail="kye")
-        self.decision("split", fail="split")
-        for n in (2, 3):
-            self.save(self.dispatch("kye", n), objection)
-        self.decision("split")
-        self.council("check", fail="escalation")
-        self.decision("escalation")
-        self.council("check")
-        self.spec.write_text("another change")
-        self.council("check", fail="proof")
-
-    def test_the_first_approval_time_is_kept(self):
-        def approved_at():
-            return swarms.council.load(self.task).get("approved_at", "no key")
-
-        def set_item(**fields):
-            swarms.council.write(self.task, dict(swarms.council.load(self.task), **fields))
-
-        self.council("update", "--ask-me")
-        self.approve()
-        self.assertIsNone(approved_at())  # the seats agree, but Khalil hasn't answered
-        self.decision("escalation")
-        self.assertRegex(approved_at(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
-        # A trigger found while coding goes back to the council and keeps the first time.
-        first = "2026-01-02T03:04:05+00:00"
-        set_item(approved_at=first)
-        self.council("check")
-        self.council("update", "--trigger", "size")
-        self.spec.write_text("larger change")
-        self.approve()
-        self.decision("escalation")
-        self.council("check")
-        self.assertEqual(approved_at(), first)
-        # An item saved before the time was recorded never gets a late one.
-        item = swarms.council.load(self.task)
-        del item["approved_at"]
-        swarms.council.write(self.task, item)
-        self.council("check")
-        self.spec.write_text("changed again")
-        self.approve()
-        self.decision("escalation")
-        self.council("check")
-        self.assertEqual(approved_at(), "no key")
-
-    def test_requested_round(self):
-        objection = "CHANGES\nshould x.py:1 use helper"
-        self.approve(proof=objection)
-        for n in (2, 3):
-            self.save(self.dispatch("proof", n), objection)
-        self.decision("split", "change")
-        self.council("check", fail="change")
-        self.spec.write_text("revision")
-        self.approve(4)
-        self.council("check")
-
-    def test_upheld_blocker_ends_review_even_after_an_edit(self):
-        blocker = "CHANGES\nblocker x.py:1 broken"
-        self.approve(proof=blocker)
-        self.save(self.dispatch("proof", 2), blocker)
-        self.dispatch("proof", 3, fail="drop")
-        self.spec.write_text("changed")
-        self.dispatch("kye", 3, fail="drop")
-        self.council("check", fail="drop")
-
-    def test_escalation_change_gets_one_full_round(self):
-        self.council("update", "--ask-me")
-        self.approve()
-        self.decision("escalation", "change")
-        self.spec.write_text("requested")
-        self.dispatch("proof", fail="next round")
-        self.approve(2, kye="CHANGES\nshould x.py:1 smaller")
-        self.dispatch("kye", 3, fail="invalid round")
-        self.decision("split")
-        self.decision("escalation")
-        self.council("check")
-
-    def test_early_requested_blocker_is_terminal(self):
-        self.council("update", "--ask-me")
-        self.approve()
-        self.decision("escalation", "change")
-        self.spec.write_text("requested")
-        self.approve(2, proof="CHANGES\nblocker x.py:1 broken")
-        self.council("check", fail="drop")
-        self.dispatch("proof", 3, fail="drop")
-
-    def test_escalation_change_after_unanimous_third_round(self):
-        self.council("update", "--ask-me")
-        for n in (1, 2, 3):
-            self.spec.write_text(str(n))
-            self.approve(n)
-        self.decision("escalation", "change")
-        self.spec.write_text("requested")
-        self.dispatch("proof", fail="next round")
-        self.approve(4, proof="CHANGES\nblocker x.py:1 broken")
-        self.council("check", fail="drop")
-
-    def test_resolved_blocker_and_new_blocker_get_one_ruling(self):
-        self.approve(proof="CHANGES\nshould x.py:1 smaller")
-        self.save(self.dispatch("proof", 2), "CHANGES\nblocker x.py:2 missing check")
-        self.save(self.dispatch("proof", 3),
-                  "CHANGES\nnote resolved blocker x.py:2 missing check\nblocker x.py:3 wrong result")
-        self.save(self.dispatch("proof", "ruling"))
-        self.dispatch("proof", "ruling", fail="ruling")
-        self.council("check")
-
-    def test_last_blocker(self):
-        for n in (1, 2, 3):
-            self.spec.write_text(str(n))
-            self.approve(n, proof="CHANGES\nblocker x.py:1 broken" if n == 3 else "APPROVE")
-        self.decision("split", fail="split")
-        self.save(self.dispatch("proof", "ruling"), "CHANGES\nblocker x.py:1 broken")
-        self.council("check", fail="drop")
-
     def test_managed_records_sync_before_reads_and_after_writes(self):
         record = self.task / "item.json"
         with (patch.object(swarms, "tasks_dir", return_value=self.task),
@@ -217,12 +485,12 @@ class Council(unittest.TestCase):
             self.council("status")
             pull.assert_called_once()
             push.assert_not_called()
-            self.dispatch("proof")
+            self.council("dispatch", "proof", 1, "sol")
             self.assertEqual(pull.call_count, 2)
             commit.assert_called_once()
             push.assert_called_once_with(self.task)
             self.assertIn("proof", record.read_text())
-            self.dispatch("proof", fail="pending")
+            self.council("dispatch", "proof", 1, "sol", fail="pending")
             push.assert_called_once()
             for action in ("approve", "check", "post"):
                 pull.reset_mock()
@@ -232,7 +500,7 @@ class Council(unittest.TestCase):
     def test_private_folder_skips_tasks_sync(self):
         with patch.object(swarms, "tasks_pull") as pull, patch.object(swarms, "tasks_write") as write:
             self.council("status")
-            self.dispatch("proof")
+            self.council("dispatch", "proof", 1, "sol")
             pull.assert_not_called()
             write.assert_not_called()
 
@@ -242,7 +510,7 @@ class Council(unittest.TestCase):
         self.cli("open-issue", self.draft, fail="approval")
         self.decision("issue")
         self.draft.write_text(self.draft.read_text(encoding="utf-8").replace("Broken", "Fails"), encoding="utf-8")
-        self.council("check")
+        self.check()
         self.cli("open-issue", self.draft, fail="approval")
         self.gh.assert_not_called()
         self.decision("issue")
@@ -262,7 +530,7 @@ class Council(unittest.TestCase):
             commit.assert_called_once()
             push.assert_called_once_with(self.task)
         self.spec.write_text("Issue: #9\nFix lookup")
-        self.council("check", "--push")
+        self.check(push=True)
         self.cli("open-issue", self.draft, fail="new issue")
         self.assertTrue(all(call.args[1] == "list" for call in self.gh.call_args_list))
 
@@ -278,184 +546,56 @@ class Council(unittest.TestCase):
             self.council("legacy", 11, fail="my open PR")
         self.gh.return_value = dict(state="OPEN", author={"login": "Kpeguero16"})
         self.council("legacy", 11)
-        self.init(issue="8")
-        self.council("check", fail="proof")
+        self.council("init", "--source", "lead", "--owner", "astra", "--issue", "8")  # a rework replaces the mark
+        self.check(fail="proof")
 
     def test_existing_and_security_do_not_open_issues(self):
         for mode in ("security", "4"):
-            (self.task / "item.json").unlink()
             self.init(issue=mode)
             self.cli("open-issue", self.draft, fail="new issue")
         self.gh.assert_not_called()
 
-    def test_ask_me_and_model_conflict(self):
-        (self.task / "item.json").unlink()
-        self.init("--ask-me", owner="GPT Sol")
-        self.dispatch("proof", fail="model")
-        self.decision("escalation", fail="proof")
-        self.save(self.dispatch("proof", model="hydrogen"))
-        for seat in list(SEATS)[1:]:
-            self.save(self.dispatch(seat))
-        self.council("check", fail="escalation")
-        self.decision("escalation")
-        self.council("check")
-        self.council("check", "--push", fail="issue")
-        self.spec.write_text("revise")
-        for seat in SEATS:
-            self.save(self.dispatch(seat, 2, "hydrogen" if seat == "proof" else None))
-        self.council("check", fail="escalation")
-
-    def test_edit_during_dispatch_and_retry(self):
-        header = self.dispatch("proof")
-        self.spec.write_text("changed during review")
-        self.save(header)
-        self.council("check", fail="proof")
-        self.dispatch("kye", 2)
-        self.dispatch("kye", 2, model="sonnet", fail="retry")
-        self.council("retry", "kye", "opus")
-        header = self.council("retry", "kye", "sonnet")
-        self.save(header)
-        self.council("check", fail="proof")
-
-    def test_khalil_can_name_a_substitute_model(self):
-        self.approve(minimalist="CHANGES\nshould x.py:1 smaller change")
-        self.dispatch("minimalist", 2)
-        self.council("retry", "minimalist", "opus", fail="ask Khalil")
-        self.council("retry", "minimalist", "opus", "--answer", " ", fail="ask Khalil")
-        self.council("retry", "minimalist", "astra", "--answer", "Use astra", fail="invalid model")
-        self.save(self.council("retry", "minimalist", "opus", "--answer", "Use opus for that seat"))
-        self.assertIn("minimalist APPROVE (opus on Khalil's word, round 2)", self.council("check"))
-        self.assertEqual(swarms.council.load(self.task)["runs"][-1]["substitute"], "Use opus for that seat")
-        for owner, model in (("Claude Haiku 4.5", "haiku"), ("opus5", "opus"), ("opus", "claudeopus"), ("sol", "gpt")):
-            with self.subTest(owner=owner, model=model):
-                (self.task / "item.json").unlink()
-                self.init(owner=owner)
-                self.dispatch("portfolio")
-                self.council("retry", "portfolio", model, "--answer", "Use it", fail="invalid model")
-
-    def test_sonnet_stands_in_when_neither_of_a_seats_models_can_run(self):
-        for seat, first, second in (("proof", "sol", "hydrogen"), ("minimalist", "hydrogen", "sol")):
-            self.dispatch(seat)
-            self.council("retry", seat, second, fail=f"{first} next")
-            self.council("retry", seat, first)
-            self.council("retry", seat, "sonnet", fail=f"{second} next")
-            self.council("retry", seat, second)
-            self.save(self.council("retry", seat, "sonnet"))
-        # A limit skips the second try, but not the fallback.
-        self.dispatch("kye")
-        self.council("retry", "kye", "sonnet", "--unavailable", " ", fail="opus next")
-        self.save(self.council("retry", "kye", "sonnet", "--unavailable", "usage limit"))
-        self.save(self.dispatch("portfolio"))
-        line = self.council("check")
-        for seat in ("proof APPROVE (sonnet standing in, round 1)", "kye APPROVE (sonnet, round 1)",
-                     "minimalist APPROVE (sonnet standing in, round 1)"):
-            self.assertIn(seat, line)
-        runs = swarms.council.load(self.task)["runs"]
-        self.assertEqual([r["unavailable"] for r in runs if "unavailable" in r], ["usage limit"])
-
-    def test_a_seat_with_no_model_left_asks_khalil(self):
-        for owner, seat, models in (("sonnet", "proof", ("sol", "hydrogen")), ("sol", "proof", ("hydrogen", "sonnet")),
-                                    ("opus", "kye", ("sonnet",))):
-            with self.subTest(owner=owner, seat=seat):
-                (self.task / "item.json").unlink()
-                self.init(owner=owner)
-                self.dispatch(seat, model=models[0])
-                for model in models[1:]:
-                    self.council("retry", seat, model, "--unavailable", "not signed in")
-                self.council("retry", seat, owner, "--unavailable", "not signed in", fail="no model left")
-
-    def test_a_split_cannot_skip_an_open_seat_in_the_last_round(self):
-        objection = "CHANGES\nshould x.py:1 smaller change"
-        self.approve(kye=objection, proof=objection)
-        for seat in ("kye", "proof"):
-            self.save(self.dispatch(seat, 2), objection)
-        self.save(self.dispatch("proof", 3), objection)
-        self.decision("split", fail="split")
-        self.save(self.dispatch("kye", 3))
-        self.decision("split", "drop")
-        self.council("check", fail="drop")
-
-    def test_after_three_rounds_a_new_escalation_starts_fresh(self):
-        for n in (1, 2, 3):
-            self.spec.write_text(str(n))
-            self.approve(n)
-        self.council("update", "--trigger", "size")
-        self.spec.write_text("larger change")
-        self.approve()
-        self.council("check", fail="escalation")
-
     def test_a_security_pr_passes_with_an_exemption_or_an_issue_that_was_already_public(self):
         body = self.task / "pr_body.md"
-        pr = dict(id="framework", repo="kyegomez/swarms", title="pr_title.txt", body="pr_body.md", relabel_body=None)
+        pr = dict(id="framework", repo="kyegomez/swarms", head="Kpeguero16:fix", base="master",
+                  title="pr_title.txt", body="pr_body.md", relabel_body=None)
         t = swarms.TARGETS["framework"]
         self.gh.return_value = {"state": "open"}
-        for issue, security, passes in (("security", True, True), ("security", False, False), ("7", True, True),
-                                        ("7", False, True), ("new", True, False)):
+        for issue, security in (("security", True), ("7", True), ("7", False)):
             with self.subTest(issue=issue, security=security):
-                (self.task / "item.json").unlink()
                 self.init(issue=issue)
                 self.approve()
-                if issue == "new":
-                    item = json.loads((self.task / "item.json").read_text())
-                    (self.task / "item.json").write_text(json.dumps(dict(item, number=7)))
                 m = dict(security=security, prs=[pr])
-                if not passes:
-                    with self.assertRaisesRegex(SystemExit, "security exemption mismatch"):
-                        swarms.publication_item(t, self.task, m)
-                    continue
-                recorded = swarms.publication_item(t, self.task, m).get("number")
+                recorded = swarms.direction_permit(t, self.task, m).number
                 body.write_text("Closes #8\n")
                 fails = [line for line in swarms.issue_checks(t, self.task, m, recorded) if line.startswith("FAIL")]
                 self.assertEqual(bool(fails), issue == "7", fails)
                 body.write_text("Closes #7\n")
                 self.assertFalse([line for line in swarms.issue_checks(t, self.task, m, recorded) if line.startswith("FAIL")])
 
-    def test_a_trigger_a_seat_names_needs_khalil_and_no_new_round(self):
-        blocker = "blocker x.py:1 broken"
-        self.approve(proof=f"CHANGES\n{blocker}\ntrigger security x.py:9 client sees a new error")
-        self.council("check", fail="proof")
-        self.decision("escalation", fail="proof")
-        self.save(self.dispatch("proof", 2), f"APPROVE\nnote resolved {blocker}")
-        self.assertIn("a seat named: security", self.council("status"))
+    def test_every_action_reaches_the_record(self):
+        self.council("init", "--source", "lead", "--owner", "astra", "--issue", "new", fail="already exists")
+        (self.task / "item.json").unlink()
+        self.council("init", "--source", "lead", "--owner", "astra", "--issue", "new", "--ask-me")
+        self.council("init", fail="--source --owner --issue")
+        self.council("update", "--trigger", "size", "--changes", "smaller")
+        self.council("dispatch", "proof", fail="seat round model")
+        for seat, model in SEATS.items():
+            header = self.council("dispatch", seat, 1, model)
+            if seat == "proof":
+                header = self.council("retry", seat, "hydrogen", "--unavailable", "usage limit")
+            reply = self.task / "reply"
+            reply.write_text(header + "\nAPPROVE")
+            self.council("save", reply)
+        self.council("save", self.task / "none", fail="missing")
         self.council("check", fail="escalation")
-        self.assertIsNone(swarms.council.load(self.task)["approved_at"])
-        self.decision("escalation")
-        self.council("check")
-        # It still counts after the spec changes.
-        self.spec.write_text("changed")
-        self.approve()
-        self.council("check", fail="escalation")
-
-    def test_a_trigger_line_is_not_a_finding(self):
-        header = self.dispatch("proof")
-        for line in ("trigger", "trigger speed x.py:1", "trigger size over the limit"):
-            self.save(header, "APPROVE\n" + line, fail="trigger needs")
-        self.save(header, "CHANGES\ntrigger size `git diff --stat`", fail="invalid findings")
-        self.save(header, "APPROVE\ntrigger size `git diff --stat`")
-
-    def test_question_must_show_revision(self):
-        self.approve()
-        q = self.task / "question"
-        q.write_text(self.draft.read_text())
-        self.council("decide", "issue", "approve", "--question", q, "--answer", "yes", fail="revision")
-
-    def test_requested_revision_drops_a_blocker_or_returns_a_split(self):
-        objection = "CHANGES\nshould x.py:1 smaller"
-        self.approve(proof=objection)
-        for n in (2, 3):
-            self.save(self.dispatch("proof", n), objection)
-        self.decision("split", "change")
-        self.spec.write_text("first request")
-        self.approve(4, proof=objection)
-        self.council("check", fail="proof")
-        self.decision("split", "change")
-        self.spec.write_text("second request")
-        self.approve(5, kye="CHANGES\nblocker x.py:2 broken")
-        self.decision("split", fail="split")
-        self.council("check", fail="drop")
-
-    def test_cannot_create_a_verdict_or_cite_an_unsupported_claim(self):
-        self.save("no dispatch", fail="dispatch")
-        header = self.dispatch("portfolio")
-        self.save(header, "CHANGES\nshould duplicate", fail="command")
-        self.save(header, "CHANGES", fail="findings")
+        question = self.task / "question"
+        question.write_text(self.council("status"))
+        self.council("decide", "escalation", "approve", "--question", question, fail="--question --answer")
+        self.council("decide", "escalation", "approve", "--question", question, "--answer", "Yes")
+        self.assertIn("Changes: smaller", self.council("check"))
+        with self.assertRaisesRegex(SystemExit, "target mismatch"):
+            swarms.main(["council", "status", str(self.task), "--target", "api"])
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as said:  # both migrations are finished
+            swarms.main(["council", "migrate", str(self.task)])
+        self.assertIn("invalid choice", said.getvalue())

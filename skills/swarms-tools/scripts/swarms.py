@@ -15,7 +15,6 @@ import concurrent.futures as cf
 import contextlib
 import datetime as dt
 import difflib
-import hashlib
 import io
 import json
 import os
@@ -48,10 +47,11 @@ sys.path.insert(0, str(SCRIPT_DIR))
 try:
     import target
     import council
+    import text_gate
     TARGETS = target.load()
 except ImportError as e:
-    raise SystemExit(f"FAIL swarms.py can't import target.py from {SCRIPT_DIR} ({e}); it reads swarms/profiles/ "
-                     "of the skills clone. Install the skills as links to the clone, not copies.")
+    raise SystemExit(f"FAIL swarms.py can't import target.py, council.py or text_gate.py from {SCRIPT_DIR} ({e}); "
+                     "it reads swarms/profiles/ of the skills clone. Install the skills as links to the clone, not copies.")
 except target.ProfileError as e:
     raise SystemExit(f"FAIL {e}")
 import models  # noqa: E402
@@ -2961,73 +2961,10 @@ def body_edit_args(repo: str, url: str, body_file: Path) -> list[str]:
 
 
 def load_manifest(task: Path, t: Target, typed: bool = False) -> tuple[dict, Target]:
-    """publish.json with its defaults filled, and its target. The target init recorded, and Khalil approved with
+    """The Text gate record's manifest and its target. The target init recorded, and Khalil approved with
     the text, wins over the command's t; a --target typed that names another fails."""
-    path = task / "publish.json"
-    if not path.exists():
-        raise SystemExit(f"FAIL no publish.json in {task}")
-    m = json.loads(path.read_text(encoding="utf-8"))
-    t = recorded_target(m.get("target"), t, typed, path)
-    ids = []
-    for pr in m.get("prs") or []:
-        for key in ("id", "repo", "head", "sha", "title", "body"):
-            if not pr.get(key):
-                raise SystemExit(f"FAIL publish.json: a PR is missing '{key}'")
-        if ":" not in pr["head"]:
-            raise SystemExit(f"FAIL publish.json: head must be owner:branch, got {pr['head']}")
-        side = t.side(pr["repo"])
-        pr.setdefault("base", side.base if side else "main")
-        pr.setdefault("label", side is t.code and bool(t.ai_label))  # wait for the labeler's AI label
-        pr.setdefault("labels", [])  # set at create when the target's labels.mode is at-create
-        pr.setdefault("drift", "fail")
-        ids.append(pr["id"])
-    if not ids or len(ids) != len(set(ids)):
-        raise SystemExit("FAIL publish.json needs at least one PR, with unique ids")
-    return m, t
-
-
-GATE_QUESTION = "text-gate.md"  # the text gate question, as Khalil saw it
-
-
-def approved_files(m: dict) -> list[str]:
-    files = ["publish.json"]  # where it posts and how it's announced are part of what Khalil approved
-    for pr in m["prs"]:
-        files += [pr["title"], pr["body"]] + ([pr["relabel_body"]] if pr.get("relabel_body") else [])
-    if m.get("approval"):
-        files.append(GATE_QUESTION)
-    return list(dict.fromkeys(files))
-
-
-def khalils_answer(question_file: str | None, texts: dict[str, str], answer: str | None) -> tuple[str, str]:
-    """The question Khalil saw and his reply, word for word. Refuses a question that doesn't show every
-    text in full, ignoring whitespace, or an empty reply: only Khalil approves what goes public."""
-    question = Path(question_file).read_text(encoding="utf-8") if question_file and Path(question_file).is_file() else ""
-    flat = lambda text: " ".join(text.split())
-    unseen = [name for name, text in texts.items() if flat(text) not in flat(question)]
-    if unseen:
-        raise SystemExit(f"FAIL the --question file doesn't show {', '.join(unseen)} in full; "
-                         "the question Khalil answers must show every text it approves")
-    if not clean_cell(answer):
-        raise SystemExit("FAIL --answer must hold Khalil's reply to that question, word for word")
-    return question, clean_cell(answer)
-
-
-def texts(pr: dict) -> list[str]:
-    """Every file that can end up on GitHub for this PR: title, body, and the relabel body."""
-    return [pr["title"], pr["body"]] + ([pr["relabel_body"]] if pr.get("relabel_body") else [])
-
-
-def sha256(path: Path) -> str:
-    """The hash of a text file with LF endings, so git's CRLF checkout on Windows doesn't change it."""
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-
-
-def same_text(path: Path, want: str) -> bool:
-    """Whether want is the file's hash. Approvals saved before sha256 ignored line endings hold the hash of the
-    raw bytes, which were LF, CRLF or a mix."""
-    raw = path.read_bytes()
-    crlf = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-    return want in (sha256(path), hashlib.sha256(crlf).hexdigest(), hashlib.sha256(raw).hexdigest())
+    t = recorded_target(text_gate.target_name(task), t, typed, task / text_gate.MANIFEST)
+    return text_gate.load(task, t), t
 
 
 def render(text: str, posted: dict[str, dict], pending: str = "(linked in a moment)") -> str:
@@ -3150,7 +3087,7 @@ def docs_checks(t: Target, task: Path, m: dict) -> list[str]:
                      "`[SECURITY]` title, which takes the security label, so reviewers see why it has no docs PR")
     for pr in m["prs"]:
         if pr["repo"] == t.code.repo:
-            for name in texts(pr)[1:]:
+            for name in text_gate.texts(pr)[1:]:
                 problem = sections_problem(t, read(name))
                 lines.append(f"FAIL [{pr['id']}] {name} {problem}" if problem
                              else f"PASS [{pr['id']}] {name} follows the PR template")
@@ -3179,7 +3116,7 @@ def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) ->
 
     code = t.code.repo
     for pr in (p for p in m["prs"] if p["repo"] == code):
-        for name in texts(pr)[1:]:
+        for name in text_gate.texts(pr)[1:]:
             body = strip_code(read(name))
             found = issue_ref(t, body)
             where = f" in its first {t.issue_link_lines} lines" if t.issue_link_lines else ""
@@ -3212,7 +3149,7 @@ def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) ->
         except GhError as e:
             lines.append(f"FAIL could not read issue #{number}: {e}")
         for pr in (p for p in m["prs"] if p["repo"] != code and not t.docs_linked):  # a linked one names its code PR
-            for name in texts(pr)[1:]:
+            for name in text_gate.texts(pr)[1:]:
                 refs = re.findall(rf"(?<![\w.-]){re.escape(code)}(?:#|/issues/)(\d+)\b", read(name), re.I)
                 if str(number) not in refs:
                     lines.append(f"FAIL [{pr['id']}] {name} doesn't name {code}#{number}")
@@ -3223,14 +3160,14 @@ def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) ->
 
 def upstream_checks(t: Target, task: Path, m: dict) -> list[str]:
     """Upstream guidance is what it was when Khalil approved the text, so he approved it with the current rules in view."""
-    if not m.get("approval"):
+    seen = text_gate.upstream(m)
+    if seen is None:
         return []
-    seen = m["approval"].get("upstream")
     if not seen:  # approvals from before the rules watch, scheduled publishes included
         return [f"FAIL the approval doesn't record which upstream guidance Khalil saw. To approve again: run `python3 "
-                f"swarms.py rules --target {t.name}`, add its output to the end of {task / GATE_QUESTION}, ask "
+                f"swarms.py rules --target {t.name}`, add its output to the end of {task / text_gate.GATE_QUESTION}, ask "
                 f"Khalil that question again, then run `python3 swarms.py publish approve {task} --question "
-                f"{task / GATE_QUESTION} --answer <his reply, word for word>`"]
+                f"{task / text_gate.GATE_QUESTION} --answer <his reply, word for word>`"]
     lines = []
     for repo, sha in seen.items():
         _, block = TARGETS.owning(repo)
@@ -3262,8 +3199,8 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
         say("PASS" if login in owners else "FAIL", f"gh logged in as {login}")
     except GhError as e:
         say("FAIL", f"gh auth: {e}")
-    approved = task / "approved.sha256"
-    approved_at = dt.datetime.fromtimestamp(approved.stat().st_mtime, dt.timezone.utc) if approved.exists() else now_utc()
+    text_approved = text_gate.approved_at(task)
+    approved_at = text_approved or now_utc()
     ids = {pr["id"] for pr in m["prs"]}
     order = [pr["id"] for pr in m["prs"]]
     for i, pr in enumerate(m["prs"]):
@@ -3273,25 +3210,26 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             say("FAIL", f"[{pr['id']}] {pr['title']} names {', '.join(later)}, which posts after it; "
                         "titles aren't edited after posting, so reorder publish.json")
     for pr in m["prs"]:
-        for name in texts(pr):
+        for name in text_gate.texts(pr):
             text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
             unknown = sorted({ref for ref, _ in REF.findall(text)} - ids)
             if unknown:
                 say("FAIL", f"[{pr['id']}] {name} names unknown PR ids: {', '.join(unknown)}")
-    if not approved.exists():
+    if not text_approved:
         say("FAIL", "no approved.sha256: run `publish approve` after Khalil approves the text")
     else:
-        bad = approval_changes(task, m)
+        bad = text_gate.changes(task, m)
         say("FAIL" if bad else "PASS", f"approved text changed or missing: {', '.join(bad)}" if bad else "approved text and publish.json unchanged")
-    if not (m.get("approval") or {}).get("answer"):  # only Khalil approves PR text; Sol's APPROVE is not an answer
+    if not text_gate.answered(m):  # only Khalil approves PR text; Sol's APPROVE is not an answer
         say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
                     "`publish approve --question <file> --answer <his reply>`")
     lines += upstream_checks(t, task, m)
-    item = {}
+    direction_approved = None
     try:
-        item = publication_item(t, task, m)
-        if "legacy" not in item:
-            lines += issue_checks(t, task, m, item.get("number"))
+        permit = direction_permit(t, task, m)
+        direction_approved = permit.approved_at
+        if not permit.legacy:
+            lines += issue_checks(t, task, m, permit.number)
     except (SystemExit, GhError) as e:
         say("FAIL", str(e).removeprefix("FAIL "))
     lines += docs_checks(t, task, m)
@@ -3300,7 +3238,7 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
         fork = f"{owner}/{repo.split('/')[1]}"
         tag = f"[{pr['id']}]"
         title = (task / pr["title"]).read_text(encoding="utf-8") if (task / pr["title"]).exists() else ""
-        for name in texts(pr):
+        for name in text_gate.texts(pr):
             text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
             holes = sorted(set(PLACEHOLDER.findall(text)))
             if holes:
@@ -3338,16 +3276,16 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{owner}:{pr['sha']}")
             say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
             commits = [(c["sha"], c["commit"]["message"], len(c["parents"])) for c in cmp.get("commits") or []]
-            early = council.early_commits(item, cmp.get("commits") or [])
+            early = council.early_commits(direction_approved, cmp.get("commits") or [])
             if early:
                 say("FAIL", f"{tag} {', '.join(sha[:8] for sha in early)} written before the council approved the spec at "
-                            f"{item['approved_at']}; tell Khalil, then redo the change from the approved spec in a new commit")
-            elif item.get("approved_at"):
+                            f"{direction_approved}; tell Khalil, then redo the change from the approved spec in a new commit")
+            elif direction_approved:
                 say("PASS", f"{tag} every commit was written after the council approved the spec")
             refused = models.commit_problems(commits, t.models)
             if len(commits) != cmp["ahead_by"]:
                 refused.append(f"only {len(commits)} of {cmp['ahead_by']} commits could be read, so their models aren't checked")
-            for name in texts(pr)[1:]:  # what the body itself names is disclosure_problem's, above
+            for name in text_gate.texts(pr)[1:]:  # what the body itself names is disclosure_problem's, above
                 text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
                 refused += [f"{name} {p}" for p in models.body_problems(text, t.disclosure, commits, t.models) if "leaves out" in p]
             for p in refused:
@@ -3358,7 +3296,7 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
                 say("PASS", f"{tag} every commit credits only accepted models, and the body names each one")
             if repo == t.code.repo and t.label_mode == "body-line":
                 paths = [f["filename"] for f in cmp.get("files") or []]
-                for name in texts(pr):
+                for name in text_gate.texts(pr):
                     text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
                     problem = labels_problem(t, title, text, paths) if name != pr["title"] else ""
                     if problem:
@@ -3515,7 +3453,7 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
                 add_labels(pr, found["number"])
                 print(check_labels(pr, found["number"]), flush=True)
             continue
-        if (task / "item.json").exists() and existing_pr_legacy(council.load(task)):
+        if council.legacy_pr(task):
             print("FAIL existing legacy PR cannot open a new PR")
             return 1
         body_file = scratch / f"{pr['id']}.md"
@@ -4346,74 +4284,18 @@ def tasks_root_check(root: Path) -> tuple[str, str]:
     return "PASS", f"tasks root {root}, a clone of {TASKS_REPO}; this machine is {machine()!r}"
 
 
-TASKS_SKIP = {".git", "__pycache__", ".venv", "node_modules", ".DS_Store", "Thumbs.db"}
-TASKS_GITIGNORE = ".DS_Store\nThumbs.db\n__pycache__/\n*.pyc\n.swarms.lock\n"
-
-
-def migrate_tasks(source: Path, ledger_only: bool) -> list[str]:
-    """Copy an old tasks folder into the tasks root, and its outcomes.tsv into this machine's ledger file
-    with each row's target filled. Files over TASKS_MAX_BYTES and git checkouts stay behind."""
-    root, mine = tasks_dir(), ledger_path()
-    old_ledger = source / "daily-opportunities" / "outcomes.tsv"
-    if mine.exists():
-        raise SystemExit(f"FAIL {mine} exists already; the migration runs once per machine")
-    copy, big, checkouts = [], [], []
-    for folder, dirs, files in ([] if ledger_only else os.walk(source)):
-        folder = Path(folder)
-        if folder != source and (folder / ".git").exists():
-            checkouts.append(folder)
-            dirs[:] = []
-            continue
-        dirs[:] = sorted(d for d in dirs if d not in TASKS_SKIP)
-        for name in sorted(files):
-            f = folder / name
-            if f == old_ledger or name in TASKS_SKIP or name.endswith(".pyc") or name.startswith(".outcomes.") \
-                    or f.is_symlink():
-                continue
-            if f.stat().st_size > TASKS_MAX_BYTES:
-                big.append(f)
-                continue
-            copy.append((f, root / f.relative_to(source)))
-    rows = read_ledger(old_ledger)
-    if not rows:
-        raise SystemExit(f"FAIL no ledger rows at {old_ledger}")
-    with tasks_write(f"Move {'the ledger' if ledger_only else 'the tasks folder'} of {machine()} into the tasks repo"):
-        # checked after the pull, so a file the other machine pushed isn't overwritten
-        clash = [dest for f, dest in copy if dest.exists() and dest.read_bytes() != f.read_bytes()]
-        if clash or mine.exists():
-            raise SystemExit(f"FAIL {len(clash)} files in {root} differ from the old folder's, such as {clash[0]}"
-                             if clash else f"FAIL {mine} exists already; the migration runs once per machine")
-        for f, dest in copy:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(f, dest)
-        if not (root / ".gitignore").exists():
-            (root / ".gitignore").write_text(TASKS_GITIGNORE, encoding="utf-8")
-        for row in rows:
-            row["target"] = target_of(row)
-        write_ledger(mine, rows)
-    targets = collections.Counter(r["target"] for r in rows)
-    out = [f"COPIED {len(copy)} files ({sum(f.stat().st_size for f, _ in copy) / 1e6:.0f} MB) to {root}",
-           f"LEDGER {len(rows)} rows to {mine}: " + ", ".join(f"{t} {n}" for t, n in targets.most_common())]
-    if big:
-        out.append(f"LEFT {len(big)} files over {TASKS_MAX_BYTES // 1_000_000} MB "
-                   f"({sum(f.stat().st_size for f in big) / 1e6:.0f} MB) in {source}, such as {big[0]}")
-    if checkouts:
-        out.append(f"LEFT {len(checkouts)} git checkouts in {source}: " + ", ".join(map(str, checkouts)))
-    return out
-
-
-def pending_seats(root: Path, key: str) -> list[tuple[dict, float]]:
-    """The council seats of a lead's item that have no verdict yet, each with when the item's record last changed."""
+def pending_seats(root: Path, key: str) -> list[tuple[str, str, float]]:
+    """The seat and model of each council seat of a lead's item with no verdict yet, with when the item's record
+    last changed."""
     out = []
     for path in root.glob("*/item.json"):
-        item = json.loads(path.read_text(encoding="utf-8"))
-        runs = item.get("runs") or []
-        if not runs or brief_key(item.get("source")) != key:
+        task = path.parent
+        seats = council.pending_seats(task)
+        if not seats or brief_key(council.source(task)) != key:
             continue
         # The commit time, since a pull stamps a file from another machine with this machine's clock.
-        changed = tasks_git(root, "log", "-1", "--format=%ct", "--", f"{path.parent.name}/item.json").stdout.strip()
-        out += [(r, float(changed or path.stat().st_mtime)) for r in runs
-                if r["revision"] == runs[-1]["revision"] and "reply" not in r and not r.get("failed")]
+        changed = tasks_git(root, "log", "-1", "--format=%ct", "--", f"{task.name}/item.json").stdout.strip()
+        out += [(seat, model, float(changed or path.stat().st_mtime)) for seat, model in seats]
     return out
 
 
@@ -4431,8 +4313,8 @@ def tasks_wait(root: Path, leads: list[str], stall: float, limit: float, every: 
             return 0
         now = time.time()
         # Counted from this command's start at the earliest, so a restart after a stall gives the seat a full wait.
-        stuck = [f"{lead} {run['seat']} ({run['model']})" for key, lead in keys.items()
-                 for run, changed in pending_seats(root, key) if now - max(changed, start) >= stall * 60]
+        stuck = [f"{lead} {seat} ({model})" for key, lead in keys.items()
+                 for seat, model, changed in pending_seats(root, key) if now - max(changed, start) >= stall * 60]
         if stuck:
             print(f"RESULT stalled no verdict in {stall:g} minutes: " + ", ".join(stuck))
             return 1
@@ -4444,11 +4326,6 @@ def tasks_wait(root: Path, leads: list[str], stall: float, limit: float, every: 
 
 def cmd_tasks(a):
     root = tasks_dir()
-    if a.action == "migrate":
-        if not a.source:
-            raise SystemExit("FAIL give --source, the old tasks folder")
-        print("\n".join(migrate_tasks(Path(a.source).expanduser().resolve(), a.ledger_only)))
-        return 0
     if not (is_clone(root) and names_tasks_repo(root)):
         raise SystemExit(f"FAIL {root} isn't a clone of {TASKS_REPO}; run doctor")
     if a.action == "wait":
@@ -4548,22 +4425,6 @@ def cmd_doctor(a):
     return 1 if fails else 0
 
 
-def manifest_prs(m):
-    return [{k: pr[k] for k in ("id", "repo", "head", "base")} for pr in m["prs"]]
-
-
-def mark_legacy(task, t, prs):
-    council.require(not (task / "item.json").exists(), f"{task} already has an item or verdict")
-    council.write(task, dict(target=t.name, legacy=prs))
-    print(f"Marked {task} legacy")
-
-
-def approval_changes(task, m):
-    want = dict(line.split("  ", 1)[::-1] for line in council.read(task / "approved.sha256").splitlines()
-                if "  " in line)
-    return [f for f in approved_files(m) if f not in want or not (task / f).is_file() or not same_text(task / f, want[f])]
-
-
 def task_access(task: Path, message=None):
     """Only folders inside the configured tasks root participate in sync."""
     root = tasks_dir().resolve()
@@ -4581,65 +4442,64 @@ def cmd_council(a):
 
 
 def run_council(a):
-    if a.action == "migrate":
-        council.require(a.task.is_dir(), "give an existing tasks root")
-        conflicts = []
-        for approval in a.task.rglob("approved.sha256"):
-            task = approval.parent
-            if not (task / "publish.json").exists():
-                print(f"Skipped {task}, missing publish.json")
-                continue
-            m, t = load_manifest(task, a.t, a.target_given)
-            if (m.get("approval") or {}).get("answer") and not approval_changes(task, m):
-                try:
-                    mark_legacy(task, t, manifest_prs(m))
-                except SystemExit as conflict:
-                    conflicts.append(str(conflict))
-            else:
-                print(f"Skipped {task}, invalid approval")
-        if conflicts:
-            raise SystemExit("\n".join(conflicts))
-    elif a.action == "legacy":
-        council.require(len(a.args) == 1 and a.args[0].isdigit(), "give PR number")
+    task, typed = a.task, a.t.name if a.target_given else None
+
+    def given(count, what):
+        if len(a.args) != count:
+            raise SystemExit(f"FAIL give {what}")
+        return a.args
+
+    def text(path):
+        if not Path(path).is_file():
+            raise SystemExit(f"FAIL missing {path}")
+        return Path(path).read_text(encoding="utf-8")
+
+    if a.action == "legacy":
+        number, = given(1, "PR number")
+        if not number.isdigit():
+            raise SystemExit("FAIL give PR number")
         repo = a.t.repo_for(a.repo).repo
-        pr = gh("pr", "view", a.args[0], "--repo", repo, "--json", "state,author")
-        council.require(pr["state"] == "OPEN" and pr["author"]["login"] == USER, "expected my open PR")
-        mark_legacy(a.task, a.t, [dict(repo=repo, number=int(a.args[0]))])
+        pr = gh("pr", "view", number, "--repo", repo, "--json", "state,author")
+        if pr["state"] != "OPEN" or pr["author"]["login"] != USER:
+            raise SystemExit("FAIL expected my open PR")
+        council.mark_legacy(task, a.t.name, [dict(repo=repo, number=int(number))])
+        print(f"Marked {task} legacy")
+    elif a.action == "init":
+        if not (a.source and a.owner and a.issue):
+            raise SystemExit("FAIL give --source --owner --issue")
+        print(council.init(task, a.t.name, a.source, a.owner, a.issue, a.repo, a.ask_me, a.trigger or [], a.changes))
+    elif a.action == "update":
+        print(council.update(task, a.trigger or [], a.ask_me, a.changes, typed))
+    elif a.action == "save":
+        council.save(task, text(given(1, "reply file")[0]), typed)
+    elif a.action == "dispatch":
+        print(council.dispatch(task, *given(3, "seat round model"), a.changes, typed))
+    elif a.action == "retry":
+        print(council.retry(task, *given(2, "seat model"), a.answer, a.unavailable, a.changes, typed))
+    elif a.action == "decide":
+        if len(a.args) != 2 or not a.question or not (a.answer or "").strip():
+            raise SystemExit("FAIL give kind result --question --answer")
+        council.decide(task, *a.args, text(a.question), a.answer, a.changes, typed)
+    elif a.action == "status":
+        print("\n".join(council.status(task, a.changes, typed)))
     else:
-        council.run(a)
+        print(council.check(task, a.push, a.changes, typed))
 
 
-def existing_pr_legacy(item):
-    return any("number" in pr for pr in item.get("legacy", []))
-
-
-def publication_item(t, task, m):
-    item = council.load(task)
-    council.require(item["target"] == t.name, "item target mismatch")
-    if "legacy" in item:
-        allowed = item["legacy"]
-        if existing_pr_legacy(item):
-            pr = m["prs"][0]
-            found = posted_pr(pr) if len(m["prs"]) == 1 and pr["repo"] == allowed[0]["repo"] else None
-            council.require(found and found["number"] == allowed[0]["number"] and found["state"] == "OPEN",
-                            "legacy covers only the existing PR")
-        else:
-            council.require(allowed == manifest_prs(m), "legacy covers only the approved manifest PRs")
-    else:
-        council.check(item, council.revision(task, item), push=True)
-        existing = item["mode"].isdecimal()  # Kye's own issue can be public before its security fix
-        council.require((item["mode"] == "security") == bool(m.get("security")) or existing, "security exemption mismatch")
-        council.require(item["repo"] == "code", "expected the code repo's issue")
-    return item
+def direction_permit(t, task, m):
+    """The Council record's answer to whether the item may publish this manifest's PRs. A mark for an existing PR
+    is judged against what GitHub holds for it, fetched here."""
+    want, pr = council.legacy_pr(task), m["prs"][0]
+    found = posted_pr(pr) if want and len(m["prs"]) == 1 and pr["repo"] == want["repo"] else None
+    return council.may_publish(task, t.name, text_gate.destinations(m), bool(m.get("security")), found)
 
 
 def cmd_publish(a):
     task = Path(a.task).resolve()
     if a.action == "init":
-        if (task / "publish.json").exists():
+        if text_gate.exists(task):
             raise SystemExit(f"FAIL {task}/publish.json exists already")
         t = a.t
-        task.mkdir(parents=True, exist_ok=True)
         prs = []
         at_create = t.label_mode == "at-create"
         for repo, branch in ((t.code.repo, a.branch), (t.docs.repo, a.docs_branch)):
@@ -4656,36 +4516,16 @@ def cmd_publish(a):
                         "competition": {"terms": [], "removed": None, "allow": []}})
         manifest = {"target": t.name, "item": a.item or "", "brief": a.brief or "", "source": a.source or "",
                     "est_lines": a.est or "", "security": False, "prs": prs}
-        (task / "publish.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        print(f"wrote {task / 'publish.json'}; fill in competition terms{' and labels' if at_create else ''}, "
+        print(f"wrote {text_gate.create(task, manifest)}; fill in competition terms{' and labels' if at_create else ''}, "
               "then write the text files it names")
         return 0
     with task_access(task):
         m, t = load_manifest(task, a.t, a.target_given)
     if a.action == "approve":
-        publication_item(t, task, m)
-        missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
-        if missing:
-            raise SystemExit(f"FAIL missing {', '.join(missing)}")
-        texts = {name: (task / name).read_text(encoding="utf-8") for pr in m["prs"] for name in (pr["title"], pr["body"])}
-        for pr in m["prs"]:  # a claim that a change is internal rests on Khalil's reading of it, so the question says it
-            if t.docs_linked and pr["repo"] == t.code.repo and pr.get("public_api") is False:
-                texts[f"the claim public_api: false for [{pr['id']}]"] = "public_api: false"
-        question, answer = khalils_answer(a.question, texts, a.answer)
+        direction_permit(t, task, m)
+        question = Path(a.question).read_text(encoding="utf-8") if a.question and Path(a.question).is_file() else ""
         seen = dict(RULES_LINE.findall(question))  # the upstream heads whose guidance the question showed
-        unshown = [side.repo for side in t.repos if side.repo not in seen]
-        if unshown:
-            raise SystemExit(f"FAIL the --question file doesn't show `swarms.py rules --target {t.name}` "
-                             f"for {', '.join(unshown)}; paste its output into the question")
-        (task / GATE_QUESTION).write_text(question, encoding="utf-8")
-        raw = json.loads((task / "publish.json").read_text(encoding="utf-8"))
-        raw.pop("approved_by", None)
-        raw["approval"] = {"question": GATE_QUESTION, "answer": answer,  # hashed with the manifest
-                           "upstream": {side.repo: seen[side.repo] for side in t.repos}}
-        (task / "publish.json").write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
-        lines = [f"{sha256(task / f)}  {f}" for f in approved_files(load_manifest(task, t)[0])]
-        (task / "approved.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        print("\n".join(lines))
+        print("\n".join(text_gate.approve(task, t, question, a.answer, seen)))
         return 0
     lines = publish_checks(t, task, m, a.on)
     print("\n".join(lines), flush=True)
@@ -4775,19 +4615,12 @@ def cmd_open_issue(a):
 
 
 def open_task_issue(a, task, draft):
-    item = council.load(task)
-    t = recorded_target(item["target"], a.t, a.target_given, task / "item.json")
-    council.require(item.get("mode") == "new" and not item.get("number") and item["repo"] == a.repo,
-                    "item needs no new issue in this repo")
-    council.check(item, council.revision(task, item))
-    text = council.read(draft)
-    revision = council.digest(text)
-    council.require(council.answer(item, "issue", revision) == "approve", f"missing issue approval on {revision}")
+    t = recorded_target(council.target_name(task), a.t, a.target_given, task / "item.json")
+    text, revision = council.issue_to_open(task, a.repo, draft)
     fails, done = open_draft(t, text, t.repo_for(a.repo).repo, a.label or [])
     if fails:
         raise IssueRejected("\n".join(f"FAIL {a.draft} {f}" for f in fails))
-    item.update(number=int(done.rstrip("/").rsplit("/", 1)[1]), opened=revision)
-    council.write(task, item)
+    council.record_issue(task, int(done.rstrip("/").rsplit("/", 1)[1]), revision)
     print(done)
     return 0
 
@@ -4981,15 +4814,13 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(flag)
     p.set_defaults(func=cmd_ledger)
 
-    p = sub.add_parser("tasks", help="the tasks repo: pull, sync (commit and push what's written), wait or migrate")
-    p.add_argument("action", choices=["pull", "sync", "wait", "migrate"])
+    p = sub.add_parser("tasks", help="the tasks repo: pull, sync (commit and push what's written) or wait")
+    p.add_argument("action", choices=["pull", "sync", "wait"])
     p.add_argument("leads", nargs="*", help="wait: the lead of each running item, leads/<date>/<file>")
     p.add_argument("--stall", type=float, default=15, help="wait: minutes a council seat may go without a verdict")
     p.add_argument("--limit", type=float, default=60, help="wait: minutes before it gives up")
     p.add_argument("--every", type=float, default=300, help="wait: seconds between checks")
     p.add_argument("-m", "--message", help="sync: the commit message")
-    p.add_argument("--source", help="migrate: the old tasks folder, such as ~/Documents/Programming/swarms/tasks")
-    p.add_argument("--ledger-only", action="store_true", help="migrate: move only the ledger, as on a second machine")
     p.set_defaults(func=cmd_tasks)
 
     p = sub.add_parser("scan", help="where identifiers appear: swarms, tests, examples, docs")
@@ -5065,7 +4896,23 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("doctor", help="read-only checks: gh, clones, venv, tasks folder")
     p.set_defaults(func=cmd_doctor)
 
-    council.parser(sub, cmd_council)
+    p = sub.add_parser("council", help="record and check direction in a task folder")
+    p.add_argument("action", choices=["init", "dispatch", "save", "check", "update", "status",
+                                      "decide", "retry", "legacy"])
+    p.add_argument("task", type=Path)
+    p.add_argument("args", nargs="*")
+    p.add_argument("--source")
+    p.add_argument("--owner")
+    p.add_argument("--issue")
+    p.add_argument("--repo", choices=["code", "docs"], default="code")
+    p.add_argument("--ask-me", action="store_true")
+    p.add_argument("--trigger", action="append", choices=council.TRIGGERS)
+    p.add_argument("--question", type=Path)
+    p.add_argument("--answer")
+    p.add_argument("--unavailable", help="the usage limit or sign-in error that stopped the last model")
+    p.add_argument("--push", action="store_true")
+    p.add_argument("--changes", help="what the council changed in the spec")
+    p.set_defaults(func=cmd_council)
 
     p = sub.add_parser("publish", help="init, approve, check or post a task folder's PRs")
     p.add_argument("action", choices=["init", "approve", "check", "post"])

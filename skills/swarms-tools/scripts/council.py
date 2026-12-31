@@ -1,35 +1,23 @@
-"""The owner writes the record. Each reply echoes its dispatch, even if the spec changed."""
+"""The Council record: the item file, dispatches, saved verdicts and Khalil's decisions in one task folder.
+
+The owner writes the record. Each reply echoes its dispatch, even if the spec changed. Callers use the functions
+under "The record's interface" at the end, which take a task folder and plain values, and never read item.json's
+keys. Nothing here reads beyond the task folder: a rule that needs a fact from GitHub takes it as an argument.
+A refusal is a SystemExit whose message starts with FAIL.
+"""
+from __future__ import annotations
+
 import datetime as dt
 import hashlib
 import json
 import re
-from pathlib import Path
+from typing import NamedTuple
 
 MODELS = {"proof": ("sol", "hydrogen"), "kye": ("opus", "sonnet"),
           "minimalist": ("hydrogen", "sol"), "portfolio": ("sonnet", "opus")}
 STAND_INS = {"proof": "sonnet", "minimalist": "sonnet"}  # when neither of the seat's own models can run
 
 TRIGGERS = ["public-api", "dependency", "size", "security"]
-
-
-def parser(sub, command):
-    p = sub.add_parser("council", help="record and check direction in a task folder")
-    p.set_defaults(func=command)
-    p.add_argument("action", choices=["init", "dispatch", "save", "check", "update", "status",
-                                      "decide", "retry", "legacy", "migrate"])
-    p.add_argument("task", type=Path)
-    p.add_argument("args", nargs="*")
-    p.add_argument("--source")
-    p.add_argument("--owner")
-    p.add_argument("--issue")
-    p.add_argument("--repo", choices=["code", "docs"], default="code")
-    p.add_argument("--ask-me", action="store_true")
-    p.add_argument("--trigger", action="append", choices=TRIGGERS)
-    p.add_argument("--question", type=Path)
-    p.add_argument("--answer")
-    p.add_argument("--unavailable", help="the usage limit or sign-in error that stopped the last model")
-    p.add_argument("--push", action="store_true")
-    p.add_argument("--changes", help="what the council changed in the spec")
 
 
 def require(ok, message):
@@ -76,7 +64,7 @@ def require_active(item, finishing=None):
             raise SystemExit(f"FAIL drop item, standing blocker from {run['seat']}")
 
 
-def dispatch(item, rev, seat, number, model):
+def _dispatch(item, rev, seat, number, model):
     require_active(item, (rev, number))
     require(seat in MODELS and model in MODELS[seat] and model != item["owner"], f"invalid model for {seat}")
     previous = latest(item, rev).get(seat)
@@ -95,7 +83,7 @@ def dispatch(item, rev, seat, number, model):
         n = int(number)
         if last.get("revision") != rev:
             prior = last.get("revision")
-            requested = any(answer(item, kind, prior) == "change" for kind in ("split", "escalation"))
+            requested = any(_answer(item, kind, prior) == "change" for kind in ("split", "escalation"))
             if requested:
                 require(n == current + 1, "requested revision needs the next round")
                 require(not latest(item, rev), "requested revision needs a new spec")
@@ -106,7 +94,7 @@ def dispatch(item, rev, seat, number, model):
                 require(n == current + 1, "new revision needs the next round")
                 require(current < 3 and not last.get("requested"), "revision needs Khalil's change request")
         else:
-            require(not any(answer(item, kind, rev) == "change" for kind in ("split", "escalation")),
+            require(not any(_answer(item, kind, rev) == "change" for kind in ("split", "escalation")),
                     "revise the spec first")
             require(n == current or (not requested and n == current + 1 and n <= 3), "invalid round")
             if n > current:
@@ -118,7 +106,7 @@ def dispatch(item, rev, seat, number, model):
     header = f"{item['item']} {seat} {number} {model} {rev}"
     require(all(r["header"] != header for r in item["runs"]), "duplicate dispatch")
     item["runs"].append(dict(run, header=header))
-    print(header)
+    return header
 
 
 def next_model(item, seat, previous, unavailable):
@@ -130,7 +118,7 @@ def next_model(item, seat, previous, unavailable):
     return next((m for m in (*MODELS[seat], STAND_INS.get(seat)) if m and m != item["owner"] and m not in tried), None)
 
 
-def retry(item, rev, seat, model, words=None, unavailable=None):
+def _retry(item, rev, seat, model, words=None, unavailable=None):
     previous = latest(item, rev).get(seat)
     require(previous and "reply" not in previous, "no pending dispatch")
     count = previous.get("attempt", 1) + 1
@@ -149,10 +137,10 @@ def retry(item, rev, seat, model, words=None, unavailable=None):
     item["runs"].append(dict(previous, failed=False, header=header, model=model, attempt=count, substitute=words))
     if unavailable:
         previous["unavailable"] = unavailable
-    print(header)
+    return header
 
 
-def save(item, reply):
+def _save(item, reply):
     lines = [line for line in reply.strip().splitlines() if line.strip()]
     require(len(lines) >= 2, "missing dispatch or verdict")
     header, verdict, *findings = lines
@@ -205,7 +193,7 @@ def split(votes):
             and any(v["verdict"] == "CHANGES" for v in votes.values()))
 
 
-def answer(item, kind, rev):
+def _answer(item, kind, rev):
     return next((d["result"] for d in reversed(item["decisions"])
                  if d["kind"] == kind and d["revision"] == rev), None)
 
@@ -229,17 +217,17 @@ def summary(item, rev):
 def check_votes(item, rev):
     votes = latest(item, rev)
     require_active(item)
-    decision = answer(item, "split", rev)
-    require(decision != "change" and answer(item, "escalation", rev) != "change", "change requested")
+    decision = _answer(item, "split", rev)
+    require(decision != "change" and _answer(item, "escalation", rev) != "change", "change requested")
     if not (split(votes) and decision == "approve"):
         for seat in MODELS:
             require(votes.get(seat, {}).get("verdict") == "APPROVE", f"{seat} missing approval on {rev}")
 
 
-def check(item, rev, push=False):
+def _check(item, rev, push=False):
     check_votes(item, rev)
     if item["ask"] or item["triggers"] or named_triggers(item):
-        require(answer(item, "escalation", rev) == "approve", f"missing escalation approval on {rev}")
+        require(_answer(item, "escalation", rev) == "approve", f"missing escalation approval on {rev}")
     if push:
         require(item.get("number") or item["mode"] == "security", "missing recorded issue")
     return summary(item, rev)
@@ -251,95 +239,230 @@ def record_approval(task, item):
     if item.get("approved_at", "") is not None:
         return
     try:
-        check(item, revision(task, item))
+        _check(item, revision(task, item))
     except SystemExit:
         return
     item["approved_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
-def early_commits(item, commits):
+def early_commits(approved_at, commits):
     """The SHAs of GitHub's commits written before direction was approved, by author date, which a rebase keeps."""
-    if not item.get("approved_at"):
+    if not approved_at:
         return []
-    approved = dt.datetime.fromisoformat(item["approved_at"])
+    approved = dt.datetime.fromisoformat(approved_at)
     return [c["sha"] for c in commits
             if dt.datetime.fromisoformat(c["commit"]["author"]["date"].replace("Z", "+00:00")) < approved]
 
 
-def decide(a, item, rev):
-    require(len(a.args) == 2 and a.question and (a.answer or "").strip(), "give kind result --question --answer")
-    kind, result = a.args
+def _decide(task, item, rev, kind, result, question, answer):
     require(kind in ("split", "escalation", "issue") and result in ("approve", "change", "drop"), "bad decision")
+    require(question.strip() and (answer or "").strip(), "give the question Khalil saw and his answer")
     votes = latest(item, rev)
     if kind == "split":
-        require(answer(item, kind, rev) != "change", "revise the spec first")
+        require(_answer(item, kind, rev) != "change", "revise the spec first")
         last_blocker = round_finished(votes) and any(v["round"] == 3 and v["blocker"] and not v["standing"]
                                                for v in votes.values())
         require(split(votes) or (last_blocker and result != "approve"), "not a qualifying split")
     else:
         if kind == "escalation":
-            require(answer(item, kind, rev) != "change", "revise the spec first")
+            require(_answer(item, kind, rev) != "change", "revise the spec first")
             check_votes(item, rev)
         else:
-            check(item, rev)
+            _check(item, rev)
             require(item["mode"] == "new" and not item.get("number"), "not a new issue")
-            draft = read(a.task / "issue.md")
+            draft = read(task / "issue.md")
             rev = digest(draft)
-    question = read(a.question)
     require(rev in question, f"question must show revision {rev}")
     if kind == "issue":
         require(draft.strip() in question, "show the whole issue draft")
-    item["decisions"].append(dict(kind=kind, result=result, revision=rev, question=question, answer=a.answer))
+    item["decisions"].append(dict(kind=kind, result=result, revision=rev, question=question, answer=answer))
 
 
-def run(a):
-    task = a.task
-    if a.action == "init":
-        require(a.source and a.owner and a.issue, "give --source --owner --issue")
-        if (task / "item.json").exists():
-            require("legacy" in load(task), "item already exists")
-        owner = a.owner.strip().lower()
-        for family in sorted({model for pair in MODELS.values() for model in pair}):
-            if re.search(rf"\b{family}\b", owner):
-                owner = family
-                break
-        item = dict(item=task.resolve().name, target=a.t.name, source=a.source, owner=owner,
-                    repo=a.repo, mode=a.issue, runs=[], decisions=[], ask=a.ask_me, triggers=a.trigger or [], changes={},
-                    approved_at=None)
-        if a.issue not in ("new", "security"):
-            require(re.fullmatch("[1-9][0-9]*", a.issue), "invalid issue")
-            item["number"] = int(a.issue)
-    else:
-        item = load(task)
-        require("legacy" not in item, "legacy PR only, use init for a rework")
-        require(not a.target_given or item["target"] == a.t.name, "target mismatch")
-        if a.action == "update":
-            item["triggers"] = sorted(set(item["triggers"] + (a.trigger or [])))
-            item["ask"] |= a.ask_me
-    if a.action == "save":
-        require(len(a.args) == 1, "give reply file")
-        save(item, read(Path(a.args[0])))
-    else:
-        rev = revision(task, item)
-        if a.changes:
-            item["changes"][rev] = a.changes
-        if a.action == "status":
-            print(rev, summary(item, rev))
-            if (task / "issue.md").exists():
-                print("Issue", digest(read(task / "issue.md")))
-            return
-        if a.action == "decide":
-            decide(a, item, rev)
-        elif a.action == "retry":
-            require(len(a.args) == 2, "give seat model")
-            retry(item, rev, *a.args, (a.answer or "").strip() or None, (a.unavailable or "").strip() or None)
-        elif a.action == "dispatch":
-            require(len(a.args) == 3, "give seat round model")
-            dispatch(item, rev, *a.args)
-        elif a.action == "check":
-            print(check(item, rev, a.push), rev)
-            return
-        else:
-            print(rev)
+# ---------------------------------------------------------------- the record's interface
+
+class Permit(NamedTuple):
+    """What the record allows a publish: `legacy` when a legacy mark stands in for the council, the recorded
+    issue's number, and when direction first passed (None for a record from before that time was kept)."""
+    legacy: bool
+    number: int | None
+    approved_at: str | None
+
+
+def _ordinary(task, target=None):
+    """A record that isn't a legacy mark. `target` is the name a caller insists on, such as a --target typed on
+    the command line."""
+    item = load(task)
+    require("legacy" not in item, "legacy PR only, use init for a rework")
+    require(target is None or item["target"] == target, "target mismatch")
+    return item
+
+
+def _open(task, target=None, changes=None, edit=None):
+    """An ordinary record and its direction revision, after `edit` changed its facts."""
+    item = _ordinary(task, target)
+    if edit:
+        edit(item)
+    rev = revision(task, item)
+    if changes:
+        item["changes"][rev] = changes
+    return item, rev
+
+
+def _keep(task, item):
     record_approval(task, item)
+    write(task, item)
+
+
+def init(task, target, source, owner, issue, repo="code", ask=False, triggers=(), changes=None):
+    """Start the record, replacing only a legacy mark. `issue` is an issue number, "new" or "security".
+    Returns the direction revision."""
+    require(source and owner and issue, "give the source, the owner and the issue")
+    if (task / "item.json").exists():
+        require("legacy" in load(task), "item already exists")
+    owner = owner.strip().lower()
+    for family in sorted({model for pair in MODELS.values() for model in pair}):
+        if re.search(rf"\b{family}\b", owner):
+            owner = family
+            break
+    item = dict(item=task.resolve().name, target=target, source=source, owner=owner,
+                repo=repo, mode=issue, runs=[], decisions=[], ask=ask, triggers=list(triggers), changes={},
+                approved_at=None)
+    if issue not in ("new", "security"):
+        require(re.fullmatch("[1-9][0-9]*", issue), "invalid issue")
+        item["number"] = int(issue)
+    rev = revision(task, item)
+    if changes:
+        item["changes"][rev] = changes
+    _keep(task, item)
+    return rev
+
+
+def update(task, triggers=(), ask=False, changes=None, target=None):
+    """Add triggers, ask for Khalil, or record what the council changed. Returns the direction revision."""
+    def edit(item):
+        item["triggers"] = sorted(set(item["triggers"]) | set(triggers))
+        item["ask"] |= ask
+
+    item, rev = _open(task, target, changes, edit)
+    _keep(task, item)
+    return rev
+
+
+def dispatch(task, seat, number, model, changes=None, target=None):
+    """Record a seat's dispatch for a round, or for "ruling". Returns the header its reply must echo."""
+    item, rev = _open(task, target, changes)
+    header = _dispatch(item, rev, seat, str(number), model)
+    _keep(task, item)
+    return header
+
+
+def retry(task, seat, model, words=None, unavailable=None, changes=None, target=None):
+    """Send a pending seat to another model. `words` is Khalil's reply naming a model outside the seat's own,
+    `unavailable` the usage limit or sign-in error that stopped the last one. Returns the new header."""
+    item, rev = _open(task, target, changes)
+    header = _retry(item, rev, seat, model, (words or "").strip() or None, (unavailable or "").strip() or None)
+    _keep(task, item)
+    return header
+
+
+def save(task, reply, target=None):
+    """Save a seat's whole reply as its verdict."""
+    item = _ordinary(task, target)
+    _save(item, reply)
+    _keep(task, item)
+
+
+def decide(task, kind, result, question, answer, changes=None, target=None):
+    """Record Khalil's answer on a split, an escalation or a new issue's draft. `question` is the text he saw."""
+    item, rev = _open(task, target, changes)
+    _decide(task, item, rev, kind, result, question or "", answer)
+    _keep(task, item)
+
+
+def status(task, changes=None, target=None):
+    """The direction revision with the council line, then the issue text revision when there is a draft."""
+    item, rev = _open(task, target, changes)
+    lines = [f"{rev} {summary(item, rev)}"]
+    if (task / "issue.md").exists():
+        lines.append(f"Issue {digest(read(task / 'issue.md'))}")
+    return lines
+
+
+def check(task, push=False, changes=None, target=None):
+    """The council line and the revision when the direction gate has passed, a refusal otherwise.
+    `push` also needs the recorded issue."""
+    item, rev = _open(task, target, changes)
+    return f"{_check(item, rev, push)} {rev}"
+
+
+def target_name(task):
+    """The Target the record was started for."""
+    return load(task)["target"]
+
+
+def source(task):
+    """The lead the item came from, None for a legacy mark."""
+    return load(task).get("source")
+
+
+def pending_seats(task):
+    """The (seat, model) of each dispatch on the newest revision that has no verdict and hasn't failed."""
+    runs = load(task).get("runs") or []
+    return [(r["seat"], r["model"]) for r in runs
+            if r["revision"] == runs[-1]["revision"] and "reply" not in r and not r.get("failed")]
+
+
+def mark_legacy(task, target, prs):
+    """Let a folder with no record publish only `prs`: an existing PR as {repo, number}, or the PRs of a
+    manifest Khalil approved before the council existed."""
+    require(not (task / "item.json").exists(), f"{task} already has an item or verdict")
+    write(task, dict(target=target, legacy=prs))
+
+
+def legacy_pr(task):
+    """The existing PR, {repo, number}, that a legacy mark covers. None for any other record, or for none."""
+    if not (task / "item.json").is_file():
+        return None
+    return next((pr for pr in load(task).get("legacy", []) if "number" in pr), None)
+
+
+def may_publish(task, target, prs, security=False, posted=None):
+    """Whether the item may publish these PRs, as a Permit or a refusal. `prs` is each PR's id, repo, head and
+    base, `security` whether the manifest marks a security fix, and `posted` what GitHub holds for the only
+    PR's branch, {number, state}, which a mark for an existing PR needs."""
+    item = load(task)
+    require(item["target"] == target, "item target mismatch")
+    if "legacy" in item:
+        allowed = item["legacy"]
+        if any("number" in pr for pr in allowed):
+            require(len(prs) == 1 and prs[0]["repo"] == allowed[0]["repo"] and posted
+                    and posted["number"] == allowed[0]["number"] and posted["state"] == "OPEN",
+                    "legacy covers only the existing PR")
+        else:
+            require(allowed == prs, "legacy covers only the approved manifest PRs")
+        return Permit(True, None, None)
+    _check(item, revision(task, item), push=True)
+    existing = item["mode"].isdecimal()  # Kye's own issue can be public before its security fix
+    require((item["mode"] == "security") == bool(security) or existing, "security exemption mismatch")
+    require(item["repo"] == "code", "expected the code repo's issue")
+    return Permit(False, item.get("number"), item.get("approved_at"))
+
+
+def issue_to_open(task, repo, draft):
+    """The text of the draft file in the task folder and its issue text revision, when the item may open it as a
+    new issue on its code or docs repo."""
+    item = load(task)
+    require(item.get("mode") == "new" and not item.get("number") and item["repo"] == repo,
+            "item needs no new issue in this repo")
+    _check(item, revision(task, item))
+    text = read(draft)
+    rev = digest(text)
+    require(_answer(item, "issue", rev) == "approve", f"missing issue approval on {rev}")
+    return text, rev
+
+
+def record_issue(task, number, rev):
+    """Keep the number of the issue opened from the draft at issue text revision `rev`."""
+    item = load(task)
+    item.update(number=number, opened=rev)
     write(task, item)
