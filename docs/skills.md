@@ -6,7 +6,7 @@
 | `swarms-picks` | Finds the day's PR opportunities, ranks them by what has merged before, and writes one lead per item. It writes no briefs and opens no issues. Its issue watch writes leads for Kye's new issues. When I pick items, it starts one owner thread per item. | `gh`, the Wispr Flow connector, T3 Code and Codex for the Sol review |
 | `swarms-council` | Records independent reviews and checks direction. The owner reports who ran each seat and who answered each question on trust. | T3 Code |
 | `swarms-own` | Takes one lead or PR from proof to a PR that's ready for Kye. It runs the council before coding and asks me before publishing. | T3 Code, Codex for the review |
-| `verify-swarms` | Runs framework or API code offline and proves a change: a check that fails on the base and passes on the branch, or for a deletion, a search and matching test results. | Local clones, each code clone's venv |
+| `verify-swarms` | Runs framework or API code offline and proves a change: a check that fails on the base and passes on the branch, or for a deletion, a search and matching test results. | Local clones, each code clone's venv, `uv` for the API |
 | `swarms-publish` | Posts approved PR text after read-only checks, now or at a scheduled time. | `gh` |
 | `swarms-prs` | Builds the end-of-day Discord messages that list the PRs I opened today, one per channel. | `gh` |
 | `swarms-standup` | Writes standup notes for each code PR I opened today, docs PRs left out. A fresh agent explains each PR and runs the code to back it up. | Anthropic models only, because it runs its subagents through Claude Code. `gh`, local clones. |
