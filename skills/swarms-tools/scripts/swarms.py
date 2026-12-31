@@ -48,9 +48,10 @@ try:
     import target
     import council
     import text_gate
+    from gitrun import Stale, git
     TARGETS = target.load()
 except ImportError as e:
-    raise SystemExit(f"FAIL swarms.py can't import target.py, council.py or text_gate.py from {SCRIPT_DIR} ({e}); "
+    raise SystemExit(f"FAIL swarms.py can't import target.py, council.py, text_gate.py or gitrun.py from {SCRIPT_DIR} ({e}); "
                      "it reads swarms/profiles/ of the skills clone. Install the skills as links to the clone, not copies.")
 except target.ProfileError as e:
     raise SystemExit(f"FAIL {e}")
@@ -650,7 +651,7 @@ def defs_on_base(t: Target, where: Path, ref: str, names: list[str]) -> dict[str
     sp = "[[:space:]]"
     pattern = f"^{sp}*(async{sp}+)?def{sp}+({'|'.join(names)}){sp}*\\("
     out: dict[str, set[str]] = collections.defaultdict(set)
-    for line in git(where, "grep", "-E", pattern, ref, "--", t.code.source, check=False).splitlines():
+    for line in git(where, "grep", "-E", pattern, ref, "--", t.code.source, check=False).stdout.splitlines():
         path, _, text = line[len(ref) + 1:].partition(":")
         m = DEF_CHANGE.match("+" + text)
         if m and path.endswith(".py"):
@@ -1046,7 +1047,7 @@ def is_clone(root: Path) -> bool:
 def names_tasks_repo(root: Path) -> bool:
     """Whether origin fetches from and pushes only to TASKS_REPO, as git resolves its URLs. A Windows path
     such as C:\\...\\Kpeguero16\\swarms-tasks.git counts, as its POSIX form does."""
-    urls = [tasks_git(root, "remote", "get-url", *flags, "origin").stdout.splitlines()
+    urls = [git(root, "remote", "get-url", *flags, "origin", check=False).stdout.splitlines()
             for flags in ([], ["--push", "--all"])]
     return all(urls) and all(target.repo_of(u) == TASKS_REPO.lower() for u in sum(urls, []))
 
@@ -1060,11 +1061,6 @@ def synced_clone(root: Path) -> bool:
         raise TasksSyncError(f"tasks: {root}'s origin isn't {TASKS_REPO}, so nothing there is committed or pushed. "
                              "Set SWARMS_TASKS to a clone of it.")
     return True
-
-
-def tasks_git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
 
 
 @contextlib.contextmanager
@@ -1111,20 +1107,21 @@ def commit_all(root: Path, message: str) -> bool:
     A new big file is ignored on this machine. A tracked file that grew past the limit keeps its last committed
     copy in the repo, and git stops looking at this machine's bigger copy (skip-worktree), so it is never
     committed as a deletion and doesn't block a rebase."""
-    tasks_git(root, "add", "-A")
+    git(root, "add", "-A", check=False)
     big = {}
     for kind in "AM":
-        staged = tasks_git(root, "diff", "--cached", "--name-only", "-z", f"--diff-filter={kind}").stdout.split("\0")
+        staged = git(root, "diff", "--cached", "--name-only", "-z", f"--diff-filter={kind}",
+                     check=False).stdout.split("\0")
         big.update({f: kind for f in staged
                     if f and (root / f).is_file() and (root / f).stat().st_size > TASKS_MAX_BYTES})
     if big:
         new = [f for f, kind in big.items() if kind == "A"]
         for f, kind in big.items():
             if kind == "A":
-                tasks_git(root, "rm", "-q", "--cached", "--", f)
+                git(root, "rm", "-q", "--cached", "--", f, check=False)
             else:
-                tasks_git(root, "restore", "-q", "--staged", "--", f)
-                tasks_git(root, "update-index", "--skip-worktree", "--", f)
+                git(root, "restore", "-q", "--staged", "--", f, check=False)
+                git(root, "update-index", "--skip-worktree", "--", f, check=False)
         exclude = root / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
         with exclude.open("a", encoding="utf-8") as out:
@@ -1133,9 +1130,9 @@ def commit_all(root: Path, message: str) -> bool:
         print(f"WARN tasks: {len(names)} files over {TASKS_MAX_BYTES // 1_000_000} MB stay on {machine()} only; "
               "the repo keeps the last committed copy of any that were already in it: "
               + ", ".join(names[:5]) + (" ..." if len(names) > 5 else ""), file=sys.stderr)
-    if tasks_git(root, "diff", "--cached", "--quiet").returncode == 0:
+    if git(root, "diff", "--cached", "--quiet", check=False).returncode == 0:
         return False
-    done = tasks_git(root, "commit", "-q", "-m", message)
+    done = git(root, "commit", "-q", "-m", message, check=False)
     if done.returncode:
         raise TasksSyncError(f"tasks: git commit failed in {root}: {(done.stdout + done.stderr).strip()}")
     return True
@@ -1143,19 +1140,19 @@ def commit_all(root: Path, message: str) -> bool:
 
 def rebase_started(root: Path) -> bool:
     """Whether a rebase is in progress in the root, as when one stopped on a conflict."""
-    return any((root / tasks_git(root, "rev-parse", "--git-path", d).stdout.strip()).exists()
+    return any((root / git(root, "rev-parse", "--git-path", d, check=False).stdout.strip()).exists()
                for d in ("rebase-merge", "rebase-apply"))
 
 
 def rebase_on_remote(root: Path, again: bool = True) -> None:
-    if tasks_git(root, "rev-parse", "-q", "--verify", "@{u}").returncode:
+    if git(root, "rev-parse", "-q", "--verify", "@{u}", check=False).returncode:
         return  # the remote branch doesn't exist yet
-    done = tasks_git(root, "rebase", "-q", "@{u}")
+    done = git(root, "rebase", "-q", "@{u}", check=False)
     if not done.returncode:
         return
     said = (done.stdout + done.stderr).strip()
     if rebase_started(root):
-        tasks_git(root, "rebase", "--abort")
+        git(root, "rebase", "--abort", check=False)
         raise TasksSyncError(f"tasks: this machine and {TASKS_REPO} changed the same file, so the rebase in {root} "
                              f"stopped. Resolve it there by hand.\n{said}")
     # The rebase refused to start: another session sharing the clone wrote a file after this one committed.
@@ -1181,7 +1178,7 @@ def tasks_pull(root: Path | None = None, again: bool = False) -> None:
         return
     with tasks_lock(root):
         commit_all(root, f"Files written on {machine()}")
-        fetched = tasks_git(root, "fetch", "-q", "origin")
+        fetched = git(root, "fetch", "-q", "origin", check=False)
         if fetched.returncode:
             print(f"WARN tasks: couldn't fetch, so {root} reads its last copy: {fetched.stderr.strip()}",
                   file=sys.stderr)
@@ -1192,16 +1189,16 @@ def tasks_pull(root: Path | None = None, again: bool = False) -> None:
 
 def tasks_push(root: Path, tries: int = 5) -> bool:
     """Push the tasks clone. A rejected push is rebased on the remote and pushed again."""
-    if tasks_git(root, "rev-list", "--count", "@{u}..HEAD").stdout.strip() == "0":
+    if git(root, "rev-list", "--count", "@{u}..HEAD", check=False).stdout.strip() == "0":
         return True
     for attempt in range(tries):
-        done = tasks_git(root, "push", "-q", "-u", "origin", "HEAD")
+        done = git(root, "push", "-q", "-u", "origin", "HEAD", check=False)
         if done.returncode == 0:
             return True
         if not re.search(r"rejected|fetch first|non-fast-forward|cannot lock ref|failed to update ref", done.stderr):
             break
         time.sleep(random.uniform(0, 0.3 * (attempt + 1)))
-        tasks_git(root, "fetch", "-q", "origin")
+        git(root, "fetch", "-q", "origin", check=False)
         rebase_on_remote(root)
     print(f"WARN tasks: committed in {root} but not pushed; the next write sends it. "
           f"{(done.stdout + done.stderr).strip()}", file=sys.stderr)
@@ -1954,15 +1951,7 @@ def run_pinned(t: Target, tree: Path, cmd: list[str], python: Path, log: Path | 
 # ---------------------------------------------------------------- git (worktrees only, never the main checkout)
 
 # The one exception is prune, which deletes merged branches, linked worktrees and stale tracking refs in the main
-# clones through prune_git.
-
-
-def git(clone: Path, *args, check: bool = True) -> str:
-    p = subprocess.run(["git", "-C", str(clone), *map(str, args)], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    if check and p.returncode != 0:
-        raise SystemExit(f"FAIL git {' '.join(map(str, args))} in {clone}: {p.stderr.strip()}")
-    return p.stdout.strip()
+# clones. Every git call goes through git() in gitrun.py.
 
 
 def remote_for(clone: Path, repo: str) -> str | None:
@@ -2022,10 +2011,11 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
                 if base_too:
                     # Queries run in the new worktree: the main clone only ever sees fetch and worktree.
                     on = f"{remote}/{facts[ref]['baseRefName']}"
-                    mb = git(wt, "merge-base", "HEAD", on)
+                    mb = git(wt, "merge-base", "HEAD", on).stdout.strip()
                     if mb == head:  # merged: the base is the branch as it was before the merge commit
-                        merges = git(wt, "rev-list", "--ancestry-path", "--merges", "--reverse", f"HEAD..{on}").split()
-                        mb = git(wt, "merge-base", "HEAD", f"{merges[0]}^1") if merges else mb
+                        merges = git(wt, "rev-list", "--ancestry-path", "--merges", "--reverse",
+                                     f"HEAD..{on}").stdout.split()
+                        mb = git(wt, "merge-base", "HEAD", f"{merges[0]}^1").stdout.strip() if merges else mb
                     bwt = run / f"base-{short}-{n}"
                     git(clone, "worktree", "add", "--detach", "--quiet", bwt, mb)
                     entry.update(base=str(bwt), base_sha=mb)
@@ -2033,7 +2023,7 @@ def checkout(run: Path, items: list[tuple[str, str]], base_too: bool = True) -> 
                 wt = run / f"wt-{short}-{re.sub(r'[^A-Za-z0-9._-]', '-', ref)}"
                 start = ref if re.fullmatch(r"[0-9a-f]{7,40}", ref) else f"{remote}/{ref}"
                 git(clone, "worktree", "add", "--detach", "--quiet", wt, start)
-                entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": git(wt, "rev-parse", "HEAD")}
+                entry = {"repo": repo, "ref": ref, "head": str(wt), "head_sha": git(wt, "rev-parse", "HEAD").stdout.strip()}
             made.append(entry)
     return made
 
@@ -2061,19 +2051,17 @@ def cleanup(run: Path) -> list[str]:
     for clone in every_clone():
         if not clone.exists():
             continue
-        listing = git(clone, "worktree", "list", "--porcelain", check=False)
+        listing = git(clone, "worktree", "list", "--porcelain", check=False).stdout
         for line in listing.splitlines():
             if line.startswith("worktree "):
                 path = Path(line[9:]).resolve()
                 if path == run or run in path.parents:
-                    out = subprocess.run(["git", "-C", str(clone), "worktree", "remove", "--force", str(path)],
-                                         capture_output=True, text=True)
+                    out = git(clone, "worktree", "remove", "--force", path, check=False)
                     (removed if out.returncode == 0 else problems).append(str(path))
     tried = {Path(p) for p in removed + problems}
     for path in (p for p in foreign_worktrees(run) if p not in tried):  # from a repo that isn't a target's
-        common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
-        out = subprocess.run(["git", "--git-dir", common, "worktree", "remove", "--force", str(path)],
-                             capture_output=True, text=True) if common else None
+        common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False).stdout.strip()
+        out = git(None, "--git-dir", common, "worktree", "remove", "--force", path, check=False) if common else None
         if out and out.returncode == 0:
             removed.append(str(path))
         else:
@@ -2084,7 +2072,7 @@ def cleanup(run: Path) -> list[str]:
     shutil.rmtree(run, ignore_errors=True)
     for clone in every_clone():
         if clone.exists():
-            for line in git(clone, "worktree", "list", "--porcelain", check=False).splitlines():
+            for line in git(clone, "worktree", "list", "--porcelain", check=False).stdout.splitlines():
                 if line.startswith("worktree ") and (run == Path(line[9:]).resolve() or run in Path(line[9:]).resolve().parents):
                     problems.append(f"still listed: {line[9:]}")
     if run.exists():
@@ -2267,7 +2255,7 @@ def plan_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool,
     if fork_pass:
         keep = {}
         if not r.is_target and has_clone:  # the branch the skills clone works on stays
-            current = prune_git(r.clone, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+            current = git(r.clone, "symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
             keep = {current: f"checked out in {r.clone}"} if current else {}
         for x in (y for planned in fork_rows(r, facts, protect, keep) for y in act(planned)):
             if x["scope"] == "fork" and (x["action"] == "DELETE" or done_elsewhere(x)):
@@ -2302,32 +2290,11 @@ def plan_result(rows: list[dict], applied: bool = False) -> str:
             f"{warns} warning{'' if warns == 1 else 's'}")
 
 
-LOCK_ERROR = re.compile(r"\.lock\b.*(?:File exists|exists)|Unable to create .*\.lock|cannot lock ref", re.I)
-
-
-class Stale(Exception):
-    """What a check right before a deleting git command found changed since the plan: the reason to keep."""
-
-
-def prune_git(clone: Path, *args, check=None) -> subprocess.CompletedProcess:
-    """git in a clone, tried once more after a lock error, such as another git holding index.lock. check, when
-    given, runs before each try and raises Stale to stop."""
-    for attempt in range(2):
-        if check:
-            check()
-        p = subprocess.run(["git", "-C", str(clone), *map(str, args)], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
-        if p.returncode == 0 or attempt or not LOCK_ERROR.search(p.stderr):
-            return p
-        time.sleep(2)
-    return p
-
-
 def worktrees(clone: Path) -> list[dict]:
     """`git worktree list --porcelain` as dicts: path, head, branch (None when detached), locked, prunable.
     The first is the main worktree."""
     out, cur = [], None
-    for line in prune_git(clone, "worktree", "list", "--porcelain").stdout.splitlines():
+    for line in git(clone, "worktree", "list", "--porcelain", check=False).stdout.splitlines():
         key, _, value = line.partition(" ")
         if key == "worktree":
             cur = {"path": Path(value), "head": None, "branch": None, "locked": False, "prunable": False}
@@ -2374,7 +2341,7 @@ def any_work_file(top: Path) -> bool:
 def work_paths(wt: Path) -> list[str] | None:
     """The paths `git status --porcelain --ignored` lists in a worktree that aren't ignorable, or None when git
     status fails. A tasks/ folder or a .env counts as work. -z keeps git from quoting unusual names."""
-    p = prune_git(wt, "status", "--porcelain=v1", "-z", "--ignored")
+    p = git(wt, "status", "--porcelain=v1", "-z", "--ignored", check=False)
     if p.returncode != 0:
         return None
     ignorable = lambda path: any(part in IGNORABLE for part in path.replace("\\", "/").split("/"))
@@ -2426,15 +2393,16 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
     remote = remote_for(clone, r.repo)
     if not remote:
         return [row("WARN", repo=r.repo, reason=f"no remote for {r.repo} in {clone}, local steps skipped")]
-    p = prune_git(clone, "fetch", "--quiet", remote, f"+refs/heads/{base}:refs/remotes/{remote}/{base}")
+    p = git(clone, "fetch", "--quiet", remote, f"+refs/heads/{base}:refs/remotes/{remote}/{base}", check=False)
     if p.returncode != 0:
         return [row("WARN", repo=r.repo, reason=f"git fetch {remote} {base} failed in {clone}, local steps skipped: "
                                                 f"{p.stderr.strip()[:300]}")]
     base_ref = f"refs/remotes/{remote}/{base}"
-    branches = dict(line.split("\0") for line in prune_git(
-        clone, "for-each-ref", "refs/heads", "--format=%(refname:lstrip=2)%00%(objectname)").stdout.splitlines())
-    in_base = set(prune_git(clone, "for-each-ref", f"--merged={base_ref}", "refs/heads",
-                            "--format=%(refname:lstrip=2)").stdout.splitlines())
+    branches = dict(line.split("\0") for line in git(
+        clone, "for-each-ref", "refs/heads", "--format=%(refname:lstrip=2)%00%(objectname)",
+        check=False).stdout.splitlines())
+    in_base = set(git(clone, "for-each-ref", f"--merged={base_ref}", "refs/heads",
+                      "--format=%(refname:lstrip=2)", check=False).stdout.splitlines())
     trees = worktrees(clone)
     mains = {same_path(m) for m in main_clones} | ({same_path(trees[0]["path"])} if trees else set())
     # A worktree whose folder is gone holds its branch until --apply prunes it, which needs a complete protect file
@@ -2449,9 +2417,9 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
     # B needs each candidate PR's head; fetch the ones the clone lacks in one go.
     wanted = {p["number"]: p["headRefOid"] for name, tip in branches.items() if tip not in by_oid
               for p in merged if p["headRefName"] == name}
-    missing = [n for n, oid in wanted.items() if prune_git(clone, "cat-file", "-e", f"{oid}^{{commit}}").returncode]
+    missing = [n for n, oid in wanted.items() if git(clone, "cat-file", "-e", f"{oid}^{{commit}}", check=False).returncode]
     if missing:
-        p = prune_git(clone, "fetch", "--quiet", remote, *(f"refs/pull/{n}/head" for n in missing))
+        p = git(clone, "fetch", "--quiet", remote, *(f"refs/pull/{n}/head" for n in missing), check=False)
         if p.returncode != 0:
             out.append(row("WARN", repo=r.repo, reason=f"couldn't fetch the heads of {len(missing)} merged PRs in "
                                                        f"{clone}, so rule B skipped them: {p.stderr.strip()[:300]}"))
@@ -2460,8 +2428,8 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
         if tip in by_oid:
             return "A", by_oid[tip]["number"]
         for p in merged:
-            if p["headRefName"] == name and prune_git(clone, "merge-base", "--is-ancestor", tip,
-                                                      p["headRefOid"]).returncode == 0:
+            if p["headRefName"] == name and git(clone, "merge-base", "--is-ancestor", tip,
+                                                p["headRefOid"], check=False).returncode == 0:
                 return "B", p["number"]
         if name.startswith("t3/") and name in in_base and name not in checked_out:
             return "C", None
@@ -2535,8 +2503,8 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
         if work:
             out.append(row("REPORT", "worktree", r.repo, path=str(w["path"]), kind="has-work",
                            reason=path_count(len(work))))
-        elif work == [] and w["head"] and prune_git(clone, "merge-base", "--is-ancestor", w["head"],
-                                                    base_ref).returncode == 0:
+        elif work == [] and w["head"] and git(clone, "merge-base", "--is-ancestor", w["head"],
+                                              base_ref, check=False).returncode == 0:
             free, free_size = free + 1, free_size + dir_size(w["path"])
     if free:
         out.append(row("REPORT", "worktree", r.repo, kind="commit-free", size_bytes=free_size,
@@ -2545,8 +2513,8 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
     fork_remote = remote_for(clone, r.fork)  # the API docs clone has none
     if fork_remote:
         prefix = f"refs/remotes/{fork_remote}/"
-        for line in prune_git(clone, "for-each-ref", prefix,
-                              "--format=%(refname)%00%(objectname)%00%(symref)").stdout.splitlines():
+        for line in git(clone, "for-each-ref", prefix,
+                        "--format=%(refname)%00%(objectname)%00%(symref)", check=False).stdout.splitlines():
             ref, oid, symref = line.split("\0")
             b = ref[len(prefix):]
             if not symref and b not in ("HEAD", base) and b not in facts["fork_branches"]:  # an alias stays
@@ -2604,14 +2572,14 @@ def apply_fork(r: PruneRepo, x: dict) -> dict:
 
 def apply_local(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
     """Delete one local branch, linked worktree (then its branch) or tracking ref, each only while it's where the
-    plan saw it, and a worktree only while it holds no work. Both are checked again before each try: prune_git
+    plan saw it, and a worktree only while it holds no work. Both are checked again before each try: git()
     tries once more after a lock error, and a lock that stays is left alone. A worktree removed
     whose branch then can't go comes back as its DELETE and a WARN."""
     clone, name = r.clone, x["name"]
     keep = lambda why, **kw: dict(x, action="KEEP", kind="merged-kept", reason=why, **kw)
 
     def branch_unmoved():
-        if prune_git(clone, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}").stdout.strip() != x["sha"]:
+        if git(clone, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False).stdout.strip() != x["sha"]:
             raise Stale("moved since the plan")
 
     def failed(what: str, p: subprocess.CompletedProcess, then: str = "") -> dict:
@@ -2619,7 +2587,7 @@ def apply_local(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
 
     if x["scope"] == "ref":
         # only if it hasn't moved; --no-deref deletes a symbolic ref itself, never the ref it points at
-        p = prune_git(clone, "update-ref", "--no-deref", "-d", f"refs/remotes/{name}", x["sha"])
+        p = git(clone, "update-ref", "--no-deref", "-d", f"refs/remotes/{name}", x["sha"], check=False)
         return [x if p.returncode == 0 else failed(f"git update-ref -d refs/remotes/{name}", p)]
     done = []
     if x["scope"] == "worktree":
@@ -2634,14 +2602,14 @@ def apply_local(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
                 raise Stale(why)
             where_planned()  # last, so a switch during the file checks is caught right before the removal
         try:  # never --force: git refuses a worktree with changes
-            p = prune_git(clone, "worktree", "remove", x["path"], check=still_clean)
+            p = git(clone, "worktree", "remove", x["path"], before=still_clean, check=False)
         except Stale as e:
             return [keep(str(e))]
         if p.returncode:
             return [failed(f"git worktree remove {x['path']}", p, f", so {name} stays")]
         done = [x]
     try:
-        p = prune_git(clone, "branch", "-D", name, check=branch_unmoved)
+        p = git(clone, "branch", "-D", name, before=branch_unmoved, check=False)
     except Stale as e:  # after a removed worktree, the KEEP is the branch's alone
         return done + [keep(str(e), scope="branch", path=None, size_bytes=None) if done else keep(str(e))]
     return done + [failed(f"git branch -D {name}", p)] if p.returncode else [x]
@@ -2666,7 +2634,7 @@ def prune_worktree_entries(r: PruneRepo, protect: Protect) -> list[dict]:
     if prune_held(worktrees(r.clone), protect):
         return [row("INFO", repo=r.repo, reason="a thread holds a worktree whose folder is gone, so git worktree "
                                                 "prune didn't run")]
-    p = prune_git(r.clone, "worktree", "prune", "--verbose")
+    p = git(r.clone, "worktree", "prune", "--verbose", check=False)
     n = sum(line.startswith("Removing ") for line in (p.stdout + p.stderr).splitlines())
     if p.returncode:
         return [row("WARN", repo=r.repo, reason=f"git worktree prune failed in {r.clone}: {p.stderr.strip()[:300]}")]
@@ -2784,11 +2752,11 @@ def lock_waits(root: Path, since: dt.date) -> list[str]:
     lines = []
     # First parent: a lock PR counts when it merged, and each move compares with the lock before the merge.
     for entry in git(root, "log", "--first-parent", f"--since={since}", "--reverse", "--format=%H %cI", "--",
-                     "swarms/rules.lock").splitlines():
+                     "swarms/rules.lock").stdout.splitlines():
         sha, moved = entry.split()
         moved_at = dt.datetime.fromisoformat(moved.replace("Z", "+00:00"))
-        before = json.loads(git(root, "show", f"{sha}^:swarms/rules.lock", check=False) or "{}")
-        after = json.loads(git(root, "show", f"{sha}:swarms/rules.lock"))
+        before = json.loads(git(root, "show", f"{sha}^:swarms/rules.lock", check=False).stdout.strip() or "{}")
+        after = json.loads(git(root, "show", f"{sha}:swarms/rules.lock").stdout.strip())
         for name, repos in after.items():
             for repo, new in repos.items():
                 old = before.get(name, {}).get(repo)
@@ -2851,7 +2819,7 @@ def tree_commits(tree: Path, side: Repo, ref: str) -> tuple[str, list[tuple[str,
     """The base a tree's branch is compared with, and the commits `ref` has that the base doesn't."""
     base = f"{upstream_remote(tree, side.repo)}/{side.base}"
     out = []
-    for entry in git(tree, "log", "--format=%H%x00%P%x00%B%x01", f"{base}..{ref}", "--").split("\x01"):
+    for entry in git(tree, "log", "--format=%H%x00%P%x00%B%x01", f"{base}..{ref}", "--").stdout.strip().split("\x01"):
         if entry.strip():
             sha, parents, message = entry.strip().split("\x00", 2)
             out.append((sha, message, len(parents.split())))
@@ -4212,11 +4180,11 @@ def cmd_snapshot(a):
     for side in a.t.repos:
         repo, folder = side.repo, dest / side.short
         # swarms has example paths near 180 characters, past Windows' 260 limit under a deep --dest.
-        p = subprocess.run(["git", "clone", "--quiet", "--depth", "1", "-c", "core.longpaths=true",
-                            f"https://github.com/{repo}.git", str(folder)], capture_output=True, text=True)
+        p = git(None, "clone", "--quiet", "--depth", "1", "-c", "core.longpaths=true",
+                f"https://github.com/{repo}.git", folder, check=False)
         if p.returncode != 0:
             raise SystemExit(f"FAIL clone {repo}: {p.stderr.strip()}")
-        print(f"{repo} {git(folder, 'rev-parse', '--short', 'HEAD')} {folder}")
+        print(f"{repo} {git(folder, 'rev-parse', '--short', 'HEAD').stdout.strip()} {folder}")
 
 
 def cmd_run(a):
@@ -4294,7 +4262,7 @@ def pending_seats(root: Path, key: str) -> list[tuple[str, str, float]]:
         if not seats or brief_key(council.source(task)) != key:
             continue
         # The commit time, since a pull stamps a file from another machine with this machine's clock.
-        changed = tasks_git(root, "log", "-1", "--format=%ct", "--", f"{task.name}/item.json").stdout.strip()
+        changed = git(root, "log", "-1", "--format=%ct", "--", f"{task.name}/item.json", check=False).stdout.strip()
         out += [(seat, model, float(changed or path.stat().st_mtime)) for seat, model in seats]
     return out
 
@@ -4339,7 +4307,7 @@ def cmd_tasks(a):
             commit_all(root, a.message or f"Files written on {machine()}")
             with tasks_write(a.message or f"Files written on {machine()}"):
                 pass
-    print(tasks_git(root, "status", "-sb").stdout.splitlines()[0])
+    print(git(root, "status", "-sb", check=False).stdout.splitlines()[0])
     return 0
 
 
@@ -4635,14 +4603,13 @@ def change_under_review(a):
     if not a.tree:
         raise SystemExit("FAIL give a PR number or --tree")
     tree = Path(a.tree).resolve()
-    if git(tree, "status", "--porcelain", "--untracked-files=all"):
+    if git(tree, "status", "--porcelain", "--untracked-files=all").stdout.strip():
         print("WARN uncommitted changes aren't counted; commit first")
-    base = git(tree, "merge-base", a.base, "HEAD")
-    diff = git(tree, "diff", "--no-renames", "--unified=0", base, "HEAD")
+    base = git(tree, "merge-base", a.base, "HEAD").stdout.strip()
+    diff = git(tree, "diff", "--no-renames", "--unified=0", base, "HEAD").stdout.strip()
 
     def read(path: str) -> str | None:  # from HEAD, like the diff: the working tree can hold later edits
-        p = subprocess.run(["git", "-C", str(tree), "show", f"HEAD:{path}"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
+        p = git(tree, "show", f"HEAD:{path}", check=False)
         return p.stdout if p.returncode == 0 else None
 
     return diff, read

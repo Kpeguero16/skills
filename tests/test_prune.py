@@ -16,6 +16,8 @@ from unittest import mock
 
 from _load import swarms
 
+import gitrun  # noqa: E402  (_load puts the scripts folder on sys.path)
+
 SWARMS = "kyegomez/swarms"
 API = "The-Swarm-Corporation/Swarms-API"
 SKILLS = "Kpeguero16/skills"
@@ -737,16 +739,16 @@ class ApplyLocal(ApplyCase):
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text("")
         waits = []
-        with mock.patch.object(swarms.time, "sleep", waits.append):
+        with mock.patch.object(gitrun, "sleep", waits.append):
             code, out, _ = self.apply()
         self.assertEqual(code, 1, out)
-        self.assertEqual(len(waits), 1)
+        self.assertEqual(waits, [gitrun.LOCK_WAIT])
         self.assertTrue(any(g.startswith(f"WARN {SWARMS}: git branch -D t3/a failed: ") for g in out.splitlines()),
                         out)
         self.assertTrue(lock.exists())
         self.assertIn("t3/a", self.branches())
         # the other git lets go before the second try
-        with mock.patch.object(swarms.time, "sleep", lambda s: lock.unlink()):
+        with mock.patch.object(gitrun, "sleep", lambda s: lock.unlink()):
             code, out, _ = self.apply()
         self.assertEqual(code, 0, out)
         self.assertIn(f"DELETE branch {SWARMS} t3/a {a[:8]} A #9", out.splitlines())
@@ -924,15 +926,15 @@ class ApplyLocal(ApplyCase):
         wt, tip = self.worktree("t3/done")
         age(wt)
         moved = self.c.commit("master")
-        real = swarms.prune_git
+        real = swarms.git
 
-        def racing(clone, *args, **kw):
+        def racing(clone, *args, **kw):  # the real git, with another session's update right after the removal
             p = real(clone, *args, **kw)
             if args[:2] == ("worktree", "remove") and p.returncode == 0:
                 git(self.c.path, "update-ref", "refs/heads/t3/done", moved)
             return p
         planned = swarms.row("DELETE", "worktree", SWARMS, path=str(wt), name="t3/done", sha=tip, rule="A", pr=1)
-        with mock.patch.object(swarms, "prune_git", racing):
+        with mock.patch.object(swarms, "git", racing):
             got = swarms.apply_local(self.c.repo(), planned)
         self.assertEqual(lines(got), [f"DELETE worktree {SWARMS} {wt} t3/done {tip[:8]} A #1",
                                       f"KEEP branch {SWARMS} t3/done {tip[:8]} A #1: moved since the plan"])
@@ -950,7 +952,7 @@ class ApplyLocal(ApplyCase):
             lock.unlink()
             git(self.c.path, "update-ref", "refs/heads/t3/a", moved)
         planned = swarms.row("DELETE", "branch", SWARMS, name="t3/a", sha=a, rule="A", pr=9)
-        with mock.patch.object(swarms.time, "sleep", other_git_moves_it):
+        with mock.patch.object(gitrun, "sleep", other_git_moves_it):
             got = swarms.apply_local(self.c.repo(), planned)
         self.assertEqual(lines(got), [f"KEEP branch {SWARMS} t3/a {a[:8]} A #9: moved since the plan"])
         self.assertEqual(git(self.c.path, "rev-parse", "refs/heads/t3/a"), moved)
@@ -961,7 +963,7 @@ class ApplyLocal(ApplyCase):
         lock = self.c.path / ".git" / "refs" / "heads" / "t3" / "done.lock"
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text("")
-        with mock.patch.object(swarms.time, "sleep", lambda s: None):
+        with mock.patch.object(gitrun, "sleep", lambda s: None):
             code, out, _ = self.apply()
         got = out.splitlines()
         self.assertEqual(code, 1, out)

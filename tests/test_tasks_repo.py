@@ -89,16 +89,27 @@ class TasksRepo(unittest.TestCase):
         git(pc, "add", "-A")
         git(pc, "commit", "-qm", "pc")
         git(pc, "push", "-q", "origin", "HEAD")
-        real = swarms.tasks_git
-        def racing(root, *args):
+        real = swarms.git
+        def racing(root, *args, **kw):  # the real git, with another session's write right before the rebase
             if args[:1] == ("rebase",) and (mac / "spec.md").read_text(encoding="utf-8") == "one\n":
-                (mac / "spec.md").write_text("two\n", encoding="utf-8")  # the other session's write
-            return real(root, *args)
-        with mock.patch.object(swarms, "tasks_git", racing):
+                (mac / "spec.md").write_text("two\n", encoding="utf-8")
+            return real(root, *args, **kw)
+        with mock.patch.object(swarms, "git", racing):
             swarms.tasks_pull(mac, again=True)
         self.assertEqual(git(mac, "status", "--porcelain"), "")
         self.assertEqual(git(mac, "show", "HEAD:spec.md"), "two\n")
         self.assertEqual((mac / "pc.md").read_text(encoding="utf-8"), "pc\n")
+
+    def test_a_write_waits_out_another_sessions_index_lock(self):
+        import gitrun
+        mac = self.clone("mac")
+        (mac / "spec.md").write_text("one\n", encoding="utf-8")
+        lock = mac / ".git" / "index.lock"
+        lock.write_text("")  # another session's git is in the middle of a command
+        with mock.patch.object(gitrun, "sleep", lambda s: lock.unlink()):
+            swarms.tasks_pull(mac, again=True)
+        self.assertEqual(git(mac, "status", "--porcelain"), "")
+        self.assertEqual(git(mac, "show", "HEAD:spec.md"), "one\n")
 
     def test_a_rebase_that_cant_start_says_so_instead_of_naming_a_conflict(self):
         mac = self.clone("mac")

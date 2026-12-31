@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from _load import swarms
+from _repos import MainClone, git
 
 SWARMS, DOCS = "kyegomez/swarms", "The-Swarm-Corporation/swarms-framework-docs"
 API, API_DOCS = "The-Swarm-Corporation/Swarms-API", "The-Swarm-Corporation/swarms-api-docs"
@@ -112,25 +113,25 @@ class Standup(unittest.TestCase):
     def test_the_run_folder_gets_api_prs_but_no_docs_prs_and_checks_each_out_from_its_own_clone_and_base(self):
         def fake_gh(*args, **kwargs):
             if args[:2] == ("pr", "view"):
-                return {"baseRefName": "master" if SWARMS in args else "main", "headRefOid": "a" * 40}
+                c = clones[SWARMS if SWARMS in args else API]
+                return {"baseRefName": c.base, "headRefOid": heads[c]}
             return fake_search(*args)[:1]
 
-        fetched = {}
-
-        def fake_git(path, *args, check=True):
-            if args[0] == "fetch":
-                fetched[Path(path).name] = args[-1]
-            return "b" * 40 if args[0] == "merge-base" else ""
-
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake_gh), \
-                mock.patch.object(swarms, "git", fake_git), mock.patch.object(swarms, "upstream_remote", lambda c, r: "up"), \
-                mock.patch.dict("os.environ", {"SWARMS_REPO": f"{tmp}/fw", "SWARMS_API_REPO": f"{tmp}/api"}), \
-                redirect_stdout(io.StringIO()):
-            swarms.main(["prs-today", "--out", tmp, "--date", "2026-12-07", "--target", "framework"])
-            swarms.main(["checkout", "--run", tmp, "--target", "framework"])
-            made = sorted(p.name for p in Path(tmp).iterdir())
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve() / "run"
+            clones = {SWARMS: MainClone(run.parent, SWARMS, "master"), API: MainClone(run.parent, API, "main")}
+            bases = {c: git(c.up, "rev-parse", c.base) for c in clones.values()}
+            heads = {c: c.pr(4100) for c in clones.values()}
+            with mock.patch.object(swarms, "gh", fake_gh), redirect_stdout(io.StringIO()), \
+                    mock.patch.dict("os.environ", {"SWARMS_REPO": str(clones[SWARMS].path),
+                                                   "SWARMS_API_REPO": str(clones[API].path)}):
+                swarms.main(["prs-today", "--out", str(run), "--date", "2026-12-07", "--target", "framework"])
+                made = sorted(p.name for p in run.iterdir())
+                swarms.main(["checkout", "--run", str(run), "--target", "framework"])
+            trees = {c: [git(run / f"{kind}-{short}-4100", "rev-parse", "HEAD") for kind in ("wt", "base")]
+                     for c, short in ((clones[SWARMS], "swarms"), (clones[API], "swarms-api"))}
         self.assertEqual(made, ["swarms-4100.json", "swarms-api-4100.json"])
-        self.assertEqual(fetched, {"fw": "refs/pull/4100/head", "api": "refs/pull/4100/head"})
+        self.assertEqual(trees, {c: [heads[c], bases[c]] for c in clones.values()})
 
 
 class Retro(unittest.TestCase):

@@ -21,6 +21,8 @@ goes, unless --force is given.
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.util
 import json
 import os
 import shutil
@@ -208,13 +210,23 @@ def install(home: Path, clone: Path, dry: bool = False) -> list[str]:
             *link_codex(home, clone, dry, backup), *merge_settings(home, clone, dry)]
 
 
-def git(clone: Path, *args: str, timeout: float = 10) -> str:
-    """git's output, or "" when it fails."""
+@functools.cache
+def target():
+    """The Target module, loaded by path the way the session hook loads this file. Its probe asks git a question
+    quietly: the answer is "" when git fails.
+
+    It's loaded under a name of the installer's own, not as `target`. update() runs before the session hook imports
+    target, and that import must read the file as the fast-forward left it."""
+    name = "install_target"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "skills/swarms-tools/scripts/target.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # before it runs: its dataclasses look their module up there
     try:
-        p = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return p.stdout.strip() if p.returncode == 0 else ""
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[name]
+        raise
+    return module
 
 
 def fetch(clone: Path, wait: float) -> bool:
@@ -232,6 +244,7 @@ def fetch(clone: Path, wait: float) -> bool:
 
 
 def state(clone: Path) -> dict:
+    git = target().probe
     counts = git(clone, "rev-list", "--left-right", "--count", "HEAD...origin/main").split()
     return {"branch": git(clone, "symbolic-ref", "--quiet", "--short", "HEAD"),
             "dirty": bool(git(clone, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")),
@@ -247,7 +260,7 @@ def update(home: Path, clone: Path = ROOT, wait: float = 4) -> None:
         fetch(clone, wait)
         s = state(clone)
         if s["branch"] == "main" and not s["dirty"] and not s["ahead"] and s["behind"]:
-            git(clone, "merge", "--ff-only", "--quiet", "origin/main")
+            target().probe(clone, "merge", "--ff-only", "--quiet", "origin/main")
     except Exception:
         pass
 
