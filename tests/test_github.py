@@ -421,6 +421,72 @@ class GhAdapter(unittest.TestCase):
             self.assertEqual(str(stop.exception), f"gh pr list --repo {REPO} {flags} hit its limit of 3")
         self.assertEqual(self.ran()[0], f"pr list --repo {REPO} --state open --limit 4 --json {fields}")
 
+    def test_my_prs_in_every_state_are_one_lean_list_that_is_taken_as_long_as_it_comes(self):
+        row = lambda n, state, **more: {  # noqa: E731
+            "number": n, "title": f"[FIX][a][Fix {n}]", "state": state, "createdAt": "2026-12-01T10:00:00Z",
+            "mergedAt": None, "closedAt": None, "additions": 2, "deletions": 1, "url": f"https://github.com/{REPO}/pull/{n}",
+            "reviewDecision": "", "body": "Closes #40.", **more}
+        self.replies([row(7, "MERGED", mergedAt="2026-12-02T10:00:00Z", closedAt="2026-12-02T10:00:00Z"),
+                      row(6, "OPEN", reviewDecision="CHANGES_REQUESTED", body=None)])
+        self.assertEqual(self.hub.authored(REPO, "Kpeguero16"), [
+            github.Activity(github.PR(repo=REPO, number=7, url=f"https://github.com/{REPO}/pull/7", state="MERGED",
+                                      title="[FIX][a][Fix 7]", body="Closes #40.", created="2026-12-01T10:00:00Z",
+                                      merged="2026-12-02T10:00:00Z", closed="2026-12-02T10:00:00Z", additions=2, deletions=1)),
+            github.Activity(github.PR(repo=REPO, number=6, url=f"https://github.com/{REPO}/pull/6", title="[FIX][a][Fix 6]",
+                                      created="2026-12-01T10:00:00Z", additions=2, deletions=1),
+                            review_decision="CHANGES_REQUESTED")])
+        fields = "number,title,state,createdAt,mergedAt,closedAt,additions,deletions,url,reviewDecision,body"
+        self.assertEqual(self.ran(), [f"pr list --repo {REPO} --author Kpeguero16 --state all --limit 1000 --json {fields}"])
+        # Unlike every_pr(), a list as long as its limit is what the caller gets.
+        self.replies([row(n, "OPEN") for n in (3, 2, 1)])
+        self.assertEqual([a.pr.number for a in self.hub.authored(REPO, "Kpeguero16", limit=3)], [3, 2, 1])
+        self.assertIn("--limit 3 ", self.ran()[0])
+
+    def test_the_merges_since_a_day_come_with_their_files_and_a_full_list_is_taken_too(self):
+        row = lambda n, who, *paths: {"number": n, "title": f"[FIX][a][Fix {n}]", "body": "", "author": who,  # noqa: E731
+                                      "mergedAt": "2026-12-02T10:00:00Z", "files": [{"path": p, "additions": 1} for p in paths]}
+        self.replies([row(9, {"login": "kyegomez"}, "swarms/a.py", "tests/test_a.py"), row(8, None)], None)
+        self.assertEqual(self.hub.merged_since(REPO, "2026-12-01"), [
+            github.Merged(github.PR(repo=REPO, number=9, url=f"https://github.com/{REPO}/pull/9", state="MERGED",
+                                    title="[FIX][a][Fix 9]", author="kyegomez", merged="2026-12-02T10:00:00Z"),
+                          ("swarms/a.py", "tests/test_a.py")),
+            github.Merged(github.PR(repo=REPO, number=8, url=f"https://github.com/{REPO}/pull/8", state="MERGED",
+                                    title="[FIX][a][Fix 8]", merged="2026-12-02T10:00:00Z"))])
+        self.assertEqual(self.hub.merged_since(REPO, "2026-12-01"), [])
+        self.assertEqual(self.ran()[0], f"pr list --repo {REPO} --state merged --limit 1000 --search merged:>=2026-12-01 "
+                                        "--json number,title,body,author,mergedAt,files")
+        self.replies([row(n, None) for n in (2, 1)])
+        self.assertEqual(len(self.hub.merged_since(REPO, "2026-12-01", limit=2)), 2)
+        self.assertIn("--limit 2 ", self.ran()[0])
+
+    def test_what_was_said_on_a_pr_is_its_comments_and_reviews_and_nothing_else_is_asked(self):
+        kye = {"login": "kyegomez"}
+        self.replies({"comments": [{"author": kye, "createdAt": "2026-12-02T11:00:00Z", "body": "first"}],
+                      "reviews": [{"author": kye, "state": "COMMENTED", "submittedAt": None, "body": ""},
+                                  {"author": None, "state": "APPROVED", "submittedAt": "2026-12-02T12:00:00Z", "body": "ok"}]},
+                     {"comments": [], "reviews": []}, {"err": "HTTP 500"})
+        self.assertEqual(self.hub.said(REPO, 7), github.Activity(
+            comments=(github.Comment("kyegomez", "2026-12-02T11:00:00Z", "first"),),
+            reviews=(github.Review("kyegomez", "COMMENTED", "", ""), github.Review("", "APPROVED", "2026-12-02T12:00:00Z", "ok"))))
+        self.assertEqual(self.hub.said(REPO, 8), github.Activity())
+        self.assertEqual(self.ran()[0], f"pr view 7 --repo {REPO} --json reviews,comments")
+        with self.assertRaises(github.GhError) as stop:  # the Ledger sync prints this beside the repo's name
+            self.hub.said(REPO, 9)
+        self.assertEqual(str(stop.exception), "gh pr view 9 --repo ...: HTTP 500")
+
+    def test_an_issues_closers_are_when_it_opened_and_the_urls_of_the_prs_that_close_it(self):
+        self.replies({"createdAt": "2026-11-22T22:06:00Z", "closedByPullRequestsReferences": [
+                          {"number": 3696, "url": f"https://github.com/{REPO}/pull/3696"},
+                          {"number": 12, "url": f"https://github.com/{FORK}/pull/12"}]},
+                     {"createdAt": "2026-11-22T22:06:00Z", "closedByPullRequestsReferences": None},
+                     {"err": "GraphQL: Could not resolve to an Issue with the number of 5."})
+        self.assertEqual(self.hub.closers(REPO, 3676), github.Closers(
+            "2026-11-22T22:06:00Z", (f"https://github.com/{REPO}/pull/3696", f"https://github.com/{FORK}/pull/12")))
+        self.assertEqual(self.hub.closers(REPO, 3677), github.Closers("2026-11-22T22:06:00Z"))
+        self.assertEqual(self.ran()[0], f"issue view 3676 --repo {REPO} --json createdAt,closedByPullRequestsReferences")
+        with self.assertRaises(github.Absent):
+            self.hub.closers(REPO, 5)
+
     def test_a_repos_branches_are_read_over_every_page(self):
         branch = lambda name, sha: {"name": name, "commit": {"sha": sha * 40}, "protected": False}
         self.replies([[branch("master", "0"), branch("fix/a", "a")], [branch("fix/b", "b")]], None)
@@ -673,6 +739,43 @@ class InMemory(unittest.TestCase):
         with self.assertRaises(github.GhError) as stop:
             hub.every_pr(REPO, state="all", limit=4)
         self.assertEqual(str(stop.exception), f"gh pr list --repo {REPO} --state all hit its limit of 4")
+
+    def test_an_authors_prs_carry_what_was_stated_of_each_and_are_cut_at_the_limit(self):
+        said = github.Activity(review_decision="CHANGES_REQUESTED", comments=(github.Comment("kyegomez", "t", "split it"),))
+        mine = [github.PR(repo=REPO, number=n, author="Kpeguero16", state=state)
+                for n, state in ((1, "MERGED"), (2, "CLOSED"), (3, "OPEN"))]
+        hub = github.Memory(prs=[*mine, github.PR(repo=REPO, number=4, author="other")], activities={(REPO, 2): said})
+        found = hub.authored(REPO, "Kpeguero16")
+        self.assertEqual([(a.pr, a.review_decision) for a in found],
+                         [(mine[2], ""), (mine[1], "CHANGES_REQUESTED"), (mine[0], "")])
+        self.assertEqual([a.pr.number for a in hub.authored(REPO, "Kpeguero16", limit=2)], [3, 2])  # no refusal
+        self.assertEqual((hub.said(REPO, 2).comments, hub.said(REPO, 3)), (said.comments, github.Activity(pr=mine[2])))
+        with self.assertRaises(github.Absent):
+            hub.said(REPO, 9)
+        self.assertEqual(hub.authored(FORK, "Kpeguero16"), [])
+        hub.fail("authored", REPO, "HTTP 502")
+        with self.assertRaisesRegex(github.GhError, "HTTP 502"):
+            hub.authored(REPO, "Kpeguero16")
+
+    def test_the_merges_since_a_day_go_by_the_utc_day_each_merged_on(self):
+        hub = github.Memory(prs=[github.PR(repo=REPO, number=1, state="MERGED", merged="2026-11-30T23:59:59Z"),
+                                 github.PR(repo=REPO, number=2, state="MERGED", merged="2026-12-01T00:00:00Z"),
+                                 github.PR(repo=REPO, number=3, state="MERGED", merged="2026-12-05T00:00:00Z"),
+                                 github.PR(repo=REPO, number=4, state="CLOSED", closed="2026-12-05T00:00:00Z"),
+                                 github.PR(repo=REPO, number=5)], changed={(REPO, 2): ["swarms/a.py"]})
+        self.assertEqual([(m.pr.number, m.files) for m in hub.merged_since(REPO, "2026-12-01")],
+                         [(3, ()), (2, ("swarms/a.py",))])
+        self.assertEqual([m.pr.number for m in hub.merged_since(REPO, "2026-11-01", limit=2)], [3, 2])
+
+    def test_an_issues_closers_are_stated_and_asking_for_any_other_is_an_error(self):
+        closers = github.Closers("2026-11-22T22:06:00Z", (f"https://github.com/{REPO}/pull/3696",))
+        hub = github.Memory(closers={(REPO, 3676): closers})
+        self.assertEqual(hub.closers(REPO, "3676"), closers)
+        with self.assertRaises(github.Unseeded):
+            hub.closers(REPO, 1)
+        hub.fail("closers", REPO, "HTTP 502")
+        with self.assertRaises(github.GhError):
+            hub.closers(REPO, 3676)
 
     def test_a_default_branch_is_stated_a_sync_is_kept_and_a_failure_may_be_any_error(self):
         hub = github.Memory(defaults={FORK: "master"}, heads={(REPO, "master"): "1" * 40, (FORK, "master"): "0" * 40})

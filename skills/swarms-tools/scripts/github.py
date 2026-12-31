@@ -8,9 +8,9 @@ view(): the record the standup's facts files hold, which is written as gh printe
 There is no instance at module level (docs/adr/0001-no-active-target.md): swarms.py's main() makes one `Gh`
 and passes it down as `hub`, beside the Target.
 
-The publish path, the PR facts that status, the standup, ci, competition, copies and models read, and all of
-prune are here so far. The Ledger sync, the rules watch, the picks and doctor still use swarms.py's own gh(),
-and they read PRs too.
+The publish path, the PR facts that status, the standup, ci, competition, copies and models read, all of prune
+and what the Ledger sync reads are here so far. The rules watch, the picks and doctor still use swarms.py's own
+gh(), and they read PRs too.
 """
 from __future__ import annotations
 
@@ -70,6 +70,8 @@ LABELERS = ("triage", "push", "maintain", "admin")
 API_PATCH = "gh-api-patch"  # a Profile's body_edit for a repo where gh pr edit fails
 # every_pr() asks for this many and refuses a list that long: GitHub may have cut it off.
 WHOLE_LIMIT = 1000
+# authored() and merged_since() ask for this many and take a list that long as it comes.
+LIST_LIMIT = 1000
 
 
 # ---------------------------------------------------------------- the named values
@@ -236,6 +238,22 @@ class PRCommits:
     total: int = 0
 
 
+@dataclass(frozen=True)
+class Merged:
+    """A merged PR with the paths of the files it changed."""
+
+    pr: PR = PR()
+    files: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Closers:
+    """When an issue was opened, and the URLs of the PRs that close it."""
+
+    opened: str = ""
+    prs: tuple[str, ...] = ()
+
+
 # What drop_branch() did with a branch.
 DROPPED = "dropped"  # it is deleted
 GONE = "gone"  # someone else had deleted it
@@ -300,6 +318,26 @@ class GitHub:
 
     def activity(self, url: str) -> Activity:
         """An open PR, by its URL, with where it stands and what was said and done on it. One call."""
+        raise NotImplementedError
+
+    def authored(self, repo: str, author: str, *, limit: int = LIST_LIMIT) -> list[Activity]:
+        """The newest `limit` PRs of `author` on a repo, in every state. A longer list is cut there and nothing
+        says so. Of each, only `review_decision` and the PR's `number`, `url`, `state`, `title`, `body`,
+        `created`, `merged`, `closed`, `additions` and `deletions` are promised."""
+        raise NotImplementedError
+
+    def merged_since(self, repo: str, day: str, *, limit: int = LIST_LIMIT) -> list[Merged]:
+        """The PRs merged into a repo on `day`, as YYYY-MM-DD, or later, anyone's, with the files each changed.
+        A list longer than `limit` is cut there and nothing says so. Of the PR only `number`, `title`, `body`,
+        `author` and `merged` are promised."""
+        raise NotImplementedError
+
+    def said(self, repo: str, number: int | str) -> Activity:
+        """What was said on a PR. Of the Activity only `comments` and `reviews` are promised."""
+        raise NotImplementedError
+
+    def closers(self, repo: str, number: int | str) -> Closers:
+        """When an issue was opened and which PRs close it, on any repo."""
         raise NotImplementedError
 
     def view(self, repo: str, number: int | str) -> dict:
@@ -469,6 +507,9 @@ nodes{commit{oid message parents{totalCount}}}}}}}}"""
 # flag, even into a pipe. Older gh has no such flag and prints them anyway, so the flag is dropped there.
 ESCAPE_FLAG = "--allow-escape-sequences"
 ISSUE_FIELDS = "number,url,state,title,body,author,labels"
+# What authored() and merged_since() read, for up to a thousand PRs in one call each.
+AUTHORED_FIELDS = "number,title,state,createdAt,mergedAt,closedAt,additions,deletions,url,reviewDecision,body"
+MERGED_FIELDS = "number,title,body,author,mergedAt,files"
 # What every_pr() reads: enough to say where each PR's branch is, and cheap for a thousand PRs in one call.
 LEAN_PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,headRepositoryOwner"
 
@@ -539,6 +580,10 @@ def _review(r: dict) -> Review:
     return Review(_login(r.get("author")), r.get("state") or "", r.get("submittedAt") or "", r.get("body") or "")
 
 
+def _comment(c: dict) -> Comment:
+    return Comment(_login(c.get("author")), c.get("createdAt") or "", c.get("body") or "")
+
+
 def _activity(d: dict) -> Activity:
     """A PR as gh pr view prints it for VIEW_FIELDS and ACTIVITY_FIELDS."""
     pushes = []
@@ -549,8 +594,7 @@ def _activity(d: dict) -> Activity:
         pr=_pr(d), mergeable=d.get("mergeable") or "", merge_state=d.get("mergeStateStatus") or "",
         review_decision=d.get("reviewDecision") or "", changed_files=d.get("changedFiles") or 0,
         checks=tuple(_check(c) for c in d.get("statusCheckRollup") or []),
-        comments=tuple(Comment(_login(c.get("author")), c.get("createdAt") or "", c.get("body") or "")
-                       for c in d.get("comments") or []),
+        comments=tuple(_comment(c) for c in d.get("comments") or []),
         reviews=tuple(_review(r) for r in d.get("reviews") or []), commits=tuple(pushes),
         latest_reviews=tuple(_review(r) for r in d.get("latestReviews") or []),
         review_requests=tuple(r.get("login") or r.get("slug") or r.get("name") or "" for r in d.get("reviewRequests") or []))
@@ -642,6 +686,32 @@ class Gh(GitHub):
 
     def activity(self, url) -> Activity:
         return _activity(self._run("pr", "view", url, "--json", f"{VIEW_FIELDS},{ACTIVITY_FIELDS}"))
+
+    def authored(self, repo, author, *, limit=LIST_LIMIT) -> list[Activity]:
+        found = self._run("pr", "list", "--repo", repo, "--author", author, "--state", "all", "--limit", limit,
+                          "--json", AUTHORED_FIELDS) or []
+        return [Activity(PR(repo=repo, number=d["number"], url=d.get("url") or pr_url(repo, d["number"]),
+                            state=d["state"], title=d["title"], body=d.get("body") or "", created=d["createdAt"],
+                            merged=d.get("mergedAt") or "", closed=d.get("closedAt") or "",
+                            additions=d["additions"], deletions=d["deletions"]),
+                         review_decision=d.get("reviewDecision") or "") for d in found]
+
+    def merged_since(self, repo, day, *, limit=LIST_LIMIT) -> list[Merged]:
+        found = self._run("pr", "list", "--repo", repo, "--state", "merged", "--limit", limit, "--search",
+                          f"merged:>={day}", "--json", MERGED_FIELDS) or []
+        return [Merged(PR(repo=repo, number=d["number"], url=pr_url(repo, d["number"]), state="MERGED",
+                          title=d["title"], body=d.get("body") or "", author=_login(d.get("author")),
+                          merged=d["mergedAt"]),
+                       tuple(f["path"] for f in d.get("files") or [])) for d in found]
+
+    def said(self, repo, number) -> Activity:
+        d = self._run("pr", "view", number, "--repo", repo, "--json", "reviews,comments") or {}
+        return Activity(comments=tuple(_comment(c) for c in d.get("comments") or []),
+                        reviews=tuple(_review(r) for r in d.get("reviews") or []))
+
+    def closers(self, repo, number) -> Closers:
+        d = self._run("issue", "view", number, "--repo", repo, "--json", "createdAt,closedByPullRequestsReferences")
+        return Closers(d["createdAt"], tuple(ref["url"] for ref in d.get("closedByPullRequestsReferences") or []))
 
     def view(self, repo, number) -> dict:
         return self._run("pr", "view", number, "--repo", repo, "--json", VIEW_FIELDS)
@@ -835,7 +905,10 @@ class Memory(GitHub):
         labeler      {repo: label} that GitHub's own labeler adds to a PR there each time its body is edited
         next_number  the number the next PR or issue opened gets
         searches     {query(...): [PR, ...]}, what each search finds
-        activities   {(repo, number): Activity}, for the PRs status judges
+        activities   {(repo, number): Activity}, for the PRs status judges; said() and authored() read what was
+                     said on a PR and its review decision from here too
+        changed      {(repo, number): the paths of the files a PR changes}
+        closers      {(repo, number): Closers}, for the issues whose closing PRs are asked for
         views        {(repo, number): the record view() gives}
         diffs        {(repo, number): the PR's diff}
         checks       {(repo, number): (Check, ...)}
@@ -853,11 +926,13 @@ class Memory(GitHub):
 
     A write changes that state, so a later read sees it, and is also kept in `opened`, `opened_issues`,
     `labeled`, `edits`, `dropped` and `synced`. A read of something that isn't there raises Absent or returns
-    nothing, as GitHub would. The login, a comparison, an activity, a view, a diff, a PR's checks and commits,
-    a branch's history, a log and a default branch have no such answer, so asking for one that was never
-    stated raises Unseeded.
+    nothing, as GitHub would: a PR with no activity stated has nothing said on it and no review decision, and
+    one with no files stated changes none. The login, a comparison, an activity, a view, a diff, a PR's checks
+    and commits, a branch's history, a log, a default branch and an issue's closers have no such answer, so
+    asking for one that was never stated raises Unseeded.
     `fail` states a failure. An activity, a view, a PR's checks or a move may be an InTurn, for a fact that
-    changes between two reads. every_pr() refuses a list as long as its limit, as Gh does.
+    changes between two reads. every_pr() refuses a list as long as its limit, as Gh does. merged_since()
+    goes by the day in each PR's `merged`, which is UTC, as GitHub's search does.
 
     Memory cannot work out what a GitHub search would find. Each search is stated as data, keyed by the query
     it was asked with: query(author="@me", state="open") for search(), and query(repo=..., search=...) for
@@ -868,7 +943,7 @@ class Memory(GitHub):
     def __init__(self, *, login: str = "", prs=(), issues=(), heads=None, files=None, comparisons=None,
                  labelers=(), labeler=None, next_number: int = 1, searches=None, views=None, diffs=None, checks=None,
                  comments=None, commits=None, history=None, runs=None, logs=None, activities=None, cut_off=None,
-                 defaults=None, moves=None, refused=None, unanswered=None):
+                 defaults=None, moves=None, refused=None, unanswered=None, changed=None, closers=None):
         self._login, self.next_number = login, next_number
         self._prs = {(p.repo.lower(), p.number): p for p in prs}
         self._issues = {(i.repo.lower(), i.number): i for i in issues}
@@ -885,6 +960,7 @@ class Memory(GitHub):
         self.edits: list[tuple[str, int, str]] = []  # (repo, number, how) for each body edit that landed
         self.defaults, self.moves = dict(defaults or {}), dict(moves or {})
         self.refused, self.unanswered = dict(refused or {}), dict(unanswered or {})
+        self.changed, self.closers_of = dict(changed or {}), dict(closers or {})
         self.dropped: list[tuple[str, str, str]] = []  # (repo, branch, the SHA it was at) for each delete that landed
         self.synced: list[tuple[str, str, str]] = []  # (fork, source, branch)
         self._failures: list[list] = []
@@ -963,6 +1039,28 @@ class Memory(GitHub):
         self._call("activity", url)
         repo, number = url_parts(url)
         return self._stated(self.activities, (repo, number), f"activity of {repo}#{number}")
+
+    def _activity_of(self, p: PR) -> Activity:
+        """What was stated for a PR, the first answer of an InTurn, or a PR nobody has said a word on."""
+        stated = self.activities.get((p.repo, p.number))
+        return (stated[0] if isinstance(stated, InTurn) else stated) or Activity(pr=p)
+
+    def authored(self, repo, author, *, limit=LIST_LIMIT) -> list[Activity]:
+        self._call("authored", repo)
+        return [dataclasses.replace(self._activity_of(p), pr=p) for p in self.prs(repo, author=author, state="all")][:limit]
+
+    def merged_since(self, repo, day, *, limit=LIST_LIMIT) -> list[Merged]:
+        self._call("merged_since", repo)
+        return [Merged(p, tuple(self.changed.get((repo, p.number), ())))
+                for p in self.prs(repo, state="merged") if p.merged[:10] >= day][:limit]
+
+    def said(self, repo, number) -> Activity:
+        self._call("said", repo)
+        return self._activity_of(self._find(repo, number))
+
+    def closers(self, repo, number) -> Closers:
+        self._call("closers", repo)
+        return self._stated(self.closers_of, (repo, int(number)), f"closers of {repo}#{number}")
 
     def view(self, repo, number) -> dict:
         self._call("view", repo)
