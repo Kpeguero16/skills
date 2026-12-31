@@ -41,8 +41,8 @@ class TextGate(unittest.TestCase):
         self.assertTrue(str(stop.exception).startswith("FAIL "), stop.exception)
         return str(stop.exception)
 
-    def approve(self, question=None, answer="Approve and post now", upstream=RULES):
-        return text_gate.approve(self.task, FW, self.question if question is None else question, answer, upstream)
+    def approve(self, question=None, answer="Approve and post now", seen=RULES):
+        return text_gate.approve(self.task, FW, self.question if question is None else question, answer, seen)
 
     def test_the_manifest_loads_with_its_defaults(self):
         code, docs = self.load()["prs"]

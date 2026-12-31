@@ -116,8 +116,8 @@ def _same_text(path: Path, want: str) -> bool:
     return want in (sha256(path), hashlib.sha256(crlf).hexdigest(), hashlib.sha256(raw).hexdigest())
 
 
-def approve(task: Path, t, question: str, answer: str | None, upstream: dict[str, str]) -> list[str]:
-    """Record Khalil's answer to the question he saw, and hash what it approves. `upstream` is the head of each
+def approve(task: Path, t, question: str, answer: str | None, seen: dict[str, str]) -> list[str]:
+    """Record Khalil's answer to the question he saw, and hash what it approves. `seen` is the head of each
     repo whose guidance the question showed. Returns the hash lines written."""
     m = load(task, t)
     missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
@@ -128,7 +128,7 @@ def approve(task: Path, t, question: str, answer: str | None, upstream: dict[str
         if t.docs_linked and pr["repo"] == t.code.repo and pr.get("public_api") is False:
             shown[f"the claim public_api: false for [{pr['id']}]"] = "public_api: false"
     answer = _khalils_answer(question, shown, answer)
-    unshown = [side.repo for side in t.repos if side.repo not in upstream]
+    unshown = [side.repo for side in t.repos if side.repo not in seen]
     if unshown:
         raise SystemExit(f"FAIL the --question file doesn't show `swarms.py rules --target {t.name}` "
                          f"for {', '.join(unshown)}; paste its output into the question")
@@ -136,7 +136,7 @@ def approve(task: Path, t, question: str, answer: str | None, upstream: dict[str
     raw = _raw(task)
     raw.pop("approved_by", None)
     raw["approval"] = {"question": GATE_QUESTION, "answer": answer,  # hashed with the manifest
-                       "upstream": {side.repo: upstream[side.repo] for side in t.repos}}
+                       "upstream": {side.repo: seen[side.repo] for side in t.repos}}
     _write(task, raw)
     lines = [f"{sha256(task / f)}  {f}" for f in approved_files(load(task, t))]
     (task / HASHES).write_text("\n".join(lines) + "\n", encoding="utf-8")

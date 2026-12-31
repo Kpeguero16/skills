@@ -4616,10 +4616,7 @@ def cmd_open_issue(a):
 
 def open_task_issue(a, task, draft):
     t = recorded_target(council.target_name(task), a.t, a.target_given, task / "item.json")
-    if not draft.is_file():
-        raise SystemExit(f"FAIL missing {draft}")
-    text = draft.read_text(encoding="utf-8")
-    revision = council.issue_to_open(task, a.repo, text)
+    text, revision = council.issue_to_open(task, a.repo, draft)
     fails, done = open_draft(t, text, t.repo_for(a.repo).repo, a.label or [])
     if fails:
         raise IssueRejected("\n".join(f"FAIL {a.draft} {f}" for f in fails))

@@ -841,7 +841,7 @@ class PublishFlow(unittest.TestCase):
         swarms.gh = answer
         return swarms.publish_checks(FW, self.task, swarms.load_manifest(self.task, FW)[0], on)
 
-    def test_a_manifest_marked_legacy_posts_only_its_own_prs(self):
+    def test_a_folder_marked_legacy_posts_only_its_manifests_prs(self):
         self.approve()
         item = self.task / "item.json"
         item.unlink()

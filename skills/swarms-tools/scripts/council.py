@@ -288,12 +288,18 @@ class Permit(NamedTuple):
     approved_at: str | None
 
 
-def _open(task, target=None, changes=None, edit=None):
-    """An ordinary record and its direction revision, after `edit` changed its facts. `target` is the name a
-    caller insists on, such as a --target typed on the command line."""
+def _ordinary(task, target=None):
+    """A record that isn't a legacy mark. `target` is the name a caller insists on, such as a --target typed on
+    the command line."""
     item = load(task)
     require("legacy" not in item, "legacy PR only, use init for a rework")
     require(target is None or item["target"] == target, "target mismatch")
+    return item
+
+
+def _open(task, target=None, changes=None, edit=None):
+    """An ordinary record and its direction revision, after `edit` changed its facts."""
+    item = _ordinary(task, target)
     if edit:
         edit(item)
     rev = revision(task, item)
@@ -361,9 +367,7 @@ def retry(task, seat, model, words=None, unavailable=None, changes=None, target=
 
 def save(task, reply, target=None):
     """Save a seat's whole reply as its verdict."""
-    item = load(task)
-    require("legacy" not in item, "legacy PR only, use init for a rework")
-    require(target is None or item["target"] == target, "target mismatch")
+    item = _ordinary(task, target)
     _save(item, reply)
     _keep(task, item)
 
@@ -445,14 +449,16 @@ def may_publish(task, target, prs, security=False, posted=None):
 
 
 def issue_to_open(task, repo, draft):
-    """The issue text revision of `draft` when the item may open it as a new issue on its code or docs repo."""
+    """The text of the draft file in the task folder and its issue text revision, when the item may open it as a
+    new issue on its code or docs repo."""
     item = load(task)
     require(item.get("mode") == "new" and not item.get("number") and item["repo"] == repo,
             "item needs no new issue in this repo")
     _check(item, revision(task, item))
-    rev = digest(draft)
+    text = read(draft)
+    rev = digest(text)
     require(_answer(item, "issue", rev) == "approve", f"missing issue approval on {rev}")
-    return rev
+    return text, rev
 
 
 def record_issue(task, number, rev):
