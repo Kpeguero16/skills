@@ -45,9 +45,14 @@ class TextGate(unittest.TestCase):
         return text_gate.approve(self.task, FW, self.question if question is None else question, answer, seen)
 
     def test_the_manifest_loads_with_its_defaults(self):
-        code, docs = self.load()["prs"]
+        code, docs = text_gate.prs(self.load())
         self.assertEqual((code["base"], code["label"], code["labels"], code["drift"]), ("master", True, [], "fail"))
         self.assertFalse(docs["label"])
+
+    def test_the_manifest_says_whether_the_item_is_a_security_fix(self):
+        self.assertFalse(text_gate.security(self.load()))  # a manifest from before the flag says nothing
+        (self.task / "publish.json").write_text(json.dumps({**self.manifest, "security": True}), encoding="utf-8")
+        self.assertTrue(text_gate.security(self.load()))
         self.assertEqual(text_gate.target_name(self.task), "framework")
         self.assertEqual(text_gate.destinations(self.load())[0],
                          {"id": "framework", "repo": FW.code.repo, "head": "Kpeguero16:fix/lookup", "base": "master"})
