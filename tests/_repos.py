@@ -50,3 +50,33 @@ class MainClone:
         head = self.commit(self.base)
         git(self.up, "update-ref", f"refs/pull/{n}/head", head)
         return head
+
+
+class TasksRemote:
+    """A bare repo that stands in for the private tasks repo, at a path that names it, holding one commit.
+    clone() makes one machine's Tasks root from it, and a test reads what was pushed from a clone of its own."""
+
+    def __init__(self, base: Path):
+        self.base = base
+        self.bare = base / "Kpeguero16/swarms-tasks.git"  # the sync refuses a clone of any other repo
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
+        seed = self.clone("seed")
+        (seed / "README.md").write_text("records\n", encoding="utf-8")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-qm", "seed")
+        git(seed, "push", "-q", "origin", "HEAD")
+
+    def clone(self, name: str) -> Path:
+        path = self.base / name
+        subprocess.run(["git", "clone", "-q", str(self.bare), str(path)], check=True, capture_output=True)
+        git(path, "config", "user.name", "t")
+        git(path, "config", "user.email", "t@t")
+        return path
+
+    def head(self) -> str:
+        """The commit the remote's branch is at."""
+        return git(self.bare, "rev-parse", "main")
+
+    def subjects(self) -> list[str]:
+        """The subject of every commit pushed so far, newest first."""
+        return git(self.bare, "log", "--format=%s", "main").splitlines()

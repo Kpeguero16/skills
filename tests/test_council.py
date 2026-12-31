@@ -1,13 +1,17 @@
 """The Council record through its own interface, then the CLI commands that reach it."""
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from _load import swarms
+from _load import ROOT, swarms
+from _repos import TasksRemote, git
 
 council = swarms.council
 SEATS = dict(proof="sol", kye="opus", minimalist="hydrogen", portfolio="sonnet")
@@ -19,12 +23,16 @@ class Record(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.task = Path(tmp.name)
+        self.task = self.folder(Path(tmp.name).resolve())
         self.spec = self.task / "spec.md"
         self.spec.write_text("Issue: new\nFix lookup")
         self.draft = self.task / "issue.md"
         self.draft.write_text("[FIX][lookup][Fails]\nBroken lookup")
         self.init()
+
+    def folder(self, tmp):
+        """The task folder, somewhere under this test's temp folder."""
+        return tmp
 
     def ask(self, question, *args, fail=None, **kwargs):
         """The record's answer, or with `fail` its refusal, which must name that word."""
@@ -456,6 +464,11 @@ class CouncilCli(Record):
         fake = patch.object(swarms, "gh")
         self.gh = fake.start()
         self.addCleanup(fake.stop)
+        nowhere = tempfile.TemporaryDirectory()  # a Tasks root that doesn't hold the task folder
+        self.addCleanup(nowhere.cleanup)
+        env = patch.dict(os.environ, {"SWARMS_TASKS": str(Path(nowhere.name) / "tasks")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def cli(self, *args, fail=None):
         with redirect_stdout(io.StringIO()) as out:
@@ -475,35 +488,6 @@ class CouncilCli(Record):
     def council(self, action, *args, **kwargs):
         return self.cli("council", action, self.task, *args, **kwargs)
 
-    def test_managed_records_sync_before_reads_and_after_writes(self):
-        record = self.task / "item.json"
-        with (patch.object(swarms, "tasks_dir", return_value=self.task),
-              patch.object(swarms, "tasks_pull") as pull,
-              patch.object(swarms, "synced_clone", return_value=True),
-              patch.object(swarms, "commit_all") as commit,
-              patch.object(swarms, "tasks_push") as push):
-            self.council("status")
-            pull.assert_called_once()
-            push.assert_not_called()
-            self.council("dispatch", "proof", 1, "sol")
-            self.assertEqual(pull.call_count, 2)
-            commit.assert_called_once()
-            push.assert_called_once_with(self.task)
-            self.assertIn("proof", record.read_text())
-            self.council("dispatch", "proof", 1, "sol", fail="pending")
-            push.assert_called_once()
-            for action in ("approve", "check", "post"):
-                pull.reset_mock()
-                self.cli("publish", action, self.task, fail="publish.json")
-                pull.assert_called_once()
-
-    def test_private_folder_skips_tasks_sync(self):
-        with patch.object(swarms, "tasks_pull") as pull, patch.object(swarms, "tasks_write") as write:
-            self.council("status")
-            self.council("dispatch", "proof", 1, "sol")
-            pull.assert_not_called()
-            write.assert_not_called()
-
     def test_issue_wording_and_adoption(self):
         self.draft.write_text("[BUG][X][Fails]\nBroken\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         self.approve()
@@ -516,19 +500,9 @@ class CouncilCli(Record):
         self.decision("issue")
         issue = dict(title="[BUG][X][Fails]", body="Different", url="https://github.com/kyegomez/swarms/issues/9")
         self.gh.return_value = [issue]
-        with (patch.object(swarms, "tasks_dir", return_value=self.task),
-              patch.object(swarms, "tasks_pull") as pull,
-              patch.object(swarms, "synced_clone", return_value=True),
-              patch.object(swarms, "commit_all") as commit,
-              patch.object(swarms, "tasks_push") as push):
-            self.cli("open-issue", self.draft, fail="body")
-            push.assert_not_called()
-            pull.reset_mock()
-            issue["body"] = self.draft.read_text(encoding="utf-8").partition("\n")[2]
-            self.assertIn("EXISTS", self.cli("open-issue", self.draft))
-            pull.assert_called_once()
-            commit.assert_called_once()
-            push.assert_called_once_with(self.task)
+        self.cli("open-issue", self.draft, fail="body")
+        issue["body"] = self.draft.read_text(encoding="utf-8").partition("\n")[2]
+        self.assertIn("EXISTS", self.cli("open-issue", self.draft))
         self.spec.write_text("Issue: #9\nFix lookup")
         self.check(push=True)
         self.cli("open-issue", self.draft, fail="new issue")
@@ -599,3 +573,71 @@ class CouncilCli(Record):
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as said:  # both migrations are finished
             swarms.main(["council", "migrate", str(self.task)])
         self.assertIn("invalid choice", said.getvalue())
+
+
+class CouncilSync(CouncilCli):
+    """The same commands on a task folder inside a real Tasks root: a clone of a local bare repo."""
+
+    def folder(self, tmp):
+        self.remote = TasksRemote(tmp)
+        self.root = self.remote.clone("mac")
+        (self.root / "lookup").mkdir()
+        return self.root / "lookup"
+
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                                      "SWARMS_MACHINE": "mac", "SWARMS_TASKS": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def other_machine_pushes(self, file):
+        pc = self.root.parent / "pc"
+        git(pc, "pull", "-q", "--rebase") if pc.exists() else self.remote.clone("pc")
+        (pc / file).parent.mkdir(parents=True, exist_ok=True)
+        (pc / file).write_text("pc\n", encoding="utf-8")
+        git(pc, "add", "-A")
+        git(pc, "commit", "-qm", f"pc wrote {file}")
+        git(pc, "push", "-q", "origin", "HEAD")
+
+    def test_a_record_in_the_tasks_root_is_pulled_before_a_read_and_pushed_after_a_write(self):
+        self.other_machine_pushes("lookup/note.md")
+        self.council("status")
+        self.assertTrue((self.task / "note.md").exists())  # pulled first
+        self.assertEqual(self.remote.subjects()[0], "pc wrote lookup/note.md")  # and a read pushes nothing
+        self.council("dispatch", "proof", 1, "sol")
+        self.assertEqual(self.remote.subjects()[0], "Council dispatch for lookup")
+        self.assertIn("proof", git(self.remote.bare, "show", "main:lookup/item.json"))
+        sent = self.remote.head()
+        self.council("dispatch", "proof", 1, "sol", fail="pending")
+        self.assertEqual(self.remote.head(), sent)  # a refused write commits nothing
+        script = ROOT / "skills/swarms-tools/scripts/swarms.py"
+        for action in ("approve", "check", "post"):  # each its own process, since a process pulls once
+            self.other_machine_pushes(f"lookup/{action}.md")
+            run = subprocess.run([sys.executable, str(script), "publish", action, str(self.task), "--target", "framework"],
+                                 capture_output=True, text=True)
+            self.assertIn("publish.json", run.stdout + run.stderr)
+            self.assertTrue((self.task / f"{action}.md").exists(), action)
+
+    def test_a_folder_outside_the_tasks_root_takes_no_part_in_the_sync(self):
+        elsewhere = self.remote.clone("elsewhere")
+        self.other_machine_pushes("lookup/note.md")
+        with patch.dict(os.environ, {"SWARMS_TASKS": str(elsewhere)}):
+            self.council("status")
+            self.council("dispatch", "proof", 1, "sol")
+        self.assertIn("proof", (self.task / "item.json").read_text(encoding="utf-8"))
+        self.assertFalse((elsewhere / "lookup").exists())  # no pull there
+        self.assertEqual(self.remote.subjects()[0], "pc wrote lookup/note.md")  # and no push from either folder
+
+    def test_an_adopted_issue_is_recorded_and_pushed_and_a_refused_one_is_not(self):
+        self.draft.write_text("[BUG][X][Fails]\nBroken\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
+        self.approve()
+        self.decision("issue")
+        issue = dict(title="[BUG][X][Fails]", body="Different", url="https://github.com/kyegomez/swarms/issues/9")
+        self.gh.return_value = [issue]
+        self.cli("open-issue", self.draft, fail="body")
+        self.assertNotIn("Record issue for lookup", self.remote.subjects())
+        issue["body"] = self.draft.read_text(encoding="utf-8").partition("\n")[2]
+        self.assertIn("EXISTS", self.cli("open-issue", self.draft))
+        self.assertEqual(self.remote.subjects()[0], "Record issue for lookup")
+        self.assertEqual(json.loads(git(self.remote.bare, "show", "main:lookup/item.json"))["number"], 9)

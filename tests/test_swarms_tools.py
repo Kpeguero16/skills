@@ -73,11 +73,9 @@ class Discord(unittest.TestCase):
 
 
 class Titles(unittest.TestCase):
-    def test_type_and_size(self):
+    def test_type(self):
         self.assertEqual(swarms.pr_type("[chore][x][y]"), "CHORE")
         self.assertEqual(swarms.pr_type("no prefix"), "")
-        self.assertEqual([swarms.size_bucket(n) for n in (0, 29, 30, 99, 100, 299, 300)],
-                         ["under 30", "under 30", "30 to 99", "30 to 99", "100 to 299", "100 to 299", "300 and up"])
 
     def test_budget_counts_non_blank_lines_in_swarms_and_tests_only(self):
         diff = ("diff --git a/swarms/a.py b/swarms/a.py\n--- a/swarms/a.py\n+++ b/swarms/a.py\n@@ -1 +1,2 @@\n-y\n+x = 1\n+\n"
@@ -401,113 +399,8 @@ class KyeIssues(unittest.TestCase):
         self.assertEqual([i["number"] for i in found], [1, 2])
 
 
-class Ledger(unittest.TestCase):
-    def test_add_refuses_a_dropped_item(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
-            self.assertIsNone(swarms.dropped_note("handoffs/2026-11-14/5-some-item.md"))
-            (Path(tmp) / "some-item").mkdir()
-            (Path(tmp) / "some-item" / "DROPPED.md").write_text("why", encoding="utf-8")
-            with self.assertRaises(SystemExit) as stop:
-                swarms.main(["ledger", "add", "--item", "x", "--brief", "handoffs/2026-11-14/5-some-item.md"])
-            self.assertIn("DROPPED.md", str(stop.exception))
-            self.assertFalse((Path(tmp) / "daily-opportunities").exists())
-
-    def test_a_dropped_item_keeps_its_reason_in_the_ledger(self):
-        lead = "leads/2026-12-06/2-some-item.md"
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
-            swarms.main(["ledger", "add", "--item", "x", "--source", "issue #5", "--lead", lead])
-            with self.assertRaises(SystemExit):  # no DROPPED.md yet
-                swarms.main(["ledger", "reason", "--lead", lead, "--reason", "can't reproduce"])
-            (Path(tmp) / "some-item").mkdir()
-            (Path(tmp) / "some-item" / "DROPPED.md").write_text("why", encoding="utf-8")
-            swarms.main(["ledger", "reason", "--lead", lead, "--reason", "can't reproduce"])
-            rows = swarms.read_ledger(swarms.ledger_path())
-            self.assertEqual((rows[0]["state"], rows[0]["reason"]), ("dropped", "can't reproduce"))
-            with mock.patch.object(swarms, "gh", side_effect=AssertionError("a dropped item isn't looked up")):
-                self.assertEqual(swarms.taken_by_others(rows, dt.date(2026, 1, 1)), 0)
-            stats = swarms.ledger_stats(rows, None, FW.code.repo)
-            self.assertIn("Listed but never opened: 0.", stats)
-            self.assertIn("Dropped at the spec step: 1.\n- x: can't reproduce", stats)
-            # Found again under another lead name, by its issue or by the same slug spelled differently.
-            for source, other in (("issue #5", "3-other-name.md"), ("bug found by reading", "1-Some_Item.md")):
-                with self.assertRaises(SystemExit) as stop:
-                    swarms.main(["ledger", "add", "--item", "y", "--source", source, "--lead", f"leads/2026-12-07/{other}"])
-                self.assertIn("can't reproduce", str(stop.exception))
-
-    def test_an_owner_thread_on_a_pr_records_a_drop(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
-            swarms.write_ledger(swarms.ledger_path(), [{"pr": "kyegomez/swarms#7", "item": "x", "source": "issue #8", "state": "open"}])
-            swarms.main(["ledger", "reason", "--pr", "kyegomez/swarms#7", "--reason", "wrong direction", "--dropped"])
-            self.assertEqual(swarms.read_ledger(swarms.ledger_path())[0]["state"], "dropped")
-            with self.assertRaises(SystemExit):
-                swarms.main(["ledger", "add", "--item", "y", "--source", "issue #8"])
-
-    def test_round_trip_upsert_and_stats(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "outcomes.tsv"
-            rows = []
-            swarms.ledger_upsert(rows, listed="2026-11-01", item="[CHORE][a][Delete a]", source="deletion", est_lines="6")
-            swarms.ledger_upsert(rows, item="[CHORE][a][Delete a]", pr="kyegomez/swarms#1", state="merged",
-                                 lines="6", hours="1.5", type="CHORE")
-            swarms.ledger_upsert(rows, listed="2026-11-01", item="[FIX][b][Fix b]\twith a tab", pr="kyegomez/swarms#2",
-                                 state="closed", lines="140", type="FIX", reason="Not needed.\nThanks")
-            swarms.write_ledger(path, rows)
-            back = swarms.read_ledger(path)
-            self.assertEqual(len(back), 2)
-            self.assertEqual(back[0]["source"], "deletion")
-            self.assertEqual(back[0]["pr"], "kyegomez/swarms#1")
-            self.assertEqual(back[1]["item"], "[FIX][b][Fix b] with a tab")
-            self.assertEqual(back[1]["reason"], "Not needed. Thanks")
-            stats = swarms.ledger_stats(back, None, FW.code.repo)
-            self.assertIn("| CHORE | 1 | 1 | 0 | 0 | 1.5 |", stats)
-            self.assertIn("| 100 to 299 | 1 | 0 | 0 | 1 |  |", stats)
-            self.assertIn("kyegomez/swarms#2 [FIX][b][Fix b] with a tab: Not needed. Thanks", stats)
-
-    def test_failed_write_leaves_no_temp_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "outcomes.tsv"
-            with mock.patch.object(swarms.os, "replace", side_effect=PermissionError("locked")):
-                with self.assertRaises(PermissionError):
-                    swarms.write_ledger(path, [{"pr": "x#1"}])
-            self.assertEqual(list(Path(tmp).iterdir()), [])
-
-    def test_empty_values_never_overwrite(self):
-        rows = [{"item": "x", "source": "issue #1", "pr": ""}]
-        swarms.ledger_upsert(rows, item="x", source="", est_lines="5", reason=None)
-        self.assertEqual(rows[0]["source"], "issue #1")
-        self.assertEqual(rows[0]["est_lines"], "5")
-        rows[0]["reason"] = "keep this"
-        swarms.ledger_upsert(rows, item="x", source=" \t\n ", reason="  ")  # whitespace is empty too
-        self.assertEqual((rows[0]["source"], rows[0]["reason"]), ("issue #1", "keep this"))
-
-    def test_a_post_under_another_item_name_lands_on_the_pick_with_the_same_brief(self):
-        clone = Path(tempfile.gettempdir()) / "swarms-clone"
-        brief = "tasks/handoffs/2026-11-05/3-dead-test.md"
-        pick = {"listed": "2026-11-05", "item": "[TEST][t][Delete the dead test]", "source": "deletion",
-                "est_lines": "55", "pr": "", "brief": brief, "state": "listed"}
-        with mock.patch.dict(os.environ, {"SWARMS_REPO": str(clone)}):
-            rows = [dict(pick)]  # posted later under a reworded item and the absolute brief
-            swarms.ledger_upsert(rows, item="Delete the dead test", pr="kyegomez/swarms#9", source="daily-opportunities",
-                                 est_lines="57", brief=str(clone / brief), state="open")
-            # Rows the old code already split: sync folds them back into one.
-            split = [dict(pick), {"listed": "2026-11-05", "item": "Delete the dead test", "pr": "kyegomez/swarms#9",
-                                  "brief": str(clone / brief), "state": "merged", "source": "daily-opportunities"}]
-            self.assertEqual(swarms.fold_by_brief(split), 1)
-        for got in (rows, split):
-            self.assertEqual(len(got), 1)
-            self.assertEqual((got[0]["pr"], got[0]["item"], got[0]["source"], got[0]["est_lines"]),
-                             ("kyegomez/swarms#9", "[TEST][t][Delete the dead test]", "deletion", "55"))
-
-    def test_a_lead_listed_on_one_machine_matches_its_path_on_another(self):
-        name = "leads/2026-12-26/2-uv-cache.md"
-        listed = f"C:/Users/me/Documents/Programming/swarms-tasks/{name}"
-        for here in (name, f"/home/me/swarms-tasks/{name}", listed.replace("/", "\\")):
-            rows = [{"item": "[FIX][a][b]", "source": "issue #9", "pr": "", "brief": listed, "state": "listed"}]
-            row = swarms.ledger_upsert(rows, pr="o/r#1", brief=here, state="open")
-            self.assertEqual((len(rows), row["item"], row["state"]), (1, "[FIX][a][b]", "open"), here)
-        rows = [{"item": "x", "pr": "", "brief": listed}]
-        self.assertIsNone(swarms.pick_for(rows, "leads/2026-12-25/2-uv-cache.md"))
-        self.assertEqual(swarms.lead_slug(listed.replace("/", "\\")), "uv-cache")
+class LedgerOutcomes(unittest.TestCase):
+    """What swarms.py reads from GitHub for the ledger's sync. The ledger's own rules are in test_ledger.py."""
 
     def test_later_marks_a_revert_and_someone_elses_fix_that_removes_my_lines(self):
         def pr(n, title, day, author="someone", files=("swarms/a.py",), body=""):
@@ -531,10 +424,6 @@ class Ledger(unittest.TestCase):
         later = swarms.undone_later(FW, mine, merged, lambda numbers: asked.extend(numbers) or diffs)
         self.assertEqual(later, {1: "reverted by #10", 2: "changed by fix #11"})
         self.assertEqual(asked, [2, 3, 4, 5, 11])  # no diff is read for a pair the dates and files rule out
-        rows = [{"pr": "kyegomez/swarms#2", "item": "x", "state": "merged", "later": later[2]},
-                {"pr": "kyegomez/swarms#6", "item": "y", "state": "merged"}]
-        self.assertIn("1 of 2 merged.\n- kyegomez/swarms#2 x: changed by fix #11",
-                      swarms.ledger_stats(rows, None, FW.code.repo))
 
     def test_sync_marks_a_revert_of_a_pr_that_merged_months_ago(self):
         old = {"number": 7, "title": "[FIX][a][Fix it]", "state": "MERGED", "createdAt": "2026-08-01T10:00:00Z",
@@ -546,98 +435,66 @@ class Ledger(unittest.TestCase):
             found = [old] if "--author" in args else [revert]
             return found if FW.code.repo in args else []
 
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()):
             path = Path(tmp) / "outcomes.tsv"
-            swarms.write_ledger(path, [{"listed": "2026-08-01", "item": old["title"], "pr": "kyegomez/swarms#7"}])
-            swarms.ledger_sync(path, None)
-            self.assertEqual(swarms.read_ledger(path)[0]["later"], "reverted by #9")
+            swarms.ledger.add_pick(FW, old["title"], pr="kyegomez/swarms#7", listed="2026-08-01", file=path)
+            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path)]), 0)
+            row, = swarms.ledger.rows(path)
+        self.assertEqual((row["later"], row["state"], row["hours"]), ("reverted by #9", "merged", "2.0"))
 
-    def test_sync_keeps_a_stored_reason_and_dates_each_close(self):
-        def closed(n, day):
-            return {"number": n, "title": f"[FIX][a][Fix {n}]", "state": "CLOSED", "createdAt": f"2026-12-0{day}T10:00:00Z",
-                    "closedAt": f"2026-12-0{day}T12:00:00Z", "mergedAt": None, "additions": 1, "deletions": 1,
-                    "reviewDecision": "", "body": ""}
+    def test_sync_stores_what_the_maintainer_last_said_on_a_close_and_notes_a_close_without_a_word(self):
+        def closed(n):
+            return {"number": n, "title": f"[FIX][a][Fix {n}]", "state": "CLOSED", "createdAt": "2026-12-01T10:00:00Z",
+                    "closedAt": "2026-12-02T12:00:00Z", "mergedAt": None, "additions": 1, "deletions": 1,
+                    "reviewDecision": "", "body": "Closes #40."}
+        said = {"1": {"comments": [{"author": {"login": "kyegomez"}, "createdAt": "2026-12-02T11:00:00Z", "body": "first"},
+                                   {"author": {"login": "someone"}, "createdAt": "2026-12-02T12:30:00Z", "body": "not his"}],
+                      "reviews": [{"author": {"login": "kyegomez"}, "submittedAt": "2026-12-02T12:00:00Z", "body": "not\nneeded"}]},
+                "2": {}}
 
-        fake = lambda *args, **kwargs: {} if args[:2] == ("pr", "view") else \
-            [closed(1, 1), closed(2, 5)] if "--author" in args and FW.code.repo in args else []
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake):
+        def fake(*args, **kwargs):
+            if args[:2] == ("pr", "view"):
+                return said[args[2]]
+            return [closed(1), closed(2)] if "--author" in args and FW.code.repo in args else []
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()):
             path = Path(tmp) / "outcomes.tsv"
-            swarms.write_ledger(path, [{"listed": "2026-12-01", "pr": "kyegomez/swarms#1", "state": "closed", "reason": "unknown"},
-                                       {"listed": "2026-12-05", "pr": "kyegomez/swarms#2", "state": "dropped", "reason": "wrong"}])
-            swarms.ledger_sync(path, None)
-            rows = swarms.read_ledger(path)
-        self.assertEqual([(r["state"], r["reason"], r["closed"][:10]) for r in rows],
-                         [("closed", "unknown", "2026-12-01"), ("dropped", "wrong", "2026-12-05")])
-        self.assertIn("Dropped at the spec step: 1.\n- kyegomez/swarms#2 [FIX][a][Fix 2]: wrong",
-                      swarms.ledger_stats(rows, None, FW.code.repo))
+            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path), "--since", "2026-12-01"]), 0)
+            rows = swarms.ledger.rows(path)
+        self.assertEqual([(r["state"], r["reason"], r["source"]) for r in rows],
+                         [("closed", "not needed", "issue #40"), ("closed", "closed with no comment from Kye", "issue #40")])
 
-    def test_status_asks_about_each_close_until_it_has_an_answer_and_stores_unknown(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
-            (Path(tmp) / "pr-status").mkdir()  # a later status that nobody answered doesn't stop the asking
-            (Path(tmp) / "pr-status" / f"{dt.date.today()}.md").write_text("", encoding="utf-8")
-            row = lambda n, closed, reason: {"pr": f"kyegomez/swarms#{n}", "item": f"x{n}", "state": "closed",
-                                             "closed": closed, "reason": reason}
-            before = (swarms.REASONS_START - dt.timedelta(days=1)).isoformat()
-            swarms.write_ledger(swarms.ledger_path(), [row(1, before + " 09:00", swarms.NO_COMMENT),
-                                                       row(2, "2026-12-05 09:00", "not needed"),
-                                                       row(3, "2026-12-05 09:00", swarms.NO_COMMENT)])
-            ask = lambda: [r["pr"] for r in swarms.unexplained(swarms.read_ledger(swarms.ledger_path()))]
-            self.assertEqual(ask(), ["kyegomez/swarms#3"])
-            swarms.main(["ledger", "reason", "--pr", "kyegomez/swarms#3", "--reason", "Unknown"])
-            self.assertEqual(swarms.read_ledger(swarms.ledger_path())[2]["reason"], "unknown")
-            self.assertEqual(ask(), [])
-            stats = swarms.ledger_stats(swarms.read_ledger(swarms.ledger_path()) + [
-                {"pr": "kyegomez/swarms#4", "item": "x4", "state": "open", "reason": "split it"}], None, FW.code.repo)
-            self.assertIn("Closed, with the reason:\n- kyegomez/swarms#1 x1: " + swarms.NO_COMMENT, stats)
-            self.assertIn("- kyegomez/swarms#3 x3: unknown\n\nChanges requested:\n- kyegomez/swarms#4 x4: split it", stats)
-            with self.assertRaises(SystemExit):
-                swarms.main(["ledger", "reason", "--pr", "kyegomez/swarms#9", "--reason", "dup"])
-            with self.assertRaises(SystemExit) as stop:  # Kye's own words stay unless --force
-                swarms.main(["ledger", "reason", "--pr", "kyegomez/swarms#2", "--reason", "dup"])
-            self.assertIn("not needed", str(stop.exception))
-            swarms.main(["ledger", "reason", "--pr", "kyegomez/swarms#2", "--reason", "dup", "--force"])
-            self.assertEqual(swarms.read_ledger(swarms.ledger_path())[1]["reason"], "dup")
+    def test_a_repo_gh_cant_read_is_reported_and_the_command_exits_1(self):
+        def fake(*args, **kwargs):
+            if FW.code.repo in args:
+                raise swarms.GhError("HTTP 502")
+            return []
 
-    def test_a_pick_someone_else_took_and_the_other_machines_rows(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
+            path = Path(tmp) / "outcomes.tsv"
+            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path), "--since", "2026-12-01"]), 1)
+        self.assertIn(f"WARN not synced, rows left as they were: {FW.code.repo}: HTTP 502", out.getvalue())
+
+    def test_an_issue_is_taken_when_someone_elses_pr_closes_it(self):
         issue = {"createdAt": "2026-11-22T22:06:00Z", "closedByPullRequestsReferences": [{"url": "u/3696"}]}
         theirs = {"number": 3696, "author": {"login": "Steve-Dusty"}, "createdAt": "2026-11-23T17:12:00Z"}
-        fake = lambda *args, **kwargs: issue if args[:2] == ("issue", "view") else theirs
-        today = dt.date.today().isoformat()
-        pick = {"listed": today, "item": "[FEAT][ReasoningDuo.usage][Add it]", "source": "issue #3676", "state": "listed"}
-        mine = [dict(pick), {"listed": today, "item": "[FIX][a][Fix a]", "pr": "kyegomez/swarms#1", "state": "merged",
-                             "type": "FIX", "lines": "5", "hours": "1.0", "source": "unknown"}]
-        with mock.patch.object(swarms, "gh", fake):
-            self.assertEqual(swarms.taken_by_others(mine, dt.date.today()), 1)
-        self.assertEqual((mine[0]["state"], mine[0]["hours"], mine[0]["reason"]),
-                         ("taken", "19.1", "taken by Steve-Dusty in #3696"))
-        pc = [dict(pick, item="[FEAT][ReasoningDuo.usage][Same issue, other title]"), {"listed": today, "item": "[FIX][a][Fix a]", "source": "issue #9", "brief": "b.md"},
-              {"listed": today, "item": "[FIX][c][Fix c]", "pr": "kyegomez/swarms#2", "state": "open"}]
-        rows = swarms.merge_ledgers(mine, pc)
-        self.assertEqual([(r["item"], r.get("pr"), r["state"], r.get("source", "")) for r in rows], [
-            ("[FEAT][ReasoningDuo.usage][Add it]", None, "taken", "issue #3676"),
-            ("[FIX][a][Fix a]", "kyegomez/swarms#1", "merged", "issue #9"),
-            ("[FIX][c][Fix c]", "kyegomez/swarms#2", "open", "")])
-        stats = swarms.ledger_stats(rows, 7, FW.code.repo)
-        self.assertIn("Listed but never opened: 0.", stats)
-        self.assertIn("Taken by others first: 1, a median 19.1 hours after the issue opened.", stats)
+        mine = {"number": 3700, "author": {"login": swarms.USER}, "createdAt": "2026-11-24T17:12:00Z"}
 
-    def test_sources_take_one_spelling_per_kind(self):
-        cases = {"Kye issue #3780": "issue #3780", "kye-issue #3794": "issue #3794", "Kye's issue #3549": "issue #3549",
-                 "kyegomez/swarms#3786": "issue #3786", "issue #3787": "issue #3787", "Speed": "speed",
-                 "sibling of #3497": "sibling of #3497", "meeting 2026-11-25": "meeting 2026-11-25",
-                 "Kye at the 2026-11-25 daily call": "", "fuzz": "", "issue #3347 follow-up from #3356": ""}
-        self.assertEqual({k: swarms.source_form(k) for k in cases}, cases)
-        rows = [{"item": "x", "source": "Kye issue #5", "brief": "", "pr": ""}]  # a pick written before this rule
-        swarms.ledger_upsert(rows, item="x", pr="kyegomez/swarms#9")
-        self.assertEqual(rows[0]["source"], "issue #5")
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SWARMS_TASKS": tmp}):
-            with self.assertRaises(SystemExit) as stop:
-                swarms.main(["ledger", "add", "--item", "x", "--source", "fuzz"])
-            self.assertIn("isn't one of the swarms-picks forms", str(stop.exception))
-
-    def test_infer_source(self):
-        self.assertEqual(swarms.infer_source("Closes #3157.\n\nDeletes it."), "issue #3157")
-        self.assertEqual(swarms.infer_source("No issue."), "")
+        def taker(*prs, fail=False):
+            def fake(*args, **kwargs):
+                if fail:
+                    raise swarms.GhError("HTTP 502")
+                self.assertIn(FW.code.repo, args) if args[:2] == ("issue", "view") else None
+                return {**issue, "closedByPullRequestsReferences": [{"url": p["number"]} for p in prs]} \
+                    if args[:2] == ("issue", "view") else next(p for p in prs if p["number"] == args[2])
+            with mock.patch.object(swarms, "gh", fake):
+                return swarms.issue_taker(FW, 3676)
+        found = taker(theirs)
+        self.assertEqual((found.by, found.number, round(found.hours, 1)), ("Steve-Dusty", 3696, 19.1))
+        self.assertIsNone(taker())  # nobody's PR closes it
+        self.assertIsNone(taker(theirs, mine))  # one of mine does
+        self.assertIsNone(taker(theirs, fail=True))  # GitHub can't be read: asked again at the next sync
 
 
 class Publish(unittest.TestCase):
@@ -777,8 +634,9 @@ class PublishFlow(unittest.TestCase):
         self.assertNotIn("LABEL [docs] not set", out)
         self.assertIn("LABEL [framework] ai-generated present", out)
         self.assertTrue(out.rstrip().endswith(f"DISCORD\n[FEAT][X.arun][Add an awaitable entry point]\n{framework}"))
-        rows = swarms.read_ledger(swarms.ledger_path())
+        rows = swarms.ledger.rows()
         self.assertEqual((rows[0]["pr"], rows[0]["source"], rows[0]["est_lines"]), ("kyegomez/swarms#101", "issue #1", "40"))
+        self.assertIn(f"LEDGER {swarms.ledger.path()}", out)
 
     def test_relabel_edit_runs_once_when_the_label_is_missing(self):
         self.manifest["prs"] = self.manifest["prs"][:1]
@@ -810,7 +668,7 @@ class PublishFlow(unittest.TestCase):
         self.assertEqual(code, 3, out)
         self.assertIn("RESULT PARTIAL: [docs] gh pr create failed", out)
         self.assertIn("not posted: docs", out)
-        self.assertEqual(swarms.read_ledger(swarms.ledger_path())[0]["pr"], "kyegomez/swarms#101")
+        self.assertEqual(swarms.ledger.rows()[0]["pr"], "kyegomez/swarms#101")
 
     def test_failed_link_fill_is_partial_and_names_the_fix(self):
         code, out = self.post(FakeGh(fail_edits=99))
@@ -820,7 +678,7 @@ class PublishFlow(unittest.TestCase):
         self.assertIn(f"gh pr edit https://github.com/kyegomez/swarms/pull/101 --body-file {saved}", out)
         self.assertIn("Docs: https://github.com/The-Swarm-Corporation/swarms-framework-docs/pull/102",
                       saved.read_text(encoding="utf-8"))
-        self.assertEqual(swarms.read_ledger(swarms.ledger_path())[0]["pr"], "kyegomez/swarms#101")
+        self.assertEqual(swarms.ledger.rows()[0]["pr"], "kyegomez/swarms#101")
 
     def test_a_relabel_edit_that_lands_finishes_a_failed_link_fill(self):
         fake = FakeGh(fail_edits=1)  # the link fill fails; the relabel edit, with links filled, lands

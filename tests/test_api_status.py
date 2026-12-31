@@ -125,11 +125,11 @@ class ApiLedger(unittest.TestCase):
                 return [pr(1, "MERGED", merged="2026-12-01T12:00:00Z"), pr(2, "CLOSED", closed="2026-12-02T12:00:00Z")]
             return []
 
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), redirect_stdout(io.StringIO()):
             path = Path(tmp) / "outcomes.tsv"
-            swarms.write_ledger(path, [{"listed": "2026-12-01", "item": "x", "pr": "kyegomez/swarms#5", "state": "open"}])
-            swarms.ledger_sync(path, None)
-            rows = {r["pr"]: r for r in swarms.read_ledger(path)}
+            swarms.ledger.add_pick(swarms.TARGETS["framework"], "x", pr="kyegomez/swarms#5", listed="2026-12-01", file=path)
+            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path)]), 0)
+            rows = {r["pr"]: r for r in swarms.ledger.rows(path)}
         self.assertEqual([(rows[f"{API}#{n}"]["state"], rows[f"{API}#{n}"]["hours"], rows[f"{API}#{n}"]["reason"])
                           for n in (1, 2)], [("merged", "2.0", ""), ("closed", "", "billing does this")])
 
@@ -149,8 +149,6 @@ class Mix(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), redirect_stdout(out):
             swarms.main(["status", "--out", str(Path(tmp) / "s.json"), "--target", "framework"])
         self.assertIn("Code PRs opened in the last 7 days: api 1 (25%), framework 3 (75%)", out.getvalue())
-        rows = [{"listed": dt.date.today().isoformat(), "pr": f"{r}#{i}", "state": "open"} for i, r in enumerate(repos)]
-        self.assertIn("Code PRs opened: api 1 (25%), framework 3 (75%)", swarms.ledger_stats(rows, 7, None))
 
 
 class Doctor(unittest.TestCase):
