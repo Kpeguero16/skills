@@ -398,7 +398,8 @@ class GitHub:
         raise NotImplementedError
 
     def commit_sha(self, repo: str, ref: str) -> str:
-        """The SHA of the commit a branch names, on the repo itself. Absent when it names none."""
+        """The SHA of the commit a branch names, on the repo itself. A branch that names none is a GhError and not
+        an Absent: GitHub answers 422 there, and 404 only for a repo it doesn't have."""
         raise NotImplementedError
 
     def added_commits(self, repo: str, base: str, head: str) -> tuple[str, ...]:
@@ -1225,7 +1226,7 @@ class Memory(GitHub):
     def commit_sha(self, repo, ref) -> str:
         self._call("commit_sha", repo)
         if (repo, ref) not in self.heads:
-            raise Absent(f"{repo} has no commit {ref}: Not Found (HTTP 404)")
+            raise GhError(f"{repo}: No commit found for SHA: {ref} (HTTP 422)")  # as GitHub answers, so not Absent
         return self.heads[repo, ref]
 
     def added_commits(self, repo, base, head) -> tuple[str, ...]:

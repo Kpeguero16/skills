@@ -905,8 +905,9 @@ class InMemory(unittest.TestCase):
         with self.assertRaises(github.Unseeded):
             hub.tree(REPO, "3" * 40)
         self.assertEqual(hub.commit_sha(REPO, "master"), "2" * 40)
-        with self.assertRaises(github.Absent):
+        with self.assertRaises(github.GhError) as stop:
             hub.commit_sha(REPO, "gone")
+        self.assertNotIsInstance(stop.exception, github.Absent)  # as Gh: GitHub answers 422 there, not 404
 
     def test_added_commits_come_from_the_comparison_and_a_paths_history_is_stated_on_its_own(self):
         one, two = github.Commit("a" * 40, committed="2026-11-29T12:00:00Z"), github.Commit("b" * 40)

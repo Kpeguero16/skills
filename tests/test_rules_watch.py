@@ -190,5 +190,22 @@ class LockWaits(unittest.TestCase):
             self.assertEqual(swarms.lock_waits(hub, root, swarms.dt.date(2026, 12, 1)),
                              [f"waited {CODE} {NEW[:12]} AGENTS.md: committed 2026-11-29, lock moved 2026-12-04, 5.0 days"])
 
+
+class RulesLines(unittest.TestCase):
+    """What `rules` prints for what the watch found, with no GitHub at all."""
+
+    def test_each_repo_gets_a_line_and_a_changed_file_its_diff(self):
+        W = swarms.Watched
+        found = [W("o/code", "master", "b" * 40, "a" * 40, (("AGENTS.md", "DIFF 1"), ("CLAUDE.md", "DIFF 2"))),
+                 W("o/one", "main", "c" * 40, "a" * 40, (("AGENTS.md", "DIFF 3"),)),
+                 W("o/same", "main", "a" * 40, "a" * 40), W("o/new", "main", "d" * 40)]
+        self.assertEqual(swarms.rules_lines("framework", found), [
+            f"rules framework o/code: lock {'a' * 12} -> master {'b' * 40}, 2 guidance files changed", "DIFF 1", "DIFF 2",
+            f"rules framework o/one: lock {'a' * 12} -> main {'c' * 40}, 1 guidance file changed", "DIFF 3",
+            f"rules framework o/same: lock {'a' * 12} -> main {'a' * 40}, no change",
+            f"rules framework o/new: lock none -> main {'d' * 40}, not in the lock; "
+            "review its guidance and add it to swarms/rules.lock"])
+
+
 if __name__ == "__main__":
     unittest.main()

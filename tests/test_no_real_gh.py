@@ -75,10 +75,13 @@ class OneWayToGh(unittest.TestCase):
         self.assertIn(SCRIPT, scripts)
         for path in scripts:
             tree = ast.parse(path.read_text(encoding="utf-8"))
-            words = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value == "gh"]
+            # "gh" as a word of its own or a path to it, and any call that starts a process and names gh.
+            words = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                     and re.fullmatch(r"(?:\S*[/\\])?gh(?:\.exe)?", n.value)]
+            starts = re.compile(r"subprocess|os\.(?:system|popen|spawn\w*|exec\w*)|^(?:run|Popen|call|check_output|check_call|system|popen)$")
             started = [ast.unparse(call) for call in ast.walk(tree)
-                       if isinstance(call, ast.Call) and "subprocess" in ast.unparse(call.func)
-                       and re.search(r"""['"]gh[ '"]""", ast.unparse(call))]
+                       if isinstance(call, ast.Call) and starts.search(ast.unparse(call.func))
+                       and re.search(r"""['"](?:\S*[/\\])?gh(?:\.exe)?[ '"]""", ast.unparse(call))]
             if path.name == "github.py":
                 self.assertTrue(words, "the check finds nothing where gh is started")
             else:

@@ -59,3 +59,42 @@ class KyeIssues(unittest.TestCase):
         self.assertIn("# 2 of Kye's issues", out.getvalue())
         self.assertIn(f"{API}#7 2.0 h old  [BUGF][x][7]  <u/7>", out.getvalue())
         self.assertIn("kyegomez/swarms#8 2.0 h old", out.getvalue())
+
+
+class Judged(unittest.TestCase):
+    """What picks decides from the lists, with no GitHub at all."""
+
+    def test_an_issue_is_unclaimed_while_open_and_named_by_no_pr_opened_by_then(self):
+        at = lambda hour: f"2026-12-06T{hour:02}:00:00Z"
+        now = swarms.parse_ts(at(12))
+        issues = [github.Issue(number=1, created=at(9)), github.Issue(number=2, created=at(9)),
+                  github.Issue(number=3, created=at(9), closed=at(11)), github.Issue(number=4, created=at(13)),
+                  github.Issue(number=5, created=at(9))]
+        prs = [github.PR(number=50, title="[FIX][a][b]", body="Closes #2", created=at(10)),
+               github.PR(number=51, title="[FIX][a][b]", body="Closes #5", created=at(13))]  # opened after `now`
+        self.assertEqual([i.number for i in swarms.unclaimed(list(reversed(issues)), prs, now)], [1, 5])
+
+    def test_a_daily_contributor_merged_on_enough_separate_days_and_has_a_login(self):
+        on = lambda who, day: github.PR(author=who, merged=f"2026-12-{day:02}T10:00:00Z")
+        merges = ([on("steady", d) for d in range(1, 6)] + [on("burst", 1)] * 9 + [on("almost", d) for d in range(1, 5)]
+                  + [on("", d) for d in range(1, 9)])  # a deleted account
+        self.assertEqual(swarms.daily_contributors(merges), {"steady"})
+        self.assertEqual(swarms.daily_contributors(merges, min_days=4), {"steady", "almost"})
+
+    def test_an_outside_claim_is_an_unassigned_issue_whose_only_open_prs_are_old_and_outsiders(self):
+        t = swarms.TARGETS["framework"]
+        now = swarms.parse_ts("2026-12-20T00:00:00Z")
+        old, new = "2026-12-01T00:00:00Z", "2026-12-18T00:00:00Z"
+        issue = lambda n, **more: github.Issue(number=n, author="someone", created=old, **more)
+        pr = lambda n, names, who="out", created=old: github.PR(number=n, title="[FIX][a][b]", body=f"Closes #{names}",
+                                                                 author=who, created=created)
+        issues = [issue(1), issue(2), issue(3), issue(4, assignees=("x",)), issue(5), issue(6),
+                  github.Issue(number=7, author=t.maintainer, created=old)]
+        open_prs = [pr(10, 1), pr(11, 2, who="steady"), pr(12, 3, created=new), pr(13, 4), pr(14, 5), pr(15, 7)]
+        found = swarms.outside_claimed(t, issues, open_prs, [pr(20, 5)], now, 7, {"steady", t.maintainer})
+        # Not a contributor's (2), a fresh PR's (3), an assigned one (4), one a merged PR names (5) or one no PR names (6).
+        self.assertEqual([(n.issue.number, [p.number for p in n.prs]) for n in found], [(7, [15]), (1, [10])])
+
+
+if __name__ == "__main__":
+    unittest.main()

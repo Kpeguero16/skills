@@ -3551,7 +3551,8 @@ def daily_contributors(merges: list[github.PR], min_days: int = REGULAR_DAYS) ->
     """The authors with merges on min_days separate days among `merges`. It reads nothing."""
     merge_days: dict[str, set[str]] = collections.defaultdict(set)
     for p in merges:
-        merge_days[p.author].add(p.merged[:10])
+        if p.author:  # a deleted account has no login, and nobody to count as a contributor
+            merge_days[p.author].add(p.merged[:10])
     return {a for a, d in merge_days.items() if len(d) >= min_days}
 
 
@@ -3653,10 +3654,10 @@ def cmd_outside_claims(a):
     print(f"# Daily contributors: {', '.join(sorted(team))}")
     for n in found:
         i = n.issue
-        print(f"#{i.number} {(now - parse_ts(i.created)).days} days old, by {i.author}  "
+        print(f"#{i.number} {(now - parse_ts(i.created)).days} days old, by {i.author or 'ghost'}  "
               f"{i.title}  <{i.url}>")
         for p in n.prs:
-            print(f"  #{p.number} by {p.author}, {(now - parse_ts(p.created)).days} days old "
+            print(f"  #{p.number} by {p.author or 'ghost'}, {(now - parse_ts(p.created)).days} days old "
                   f"(+{p.additions}/-{p.deletions})")
 
 
