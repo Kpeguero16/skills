@@ -246,12 +246,12 @@ def record_approval(task, item):
 
 
 def early_commits(approved_at, commits):
-    """The SHAs of GitHub's commits written before direction was approved, by author date, which a rebase keeps."""
+    """The SHAs of the commits written before direction was approved. Each commit has a `sha` and the time it
+    was `written`, which is its author date, the one a rebase keeps."""
     if not approved_at:
         return []
     approved = dt.datetime.fromisoformat(approved_at)
-    return [c["sha"] for c in commits
-            if dt.datetime.fromisoformat(c["commit"]["author"]["date"].replace("Z", "+00:00")) < approved]
+    return [c.sha for c in commits if dt.datetime.fromisoformat(c.written.replace("Z", "+00:00")) < approved]
 
 
 def _decide(task, item, rev, kind, result, question, answer):

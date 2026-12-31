@@ -1,7 +1,8 @@
-"""An API PR and its issue through publish and open-issue, against a fake gh. Nothing here posts."""
+"""An API PR and its issue through publish and open-issue, against GitHub held in memory. Nothing here posts."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -20,45 +21,27 @@ ROBOT = PR_1185["body"].splitlines()[-1]
 BODY = ("Closes #1172\n\n## What changed and why\n\n" + PR_1185["body"].split("\n\n", 1)[1].split("\n\nDocs: checked")[0]
         + "\n\n## Checks\n\nNot run: the local server smoke test, since this machine has no .env.\n\n"
         "## Docs\n\nDocs: checked, no update needed\n\n" + ROBOT + "\n")
-# What the compare call returns for the one commit a fixture's branch holds.
-COMMITS = [{"sha": "a" * 40, "parents": [{}],
-            "commit": {"message": "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"}}]
+ME = "Kpeguero16"
+github = swarms.github
+# The one commit a fixture's branch holds, and its head against the base.
+COMMIT = github.Commit("a" * 40, "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
+AHEAD = github.Comparison(ahead=1, merge_base="c" * 40, commits=(COMMIT,), files=tuple(PR_1185["files"]))
 
 
-class FakeGh:
-    """Answers the gh calls publish and open-issue make, and records them."""
+def hub(*prs, labelers=(API, API_DOCS), issues=()):
+    """GitHub as the fixture needs it: both branches pushed, issue #1172 open, PR #1203 closing it, and
+    whatever PRs and issues a test adds."""
+    return github.Memory(
+        login=ME, labelers=labelers, next_number=1201,
+        heads={(f"{ME}/Swarms-API", branch): "a" * 40 for branch in (PR_1185["head"], "x", "bugf/sec")}
+        | {(f"{ME}/swarms-api-docs", branch): "a" * 40 for branch in ("docs/log-500", "y")},
+        comparisons={(repo, "main", f"{ME}:{'a' * 40}"): AHEAD for repo in (API, API_DOCS)},
+        issues=[github.Issue(repo=API, number=1172), *issues],
+        prs=[github.PR(repo=API, number=1203, url=github.pr_url(API, 1203), body="Closes #1172"), *prs])
 
-    def __init__(self, files=(), permission="triage", issues=(), docs_state="OPEN"):
-        self.calls, self.files, self.permission, self.issues = [], list(files), permission, list(issues)
-        self.docs_state = docs_state  # what `gh pr view` says about a docs PR the body links
 
-    def __call__(self, *args, json_out=True, **kwargs):
-        args = tuple(map(str, args))
-        self.calls.append(args)
-        if args[0] == "api" and "/commits/" in args[-1]:  # upstream heads, as the approval recorded them
-            return "d" * 40 + "\n"
-        if args[:2] == ("api", "user"):
-            return "Kpeguero16\n"
-        if args[0] == "api" and "/git/ref/heads/" in args[1]:
-            return "a" * 40 + "\n"
-        if args[0] == "api" and "/compare/" in args[1]:
-            return "" if not json_out else {"ahead_by": 1, "behind_by": 0, "commits": COMMITS, "merge_base_commit": {"sha": "c" * 40},
-                                            "files": [{"filename": f} for f in self.files]}
-        if args[0] == "api" and args[1].count("/") == 2:  # repos/<owner>/<name>
-            return {"permissions": {p: p in ("pull", self.permission) for p in ("pull", "triage", "push")}}
-        if args[0] == "api" and "/issues/" in args[1] and "-X" not in args:
-            return {"state": "open", "labels": [{"name": n} for n in PR_1185["labels"]]}
-        if args[:2] == ("pr", "view"):
-            return {"state": self.docs_state, "body": "Closes #1172"}
-        if args[:2] in (("pr", "list"), ("issue", "list")):
-            return self.issues
-        if args[:2] == ("pr", "create"):
-            return f"https://github.com/{args[args.index('--repo') + 1]}/pull/{1200 + len(self.calls)}\n"
-        if args[:2] == ("issue", "create"):
-            return f"https://github.com/{args[args.index('--repo') + 1]}/issues/7\n"
-        if args[0] == "api" and "-X" in args:
-            return {}
-        raise AssertionError(f"unexpected gh call {args}")
+def docs_pr(state):
+    return github.PR(repo=API_DOCS, number=20, url=github.pr_url(API_DOCS, 20), state=state)
 
 
 class ApiPublish(unittest.TestCase):
@@ -71,13 +54,13 @@ class ApiPublish(unittest.TestCase):
         self.manifest = {"target": "api", "prs": [
             {"id": "api", "repo": API, "head": f"Kpeguero16:{PR_1185['head']}", "sha": "a" * 40,
              "title": "pr_title.txt", "body": "pr_body.md", "labels": PR_1185["labels"], "public_api": False}]}
-        self.docs_state = "OPEN"
-        self.env = mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(self.tmp.name) / "tasks")})
-        self.env.start()
-
-    def tearDown(self):
-        self.env.stop()
-        self.tmp.cleanup()
+        self.addCleanup(self.tmp.cleanup)
+        for patch in (mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(self.tmp.name) / "tasks")}),
+                      mock.patch.object(swarms, "gh", side_effect=AssertionError("the publish path must not call swarms.gh")),
+                      # the rules watch hasn't moved: each upstream head is where the approval saw it
+                      mock.patch.object(swarms, "branch_head", return_value="d" * 40)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def save(self):
         (self.task / "publish.json").write_text(json.dumps(self.manifest), encoding="utf-8")
@@ -93,17 +76,24 @@ class ApiPublish(unittest.TestCase):
                                       for r in (API, "The-Swarm-Corporation/swarms-api-docs")),
                             encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
-            swarms.main(["publish", "approve", str(self.task), "--question", str(question), "--answer", "Approve", *flags])
+            swarms.main(["publish", "approve", str(self.task), "--question", str(question), "--answer", "Approve", *flags],
+                        hub=hub())
 
-    def check(self, fake=None):
+    def check(self, *prs):
+        """The check's lines with these PRs on GitHub beside the fixture's."""
         self.save()
         self.approve()
-        with mock.patch.object(swarms, "gh", fake or FakeGh(PR_1185["files"], docs_state=self.docs_state)):
-            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])  # publish.json's api wins
-            return swarms.publish_checks(t, self.task, m, None)
+        m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])  # publish.json's api wins
+        return swarms.publish_checks(hub(*prs), t, self.task, m, None)
 
-    def fails(self):
-        return [line for line in self.check() if line.startswith("FAIL")]
+    def fails(self, *prs):
+        return [line for line in self.check(*prs) if line.startswith("FAIL")]
+
+    def post(self, github_now):
+        m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = swarms.publish_post(github_now, t, self.task, m, label_wait=0)
+        return code, out.getvalue()
 
     def test_check_passes_on_merged_api_pr_1185(self):
         lines = self.check()
@@ -113,8 +103,8 @@ class ApiPublish(unittest.TestCase):
         del self.manifest["target"]  # the flag alone picks the API's rules
         self.save()
         self.approve("--target", "api")
-        with mock.patch.object(swarms, "gh", FakeGh(PR_1185["files"])), contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(swarms.main(["publish", "check", str(self.task), "--target", "api"]), 0, out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(swarms.main(["publish", "check", str(self.task), "--target", "api"], hub=hub()), 0, out.getvalue())
         self.assertIn("PASS [api] labels cleanup, errors", out.getvalue())
 
     def test_check_fails_without_a_category_an_area_or_an_issue(self):
@@ -177,14 +167,9 @@ class ApiPublish(unittest.TestCase):
 
     def test_named_api_pr_must_link_the_recorded_issue(self):
         self.add_docs_pr(opening=f"Docs for {API}#1203. Merge after it.")
-
-        class WrongIssue(FakeGh):
-            def __call__(self, *args, **kwargs):
-                if args[:2] == ("pr", "view"):
-                    return {"body": "Closes #1173", "state": "OPEN"}
-                return super().__call__(*args, **kwargs)
-
-        self.assertTrue(any("recorded issue #1172" in line for line in self.check(WrongIssue(PR_1185["files"]))))
+        wrong = github.PR(repo=API, number=1203, body="Closes #1173")  # in place of the fixture's #1203
+        self.assertIn("FAIL code PR #1203 must name recorded issue #1172", self.check(wrong))
+        self.assertFalse(any("recorded issue" in line for line in self.check()))
 
     def test_a_docs_pr_goes_with_the_api_pr_and_the_body_links_it(self):
         self.add_docs_pr()
@@ -196,11 +181,12 @@ class ApiPublish(unittest.TestCase):
         # a docs PR that exists already is linked by URL, and must not be closed without merging
         self.add_docs_pr(f"Docs: https://github.com/{API_DOCS}/pull/20")
         self.manifest["prs"].pop()
-        self.assertEqual(self.fails(), [])
-        self.docs_state = "CLOSED"
-        self.assertTrue(any("closed without merging" in f for f in self.fails()), self.fails())
-        self.docs_state = "MERGED"  # a merged docs PR can't document an API PR that hasn't merged
-        self.assertTrue(any("is merged" in f for f in self.fails()), self.fails())
+        self.assertEqual(self.fails(docs_pr("OPEN")), [])
+        self.assertTrue(any("closed without merging" in f for f in self.fails(docs_pr("CLOSED"))))
+        # a merged docs PR can't document an API PR that hasn't merged
+        self.assertTrue(any("is merged" in f for f in self.fails(docs_pr("MERGED"))))
+        unread = [f for f in self.fails() if "could not be read" in f]  # and one GitHub doesn't have isn't open
+        self.assertTrue(unread and unread[0].startswith(f"FAIL [api] pr_body.md Docs: link https://github.com/{API_DOCS}/pull/20"), unread)
 
     def test_check_refuses_a_docs_line_that_links_no_docs_pr(self):
         cases = ((dict(docs_line="Docs: checked, no update needed"), "publish.json has the docs PR [docs]"),
@@ -262,62 +248,49 @@ class ApiPublish(unittest.TestCase):
     def test_post_opens_the_docs_pr_second_and_each_body_names_the_other(self):
         self.add_docs_pr()
         self.save()
-        bodies = {}
-
-        class Spy(FakeGh):
-            def __call__(self, *args, **kwargs):
-                args = tuple(map(str, args))
-                if args[:2] == ("pr", "create"):
-                    bodies[args[args.index("--repo") + 1]] = Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
-                if "PATCH" in args:
-                    bodies[args[3]] = Path(args[-1][len("body=@"):]).read_text(encoding="utf-8")
-                return super().__call__(*args, **kwargs)
-
-        fake, out = Spy(), io.StringIO()
-        with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
-            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
-            self.assertEqual(swarms.publish_post(t, self.task, m, label_wait=0), 0, out.getvalue())
-        opened = dict(line.split()[1:] for line in out.getvalue().splitlines() if line.startswith("OPENED"))
-        number = opened["api"].rsplit("/", 1)[1]
-        self.assertEqual([c[c.index("--repo") + 1] for c in fake.calls if c[:2] == ("pr", "create")], [API, API_DOCS])
-        self.assertTrue(bodies[API_DOCS].startswith(f"Docs for {API}#{number}. Merge after it.\n"))
-        self.assertIn(f"Docs: {opened['docs']}\n", bodies[f"repos/{API}/pulls/{number}"])  # the API body, edited once
+        now = hub()
+        code, out = self.post(now)
+        self.assertEqual(code, 0, out)
+        opened = dict(line.split()[1:] for line in out.splitlines() if line.startswith("OPENED"))
+        self.assertEqual([(pr.repo, pr.url) for pr in now.opened], [(API, opened["api"]), (API_DOCS, opened["docs"])])
+        number = now.opened[0].number
+        self.assertTrue(now.pr(opened["docs"]).body.startswith(f"Docs for {API}#{number}. Merge after it.\n"))
+        self.assertIn(f"Docs: {opened['docs']}\n", now.pr(opened["api"]).body)
+        self.assertEqual(now.edits, [(API, number, "gh-api-patch")])  # the API body, edited once
 
     def test_post_resumes_after_the_pr_a_stopped_post_opened(self):
         # #1263: the API PR opened, then gh failed, so the docs PR and the Docs: link were never made.
         self.add_docs_pr()
         self.save()
-        opened = {"number": 1263, "url": f"https://github.com/{API}/pull/1263", "state": "OPEN",
-                  "headRepositoryOwner": {"login": "Kpeguero16"}, "headRefOid": "a" * 40, "baseRefName": "main"}
-
-        class Stopped(FakeGh):
-            def __call__(self, *args, **kwargs):
-                args = tuple(map(str, args))
-                if args[:2] == ("pr", "list") and PR_1185["head"] in args:
-                    return [opened]
-                return super().__call__(*args, **kwargs)
-
-        self.assertIn(f"PASS [api] already posted from the approved head as {opened['url']}; post resumes after it",
-                      self.check(fake=Stopped(PR_1185["files"])))
+        opened = github.PR(repo=API, number=1263, url=github.pr_url(API, 1263), head_owner=ME, branch=PR_1185["head"],
+                           sha="a" * 40, base="main")
+        self.assertIn(f"PASS [api] already posted from the approved head as {opened.url}; post resumes after it",
+                      self.check(opened))
         (self.task / "spec.md").write_text("changed direction")
-        stale = Stopped(PR_1185["files"])
-        with mock.patch.object(swarms, "gh", stale), contextlib.redirect_stdout(io.StringIO()) as report:
-            self.assertEqual(swarms.main(["publish", "post", str(self.task), "--target", "api"]), 1)
+        stale = hub(opened)
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(swarms.main(["publish", "post", str(self.task), "--target", "api"], hub=stale), 1)
             self.assertIn("proof", report.getvalue())
-        self.assertFalse(any(c[:2] == ("pr", "create") for c in stale.calls))
+        self.assertEqual(stale.opened, [])
         self.approve()
-        fake, out = Stopped(), io.StringIO()
-        with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
-            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
-            self.assertEqual(swarms.publish_post(t, self.task, m, label_wait=0), 0, out.getvalue())
-        self.assertEqual([c[c.index("--repo") + 1] for c in fake.calls if c[:2] == ("pr", "create")], [API_DOCS])
-        self.assertTrue(any("PATCH" in c and c[3] == f"repos/{API}/pulls/1263" for c in fake.calls))
-        self.assertTrue(any("POST" in c and c[3] == f"repos/{API}/issues/1263/labels" for c in fake.calls))
-        opened["baseRefName"] = "dev"  # a PR into another branch is not this approval's
-        self.assertIn(f"FAIL [api] PR already exists: {opened['url']}", self.check(fake=Stopped(PR_1185["files"])))
-        opened["baseRefName"] = "main"
-        opened["headRefOid"] = "b" * 40  # a PR from another commit is not this approval's
-        self.assertIn(f"FAIL [api] PR already exists: {opened['url']}", self.check(fake=Stopped(PR_1185["files"])))
+        now = hub(opened)
+        code, out = self.post(now)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"RESUMED api {opened.url}", out)
+        self.assertEqual([pr.repo for pr in now.opened], [API_DOCS])
+        self.assertEqual(now.edits, [(API, 1263, "gh-api-patch")])
+        self.assertIn(f"Docs: {now.opened[0].url}\n", now.pr(API, 1263).body)
+        self.assertEqual(now.labels(API, 1263), tuple(PR_1185["labels"]))  # a resumed PR gets its labels again
+        for other in (dataclasses.replace(opened, base="dev"),  # a PR into another branch is not this approval's
+                      dataclasses.replace(opened, sha="b" * 40),  # nor is one from another commit
+                      dataclasses.replace(opened, state="CLOSED")):
+            self.assertIn(f"FAIL [api] PR already exists: {opened.url}", self.check(other))
+        self.assertIn("PASS [api] no PR yet for " + PR_1185["head"],
+                      self.check(dataclasses.replace(opened, head_owner="someone")))  # another fork's branch of that name
+        # A PR whose fork was deleted has no owner. Taking it for someone else's would let post open a second PR.
+        self.assertIn(f"FAIL [api] could not list PRs for {PR_1185['head']}: {opened.url} is from a branch named "
+                      f"{PR_1185['head']}, but GitHub doesn't say whose fork it came from",
+                      self.check(dataclasses.replace(opened, head_owner="")))
 
     def test_an_improvement_may_take_the_performance_label(self):
         self.manifest["prs"][0]["labels"] = ["performance", "errors"]
@@ -331,59 +304,70 @@ class ApiPublish(unittest.TestCase):
         (self.task / "pr_body.md").write_text(body, encoding="utf-8")
         self.assertTrue(any("names no model ID" in f for f in self.fails()), self.fails())
 
-    def test_post_sets_labels_over_rest_and_edits_a_body_through_the_api(self):
+    def test_post_sets_the_labels_and_edits_a_body_the_way_the_api_allows(self):
         # A split: the first PR's body links the second, so it is edited once the second exists.
         (self.task / "pr_body.md").write_text(PR_1185["body"] + "\nSee {{api2.url}}.\n", encoding="utf-8")
         self.manifest["prs"].append({**self.manifest["prs"][0], "id": "api2", "head": "Kpeguero16:x"})
         self.save()
-        fake, out = FakeGh(), io.StringIO()
-        with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(out):
-            m, t = swarms.load_manifest(self.task, swarms.TARGETS["framework"])
-            code = swarms.publish_post(t, self.task, m, label_wait=0)
-        self.assertEqual(code, 0, out.getvalue())
-        create = next(c for c in fake.calls if c[:2] == ("pr", "create"))
-        self.assertNotIn("--label", create)  # gh pr create --label needs updatePullRequest, which Swarms-API refuses
-        add = next(c for c in fake.calls if c[-1].startswith("labels[]"))
-        self.assertEqual([a for a in add if a.startswith("labels[]=")], ["labels[]=cleanup", "labels[]=errors"])
-        self.assertFalse([c for c in fake.calls if c[:2] in (("pr", "edit"), ("pr", "view"))])
-        patch = next(c for c in fake.calls if "PATCH" in c)
-        first = next(line.split()[2] for line in out.getvalue().splitlines() if line.startswith("OPENED api ")).rsplit("/", 1)[1]
-        self.assertEqual(add[3], f"repos/{API}/issues/{first}/labels")
-        self.assertEqual(patch[3], f"repos/{API}/pulls/{first}")
-        self.assertIn("LABEL [api] cleanup, errors set", out.getvalue())
+        now = hub()
+        with mock.patch.object(swarms, "wait_for_label") as waited:
+            code, out = self.post(now)
+        self.assertEqual(code, 0, out)
+        waited.assert_not_called()  # the API has no labeler to wait for
+        first, second = now.opened
+        self.assertEqual(now.labels(API, first.number), ("cleanup", "errors"))
+        self.assertEqual(now.edits, [(API, first.number, "gh-api-patch")])  # gh pr edit fails on Swarms-API
+        self.assertIn(f"See {second.url}.", now.pr(first.url).body)
+        self.assertIn("LABEL [api] cleanup, errors set", out)
+
+    def test_labels_that_did_not_land_are_reported_with_the_command_that_adds_them(self):
+        self.save()
+        now = hub()
+        now.fail("add_labels", API, "HTTP 403")
+        code, out = self.post(now)
+        number = now.opened[0].number
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"WARN [api] labels missing after create: cleanup, errors. Add them with gh api -X POST "
+                      f"repos/{API}/issues/{number}/labels -f 'labels[]=cleanup' -f 'labels[]=errors'", out)
+        now = hub()
+        now.fail("labels", API, "HTTP 502")
+        self.assertIn("WARN [api] could not read its labels: HTTP 502", self.post(now)[1])
 
     def test_init_records_the_target_and_takes_the_docs_branch_too(self):
         task = Path(self.tmp.name) / "new"
-        with mock.patch.object(swarms, "gh", FakeGh()), contextlib.redirect_stdout(io.StringIO()):
-            swarms.main(["publish", "init", str(task), "--branch", "x", "--docs-branch", "y", "--target", "api"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            swarms.main(["publish", "init", str(task), "--branch", "x", "--docs-branch", "y", "--target", "api"], hub=hub())
         m = json.loads((task / "publish.json").read_text(encoding="utf-8"))
         self.assertEqual((m["target"], m["prs"][0]["id"], m["prs"][0]["labels"], m["prs"][0]["relabel_body"]),
                          ("api", "api", [], None))
-        self.assertEqual([(p["id"], p["repo"], p["head"], p["body"]) for p in m["prs"][1:]],
-                         [("docs", API_DOCS, "Kpeguero16:y", "docs_body.md")])
+        self.assertEqual([(p["id"], p["repo"], p["head"], p["body"], p["sha"]) for p in m["prs"][1:]],
+                         [("docs", API_DOCS, "Kpeguero16:y", "docs_body.md", "a" * 40)])
 
     def test_open_issue_on_the_code_and_docs_repos(self):
         draft = self.task / "issue.md"
         draft.write_text("# [Docs][errors][Point to the handler] (tracks API #1185)\n\nIt moved.\n\n"
                          f"{PR_1185['body'].splitlines()[-1]}\n", encoding="utf-8")
+        title, _, body = draft.read_text(encoding="utf-8").partition("\n")
 
-        def run(*flags, fake):
+        def run(*flags, now):
             from _load import approved_item
             approved_item(self.task, "api", "new", draft, "docs" if "docs" in flags else "code")
-            with mock.patch.object(swarms, "gh", fake), contextlib.redirect_stdout(io.StringIO()) as out:
-                code = swarms.main(["open-issue", str(draft), "--target", "api", *flags])
-            return code, out.getvalue(), [c for c in fake.calls if c[:2] == ("issue", "create")]
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = swarms.main(["open-issue", str(draft), "--target", "api", *flags], hub=now)
+            return code, out.getvalue(), [(i.repo, i.title, i.body, i.labels) for i in now.opened_issues]
 
-        code, out, created = run(fake=FakeGh())
-        self.assertEqual((code, created[0][3]), (0, API), out)
-        code, out, created = run("--repo", "docs", "--label", "documentation", fake=FakeGh(permission="pull"))
+        code, out, created = run(now=hub())
+        self.assertEqual((code, created), (0, [(API, title[2:], body.strip() + "\n", ())]), out)
+        self.assertEqual(out.strip(), f"OPENED https://github.com/{API}/issues/1201")
+        code, out, created = run("--repo", "docs", "--label", "documentation", now=hub(labelers=()))
         self.assertEqual((code, created), (1, []))
         self.assertIn("can't set labels on The-Swarm-Corporation/swarms-api-docs", out)
-        code, out, created = run("--repo", "docs", fake=FakeGh(permission="pull"))
-        self.assertEqual((code, created[0][3]), (0, "The-Swarm-Corporation/swarms-api-docs"), out)
-        title = draft.read_text(encoding="utf-8").splitlines()[0][2:]
-        code, out, created = run(fake=FakeGh(issues=[{"title": title, "url": "x/issues/7",
-                                          "body": draft.read_text(encoding="utf-8").partition("\n")[2].strip()}]))
+        code, out, created = run("--repo", "docs", "--label", "documentation", now=hub())
+        self.assertEqual((code, created[0][0], created[0][3]), (0, API_DOCS, ("documentation",)), out)
+        code, out, created = run("--repo", "docs", now=hub(labelers=()))
+        self.assertEqual((code, created[0][0]), (0, API_DOCS), out)
+        mine = github.Issue(repo=API, number=7, url="x/issues/7", author=ME, title=title[2:], body=body.strip())
+        code, out, created = run(now=hub(issues=[mine]))
         self.assertEqual((code, created, out.strip()), (0, [], "EXISTS x/issues/7"))
 
 

@@ -90,10 +90,10 @@ class RulesWatch(unittest.TestCase):
         self.assertIn("'Bounty', 'PayPal'", swarms.auto_close_problem(FW.code, "[FIX][a][b]\n\nBounty, by PayPal."))
         self.assertEqual(swarms.auto_close_problem(FW.code, "[FIX][a][Raise on an empty list]"), "")
         self.assertEqual(swarms.auto_close_problem(FW.docs, "bounty"), "")
-        swarms.gh = mock.Mock(side_effect=AssertionError("nothing may reach GitHub"))
+        hub = swarms.github.Memory(login="Kpeguero16")
         draft = "[FIX][a][b]\n\nFor the bounty.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.6)\n"
-        fails, done = swarms.open_draft(FW, draft, CODE, [])
-        self.assertEqual((len(fails), done), (1, ""))
+        fails, done = swarms.open_draft(hub, FW, draft, CODE, [])
+        self.assertEqual((len(fails), done, hub.opened_issues), (1, "", []))
         self.assertIn("says 'bounty'", fails[0])
 
     def test_check_fails_when_guidance_changed_after_the_approval(self):
@@ -130,7 +130,9 @@ class RulesWatch(unittest.TestCase):
                     raise swarms.GhError("offline")
             swarms.gh = answer
             m, t = swarms.load_manifest(task, FW)
-            return [line for line in swarms.publish_checks(t, task, m, None) if word in line]
+            hub = swarms.github.Memory(login="Kpeguero16", comparisons={  # the publish path's own facts, which aren't judged here
+                (CODE, "master", f"Kpeguero16:{'a' * 40}"): swarms.github.Comparison()})
+            return [line for line in swarms.publish_checks(hub, t, task, m, None) if word in line]
 
         self.assertEqual(checks(), [f"PASS {CODE} guidance unchanged since the approval",
                                     f"PASS {DOCS} guidance unchanged since the approval"])

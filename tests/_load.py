@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -13,6 +14,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "skills/swarms-tools/scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+
+import github  # noqa: E402  (the path above makes it importable)
+
+# No test may reach the real gh, in this process or in a swarms.py it starts. Set before any script loads.
+os.environ[github.NO_REAL_GH] = "1"
 
 import target  # noqa: E402  (the path above makes it importable)
 
@@ -29,7 +35,6 @@ def script(name: str, path: Path):
 
 swarms = script("swarms_cli", SCRIPTS / "swarms.py")
 __all__ = ["ROOT", "script", "swarms", "target"]
-
 
 def approved_item(task, target="framework", mode="1", draft=None, repo="code"):
     """A task after the four seats approved its spec, before the text gate, as a record from before the
