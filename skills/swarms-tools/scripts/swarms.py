@@ -3743,20 +3743,16 @@ def tasks_root_check(root: Path) -> tuple[str, str]:
 
 
 def pending_seats(root: Path, key: str) -> list[tuple[str, str, float]]:
-    """The seat and model of each council seat of a lead's item with no verdict yet, with when the item's record
-    last changed."""
+    """The seat and model of each council seat of a lead's item with no verdict yet, with when it was dispatched.
+    A record that doesn't say has its last commit's time."""
     out = []
     for path in root.glob("*/item.json"):
         task = path.parent
         seats = council.pending_seats(task)
         if not seats or ledger.lead_key(council.source(task)) != key:
             continue
-        # The commit time, since a pull stamps a file from another machine with this machine's clock. Changes that
-        # aren't committed yet were made on this machine, so the file's own time is right for them.
-        name = f"{task.name}/item.json"
-        loose = git(root, "status", "--porcelain", "--", name, check=False).stdout.strip()
-        changed = None if loose else git(root, "log", "-1", "--format=%ct", "--", name, check=False).stdout.strip()
-        out += [(seat, model, float(changed or path.stat().st_mtime)) for seat, model in seats]
+        committed = git(root, "log", "-1", "--format=%ct", "--", f"{task.name}/item.json", check=False).stdout.strip()
+        out += [(seat, model, at or float(committed or path.stat().st_mtime)) for seat, model, at in seats]
     return out
 
 
@@ -3922,7 +3918,7 @@ def run_council(a):
         return council.save(task, text(given(1, "reply file")[0]), typed)
     elif a.action == "dispatch":
         print(council.dispatch(task, *given(3, "seat round model"), a.changes, typed))
-        return council.opened(task)
+        return council.opening_line(task)
     elif a.action == "retry":
         print(council.retry(task, *given(2, "seat model"), a.answer, a.unavailable, a.changes, typed))
     elif a.action == "decide":

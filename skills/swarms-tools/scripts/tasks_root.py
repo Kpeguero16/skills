@@ -1,9 +1,10 @@
 """The Tasks root: this machine's clone of the private repo REPO, and its sync with the other machines.
 
 A reader calls pull() first. A writer does its writing inside write(message), which holds the lock, pulls, and
-afterwards commits everything under the root and pushes. A write can also stay on disk for the next one to send. access(task, message) does one or the other for a task
-folder, and nothing for a folder outside the root. sync(message) sends what's already written. Each machine writes only its own files, so two machines'
-commits never touch the same lines and a rejected push is fixed by a rebase and another push.
+afterwards commits everything under the root and pushes. A write can also stay on disk for the next one to
+commit. access(task, message) does one or the other for a task folder, and nothing for a folder outside the root.
+sync(message) sends what's already written. Each machine writes only its own files, so two machines' commits never
+touch the same lines and a rejected push is fixed by a rebase and another push.
 
 A sync that can't go on raises SyncError. Git runs through gitrun.py.
 """
@@ -224,7 +225,8 @@ def _push(root: Path, tries: int = 5) -> bool:
 @contextlib.contextmanager
 def write(message: str | Callable[[], str | None]):
     """Hold the lock and pull, yield the Tasks root, then commit everything under it and push. A callable message
-    is asked after the writing, and None from it leaves the files on disk for the next write to commit."""
+    is asked after the writing, and None from it leaves the files on disk for the next write to commit.
+    Commits an earlier push left behind are sent either way."""
     here = root()
     _require(here)
     here.mkdir(parents=True, exist_ok=True)
@@ -235,7 +237,7 @@ def write(message: str | Callable[[], str | None]):
             said = message() if callable(message) else message
             if said:
                 _commit_all(here, said)
-                _push(here)
+            _push(here)
 
 
 def sync(message: str | None = None) -> None:

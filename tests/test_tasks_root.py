@@ -349,21 +349,34 @@ class TasksRoot(unittest.TestCase):
         ledger.record_post("o/r#1", "x", kind="", lead=f"/home/me/tasks/{other}")
         self.assertEqual(wait([seat], "--stall", "0"), (0, f"RESULT finished {other} o/r#1"))
 
-    def test_wait_times_an_uncommitted_record_by_its_file_and_a_committed_one_by_its_commit(self):
+    def test_wait_times_a_seat_from_its_dispatch_even_when_a_pull_commits_the_record_later(self):
         mac = self.clone("mac")
+        lead = "leads/2026-12-27/19-pin.md"
         record = mac / "pin/item.json"
         record.parent.mkdir()
-        run = {"seat": "proof", "model": "sol", "revision": "b"}
-        record.write_text(json.dumps({"source": "leads/2026-12-27/19-pin.md", "runs": [run]}), encoding="utf-8")
-        key = ledger.lead_key("leads/2026-12-27/19-pin.md")
-        os.utime(record, (1000, 1000))
-        self.assertEqual(swarms.pending_seats(mac, key), [("proof", "sol", 1000.0)])  # never committed
+        run = {"seat": "proof", "model": "sol", "revision": "b", "at": "2026-12-27T10:00:00+00:00"}
+        old = {k: v for k, v in run.items() if k != "at"}  # a dispatch from before the time was kept
+        dispatched = dt.datetime.fromisoformat(run["at"]).timestamp()
+        record.write_text(json.dumps({"source": lead, "runs": [run]}), encoding="utf-8")
+        self.other_machine_pushes("pc.md")
+        tasks_root.pull(again=True)  # commits the record now, long after the dispatch
+        self.assertEqual(swarms.pending_seats(mac, ledger.lead_key(lead)), [("proof", "sol", dispatched)])
+        record.write_text(json.dumps({"source": lead, "runs": [old]}), encoding="utf-8")
         with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "@5000 +0000"}):
-            tasks_root.sync("opened")
-        self.assertEqual(swarms.pending_seats(mac, key), [("proof", "sol", 5000.0)])
-        record.write_text(record.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-        os.utime(record, (9000, 9000))
-        self.assertEqual(swarms.pending_seats(mac, key), [("proof", "sol", 9000.0)])
+            tasks_root.sync("old")
+        self.assertEqual(swarms.pending_seats(mac, ledger.lead_key(lead)), [("proof", "sol", 5000.0)])
+
+    def test_a_write_that_stays_on_disk_still_sends_what_an_earlier_push_left(self):
+        mac = self.clone("mac")
+        gone = self.base / "gone" / "Kpeguero16" / "swarms-tasks.git"
+        git(mac, "remote", "set-url", "--push", "origin", gone)
+        with mock.patch("sys.stderr", io.StringIO()), tasks_root.write("closed") as root:
+            (root / "note.md").write_text("mac\n", encoding="utf-8")
+        self.assertEqual(self.remote.subjects(), ["seed"])
+        git(mac, "remote", "set-url", "--push", "origin", self.remote.bare)
+        with tasks_root.write(lambda: None):
+            pass
+        self.assertEqual(self.remote.subjects(), ["closed", "seed"])
 
     def test_the_council_commits_a_round_when_it_opens_and_closes(self):
         mac = self.clone("mac")
