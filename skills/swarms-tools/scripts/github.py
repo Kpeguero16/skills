@@ -9,13 +9,14 @@ There is no instance at module level (docs/adr/0001-no-active-target.md): swarms
 and passes it down as `hub`, beside the Target.
 
 The publish path, the PR facts that status, the standup, ci, competition, copies and models read, all of prune
-and what the Ledger sync reads are here so far. The rules watch, the picks and doctor still use swarms.py's own
-gh(), and they read PRs too.
+and what the Ledger sync reads are here so far, with what the rules watch, the picks and doctor will read. Those
+three still use swarms.py's own gh().
 """
 from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -70,7 +71,7 @@ LABELERS = ("triage", "push", "maintain", "admin")
 API_PATCH = "gh-api-patch"  # a Profile's body_edit for a repo where gh pr edit fails
 # every_pr() asks for this many and refuses a list that long: GitHub may have cut it off.
 WHOLE_LIMIT = 1000
-# authored() and merged_since() ask for this many and take a list that long as it comes.
+# authored(), merged_since() and merge_authors() ask for this many and take a list that long as it comes.
 LIST_LIMIT = 1000
 
 
@@ -106,13 +107,14 @@ class PR:
 
 @dataclass(frozen=True)
 class Commit:
-    """A commit: its message, how many parents it has, and when it was written, which is the author date, the
-    one a rebase keeps."""
+    """A commit: its message, how many parents it has, when it was written, which is the author date, the one
+    a rebase keeps, and when it was committed, which a rebase moves."""
 
     sha: str = ""
     message: str = ""
     parents: int = 1
     written: str = ""
+    committed: str = ""
 
 
 @dataclass(frozen=True)
@@ -131,7 +133,8 @@ class Comparison:
 @dataclass(frozen=True)
 class Issue:
     """An issue. `state` is OPEN or CLOSED. GitHub numbers PRs with issues and answers for a PR's number too;
-    `is_pr` says so."""
+    `is_pr` says so. `created` and `closed` are GitHub's timestamps, "" for none, and `assignees` the logins it
+    is assigned to; issues() reads none of the three."""
 
     repo: str = ""
     number: int = 0
@@ -142,6 +145,9 @@ class Issue:
     author: str = ""
     labels: tuple[str, ...] = ()
     is_pr: bool = False
+    created: str = ""
+    closed: str = ""
+    assignees: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -287,8 +293,16 @@ class GitHub:
     """What the workflow asks of GitHub. Every method raises GhError when GitHub refuses or can't be reached,
     and Absent, which is a GhError, when the thing isn't there."""
 
+    def version(self) -> str:
+        """What gh --version prints. It asks gh about itself, not GitHub."""
+        raise NotImplementedError
+
     def login(self) -> str:
         """The account gh is signed in as."""
+        raise NotImplementedError
+
+    def rate_limits(self) -> dict[str, int]:
+        """How many calls the account has left in each of GitHub's budgets, such as core and graphql."""
         raise NotImplementedError
 
     def pr(self, repo_or_url: str, number: int | str | None = None) -> PR:
@@ -332,6 +346,18 @@ class GitHub:
         `author` and `merged` are promised."""
         raise NotImplementedError
 
+    def merge_authors(self, repo: str, day: str, *, limit: int = LIST_LIMIT) -> list[PR]:
+        """The PRs merged into a repo on `day` or later, as merged_since() lists them, read for who wrote each
+        and when it merged: only `author` and `merged` are promised, and no files are asked for."""
+        raise NotImplementedError
+
+    def pr_texts(self, repo: str, *, limit: int, state: str = "open", since: str = "") -> list[PR]:
+        """The newest `limit` PRs of a repo in a state, anyone's, for reading what each says: created at
+        `since`, a timestamp, or later when given. A longer list is cut there and nothing says so. Of each PR
+        only `number`, `url`, `state`, `title`, `body`, `author`, `created`, `additions` and `deletions` are
+        promised."""
+        raise NotImplementedError
+
     def said(self, repo: str, number: int | str) -> Activity:
         """What was said on a PR. Of the Activity only `comments` and `reviews` are promised."""
         raise NotImplementedError
@@ -367,8 +393,22 @@ class GitHub:
         the PR only `url` and `body` are promised."""
         raise NotImplementedError
 
-    def commits(self, repo: str, ref: str, *, limit: int = 10) -> tuple[Commit, ...]:
-        """The newest `limit` commits up to a branch or a SHA, newest first."""
+    def commits(self, repo: str, ref: str, *, path: str = "", limit: int = 10) -> tuple[Commit, ...]:
+        """The newest `limit` commits up to a branch or a SHA, newest first: only those that changed `path`,
+        when given."""
+        raise NotImplementedError
+
+    def commit_sha(self, repo: str, ref: str) -> str:
+        """The SHA of the commit a branch names, on the repo itself. Absent when it names none."""
+        raise NotImplementedError
+
+    def added_commits(self, repo: str, base: str, head: str) -> tuple[str, ...]:
+        """The SHA of every commit `head` has that `base` doesn't, however many there are."""
+        raise NotImplementedError
+
+    def tree(self, repo: str, ref: str) -> dict[str, str]:
+        """Every file of a repo at a commit: {path: the SHA of its blob}. GhError for a tree too big to list
+        in one call, since a file missing from a cut-off list would read as deleted."""
         raise NotImplementedError
 
     def check_runs(self, repo: str, sha: str) -> tuple[Run, ...]:
@@ -453,6 +493,12 @@ class GitHub:
     def issues(self, repo: str, *, author: str = "", state: str = "open", limit: int = 300) -> list[Issue]:
         raise NotImplementedError
 
+    def lean_issues(self, repo: str, *, limit: int, author: str = "", state: str = "open", since: str = "") -> list[Issue]:
+        """The newest `limit` issues of a repo in a state (open, closed or all), without their bodies: by
+        `author`, or created at `since`, a timestamp, or later, when given. A longer list is cut there and
+        nothing says so."""
+        raise NotImplementedError
+
     def labels(self, repo: str, number: int | str) -> tuple[str, ...]:
         """The labels on an issue or a PR."""
         raise NotImplementedError
@@ -510,6 +556,9 @@ ISSUE_FIELDS = "number,url,state,title,body,author,labels"
 # What authored() and merged_since() read, for up to a thousand PRs in one call each.
 AUTHORED_FIELDS = "number,title,state,createdAt,mergedAt,closedAt,additions,deletions,url,reviewDecision,body"
 MERGED_FIELDS = "number,title,body,author,mergedAt,files"
+# What pr_texts() reads, for up to 5,000 PRs in one call, and lean_issues(), for up to 500 issues.
+TEXT_FIELDS = "number,title,body,state,author,createdAt,additions,deletions"
+LEAN_ISSUE_FIELDS = "number,title,url,state,author,createdAt,closedAt,labels,assignees"
 # What every_pr() reads: enough to say where each PR's branch is, and cheap for a thousand PRs in one call.
 LEAN_PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,headRepositoryOwner"
 
@@ -561,7 +610,12 @@ def _found(d: dict) -> PR:
 
 
 def _commit(c: dict) -> Commit:
-    return Commit(c["sha"], c["commit"]["message"], len(c["parents"]), (c["commit"].get("author") or {}).get("date") or "")
+    return Commit(c["sha"], c["commit"]["message"], len(c["parents"]), (c["commit"].get("author") or {}).get("date") or "",
+                  (c["commit"].get("committer") or {}).get("date") or "")
+
+
+def _created_since(since: str) -> list[str]:
+    return ["--search", f"created:>={since}"] if since else []
 
 
 def _check(c: dict) -> Check:
@@ -657,8 +711,15 @@ class Gh(GitHub):
             out.extend(page if isinstance(page, list) else [page])
         return out
 
+    def version(self) -> str:
+        return self._run("--version", json_out=False)
+
     def login(self) -> str:
         return self._run("api", "user", "--jq", ".login", json_out=False).strip()
+
+    def rate_limits(self) -> dict[str, int]:
+        budgets = self._run("api", "rate_limit")["resources"]
+        return {name: budget["remaining"] for name, budget in budgets.items() if "remaining" in budget}
 
     def pr(self, repo_or_url, number=None) -> PR:
         where = [repo_or_url] if number is None else [number, "--repo", repo_or_url]
@@ -704,6 +765,18 @@ class Gh(GitHub):
                           merged=d["mergedAt"]),
                        tuple(f["path"] for f in d.get("files") or [])) for d in found]
 
+    def merge_authors(self, repo, day, *, limit=LIST_LIMIT) -> list[PR]:
+        found = self._run("pr", "list", "--repo", repo, "--state", "merged", "--limit", limit, "--search",
+                          f"merged:>={day}", "--json", "author,mergedAt") or []
+        return [PR(repo=repo, state="MERGED", author=_login(d.get("author")), merged=d["mergedAt"]) for d in found]
+
+    def pr_texts(self, repo, *, limit, state="open", since="") -> list[PR]:
+        found = self._run("pr", "list", "--repo", repo, "--state", state, "--limit", limit, *_created_since(since),
+                          "--json", TEXT_FIELDS) or []
+        return [PR(repo=repo, number=d["number"], url=pr_url(repo, d["number"]), state=d["state"], title=d["title"],
+                   body=d.get("body") or "", author=_login(d.get("author")), created=d["createdAt"],
+                   additions=d["additions"], deletions=d["deletions"]) for d in found]
+
     def said(self, repo, number) -> Activity:
         d = self._run("pr", "view", number, "--repo", repo, "--json", "reviews,comments")
         if d is None:  # nothing said and no answer look alike to the Ledger, which keeps a reason once it has one
@@ -741,8 +814,24 @@ class Gh(GitHub):
                           pr["commits"]["totalCount"])
                 for page in pages for pr in page["data"]["search"]["nodes"]]
 
-    def commits(self, repo, ref, *, limit=10) -> tuple[Commit, ...]:
-        return tuple(_commit(c) for c in self._run("api", f"repos/{repo}/commits?sha={ref}&per_page={limit}") or [])
+    def commits(self, repo, ref, *, path="", limit=10) -> tuple[Commit, ...]:
+        only = f"&path={path}" if path else ""
+        return tuple(_commit(c) for c in self._run("api", f"repos/{repo}/commits?sha={ref}{only}&per_page={limit}") or [])
+
+    def commit_sha(self, repo, ref) -> str:
+        # Not head(): that reads a git ref, and this asks the commits route for the SHA alone.
+        return self._run("api", "-H", "Accept: application/vnd.github.sha", f"repos/{repo}/commits/{ref}",
+                         json_out=False).strip()
+
+    def added_commits(self, repo, base, head) -> tuple[str, ...]:
+        return tuple(self._run("api", "--paginate", f"repos/{repo}/compare/{base}...{head}?per_page=100",
+                               "--jq", ".commits[].sha", json_out=False).split())
+
+    def tree(self, repo, ref) -> dict[str, str]:
+        tree = self._run("api", f"repos/{repo}/git/trees/{ref}?recursive=1")
+        if tree.get("truncated"):
+            raise GhError(f"the tree of {repo} at {ref[:12]} is too big to list in one call")
+        return {e["path"]: e["sha"] for e in tree["tree"] if e["type"] == "blob"}
 
     def check_runs(self, repo, sha) -> tuple[Run, ...]:
         runs = self._run("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100") or {}
@@ -822,7 +911,9 @@ class Gh(GitHub):
         d = self._issue_json(repo, number)
         return Issue(repo=repo, number=d.get("number") or int(number), url=d.get("html_url") or "",
                      state=d["state"].upper(), title=d.get("title") or "", body=d.get("body") or "",
-                     author=_login(d.get("user")), labels=_names(d.get("labels")), is_pr="pull_request" in d)
+                     author=_login(d.get("user")), labels=_names(d.get("labels")), is_pr="pull_request" in d,
+                     created=d.get("created_at") or "", closed=d.get("closed_at") or "",
+                     assignees=tuple(_login(a) for a in d.get("assignees") or []))
 
     def issues(self, repo, *, author="", state="open", limit=300) -> list[Issue]:
         found = self._run("issue", "list", "--repo", repo, *(["--author", author] if author else []),
@@ -830,6 +921,14 @@ class Gh(GitHub):
         return [Issue(repo=repo, number=d["number"], url=d["url"], state=d["state"], title=d["title"],
                       body=d.get("body") or "", author=_login(d.get("author")), labels=_names(d.get("labels")))
                 for d in found or []]
+
+    def lean_issues(self, repo, *, limit, author="", state="open", since="") -> list[Issue]:
+        found = self._run("issue", "list", "--repo", repo, *(["--author", author] if author else []), "--state", state,
+                          "--limit", limit, *_created_since(since), "--json", LEAN_ISSUE_FIELDS) or []
+        return [Issue(repo=repo, number=d["number"], url=d["url"], state=d["state"], title=d["title"],
+                      author=_login(d.get("author")), labels=_names(d.get("labels")), created=d["createdAt"],
+                      closed=d.get("closedAt") or "", assignees=tuple(_login(a) for a in d.get("assignees") or []))
+                for d in found]
 
     def labels(self, repo, number) -> tuple[str, ...]:
         return _names(self._issue_json(repo, number)["labels"])
@@ -898,10 +997,13 @@ class InTurn(list):
 class Memory(GitHub):
     """GitHub as data, for tests. State what GitHub holds when you make it:
 
+        version      what gh --version prints
         login        the signed-in account
+        limits       {budget: calls left}, GitHub's rate limits
         prs, issues  the PR and Issue values that exist
-        heads        {(repo, branch): sha}
-        files        {(repo, path, ref): text}
+        heads        {(repo, branch): sha}; commit_sha() reads a repo's own branch from here too
+        files        {(repo, path, ref): text}; tree() lists the files stated at a ref, each with a blob SHA
+                     made from its text, so two refs agree on a file only where its text is the same
         comparisons  {(repo, base, head): Comparison}
         labelers     the repos the account may set labels on
         labeler      {repo: label} that GitHub's own labeler adds to a PR there each time its body is edited
@@ -917,7 +1019,8 @@ class Memory(GitHub):
         comments     {(repo, number): (Comment, ...)}, the comments on lines of a PR's diff
         commits      {(repo, number): (Commit, ...)}, a PR's commits
         cut_off      {(repo, number): how many commits the PR has}, for one whose list GitHub cut short
-        history      {(repo, ref): (Commit, ...)}, the commits up to a branch or a SHA, newest first
+        history      {(repo, ref): (Commit, ...)}, the commits up to a branch or a SHA, newest first, and
+                     {(repo, ref, path): (Commit, ...)} for those of them that changed a path
         runs         {(repo, sha): (Run, ...)}
         logs         {(repo, job): text}
         defaults     {repo: its default branch}
@@ -929,9 +1032,9 @@ class Memory(GitHub):
     A write changes that state, so a later read sees it, and is also kept in `opened`, `opened_issues`,
     `labeled`, `edits`, `dropped` and `synced`. A read of something that isn't there raises Absent or returns
     nothing, as GitHub would: a PR with no activity stated has nothing said on it and no review decision, and
-    one with no files stated changes none. The login, a comparison, an activity, a view, a diff, a PR's checks
-    and commits, a branch's history, a log, a default branch and an issue's closers have no such answer, so
-    asking for one that was never stated raises Unseeded.
+    one with no files stated changes none. gh's version, the login, the rate limits, a comparison, an activity,
+    a view, a diff, a PR's checks and commits, a branch's history, a tree, a log, a default branch and an
+    issue's closers have no such answer, so asking for one that was never stated raises Unseeded.
     `fail` states a failure. An activity, a view, a PR's checks or a move may be an InTurn, for a fact that
     changes between two reads. every_pr() refuses a list as long as its limit, as Gh does. merged_since()
     goes by the day in each PR's `merged`, which is UTC, as GitHub's search does.
@@ -945,8 +1048,10 @@ class Memory(GitHub):
     def __init__(self, *, login: str = "", prs=(), issues=(), heads=None, files=None, comparisons=None,
                  labelers=(), labeler=None, next_number: int = 1, searches=None, views=None, diffs=None, checks=None,
                  comments=None, commits=None, history=None, runs=None, logs=None, activities=None, cut_off=None,
-                 defaults=None, moves=None, refused=None, unanswered=None, changed=None, closers=None):
+                 defaults=None, moves=None, refused=None, unanswered=None, changed=None, closers=None,
+                 version: str = "", limits=None):
         self._login, self.next_number = login, next_number
+        self._version, self.limits = version, limits
         self._prs = {(p.repo.lower(), p.number): p for p in prs}
         self._issues = {(i.repo.lower(), i.number): i for i in issues}
         self.heads, self.files, self.comparisons = dict(heads or {}), dict(files or {}), dict(comparisons or {})
@@ -1006,11 +1111,23 @@ class Memory(GitHub):
                 return list(found)
         raise Unseeded(f"Memory was given no search for {asked}")
 
+    def version(self) -> str:
+        self._call("version")
+        if not self._version:
+            raise Unseeded("Memory was given no version of gh")
+        return self._version
+
     def login(self) -> str:
         self._call("login")
         if not self._login:
             raise Unseeded("Memory was given no login")
         return self._login
+
+    def rate_limits(self) -> dict[str, int]:
+        self._call("rate_limits")
+        if self.limits is None:
+            raise Unseeded("Memory was given no rate limits")
+        return dict(self.limits)
 
     def pr(self, repo_or_url, number=None) -> PR:
         self._call("pr", repo_or_url)
@@ -1056,6 +1173,14 @@ class Memory(GitHub):
         return [Merged(p, tuple(self.changed.get((repo, p.number), ())))
                 for p in self.prs(repo, state="merged") if p.merged[:10] >= day][:limit]
 
+    def merge_authors(self, repo, day, *, limit=LIST_LIMIT) -> list[PR]:
+        self._call("merge_authors", repo)
+        return [p for p in self.prs(repo, state="merged") if p.merged[:10] >= day][:limit]
+
+    def pr_texts(self, repo, *, limit, state="open", since="") -> list[PR]:
+        self._call("pr_texts", repo)
+        return [p for p in self.prs(repo, state=state) if p.created >= since][:limit]
+
     def said(self, repo, number) -> Activity:
         self._call("said", repo)
         stated = self._activity_of(self._find(repo, number))
@@ -1093,9 +1218,30 @@ class Memory(GitHub):
             found.append(PRCommits(p, commits, self.cut_off.get((repo, p.number), len(commits))))
         return found
 
-    def commits(self, repo, ref, *, limit=10) -> tuple[Commit, ...]:
+    def commits(self, repo, ref, *, path="", limit=10) -> tuple[Commit, ...]:
         self._call("commits", repo)
-        return tuple(self._stated(self.history, (repo, ref), f"history of {ref} on {repo}"))[:limit]
+        key, of = ((repo, ref, path), f"{path} up to ") if path else ((repo, ref), "")
+        return tuple(self._stated(self.history, key, f"history of {of}{ref} on {repo}"))[:limit]
+
+    def commit_sha(self, repo, ref) -> str:
+        self._call("commit_sha", repo)
+        if (repo, ref) not in self.heads:
+            raise Absent(f"{repo} has no commit {ref}: Not Found (HTTP 404)")
+        return self.heads[repo, ref]
+
+    def added_commits(self, repo, base, head) -> tuple[str, ...]:
+        self._call("added_commits", repo)
+        if (repo, base, head) not in self.comparisons:
+            raise Unseeded(f"Memory was given no comparison of {head} with {base} on {repo}")
+        return tuple(c.sha for c in self.comparisons[repo, base, head].commits)
+
+    def tree(self, repo, ref) -> dict[str, str]:
+        self._call("tree", repo)
+        found = {path: hashlib.sha1(text.encode("utf-8")).hexdigest()
+                 for (where, path, at), text in self.files.items() if (where, at) == (repo, ref)}
+        if not found:
+            raise Unseeded(f"Memory was given no file of {repo} at {ref}")
+        return found
 
     def check_runs(self, repo, sha) -> tuple[Run, ...]:
         self._call("check_runs", repo)
@@ -1174,6 +1320,11 @@ class Memory(GitHub):
         found = [i for (where, _), i in sorted(self._issues.items(), reverse=True)
                  if where == repo.lower() and state in ("all", i.state.lower()) and author in ("", i.author)]
         return found[:limit]
+
+    def lean_issues(self, repo, *, limit, author="", state="open", since="") -> list[Issue]:
+        self._call("lean_issues", repo)
+        found = [dataclasses.replace(i, body="") for i in self.issues(repo, author=author, state=state, limit=None)]
+        return [i for i in found if i.created >= since][:limit]
 
     def labels(self, repo, number) -> tuple[str, ...]:
         self._call("labels", repo)
