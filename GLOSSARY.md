@@ -81,6 +81,9 @@ Four independent reviewers who judge an item's direction.
 **Seat**:
 One review assignment, Proof, Kye's seat, Minimalist or Portfolio. Sol names a model.
 
+**Round**:
+One pass of the council on one direction revision. It opens when every seat due has been dispatched and closes when each has a verdict. A final ruling is part of round three, not a new round.
+
 **Direction revision**:
 The hash of the whole spec and item facts, including target, base and estimated lines. Recording a new issue's number leaves it unchanged. The issue text revision hashes the draft separately.
 
