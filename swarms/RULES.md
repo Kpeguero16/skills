@@ -55,6 +55,6 @@ What counts is merged PRs, and Kye is the only one who merges. I open 5 to 10 a 
 
 ## T3 scheduled tasks
 
-- `fixed_time` repeats weekly, and there's no run-once type. A one-off job pauses itself as its last step, even after a failure, with `schedule_task` and `enabled=false`. Put the task's ID in its prompt.
+- Give a one-off job the `once` schedule type, with `runAt`. `fixed_time` repeats on its `weekdays`, every day by default.
 - A run missed by more than 10 minutes moves to the next occurrence without a word. Give one-off jobs a date check.
 - Bind a scheduled job to a thread that will still exist when it runs.

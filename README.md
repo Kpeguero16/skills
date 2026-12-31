@@ -1,13 +1,13 @@
 # skills
 
-The agent skills I use every day. I run them in T3 Code with Claude Code and Codex, on a Mac and a Windows PC. Most of them run my work for Kye on two targets, the framework (`kyegomez/swarms` and `swarms-framework-docs`) and the API (`Swarms-API` and `swarms-api-docs`): they find the day's work, prove each change, post the PR and track what merges. The rest are Theo Browne's PR skills, Lauren Tan's `unslop` and Matt Pocock's `diagnosing-bugs`, which the swarms skills build on.
+The agent skills I use every day. I run them in T3 Code with Claude Code and Codex, on Macs, a Windows PC and a Linux desktop. Most of them run my work for Kye on two targets, the framework (`kyegomez/swarms` and `swarms-framework-docs`) and the API (`Swarms-API` and `swarms-api-docs`): they find the day's work, prove each change, post the PR and track what merges. The rest are Theo Browne's PR skills, Lauren Tan's `unslop` and Matt Pocock's `diagnosing-bugs`, which the swarms skills build on.
 
 ## How a day runs
 
 Agents do the work. I pick what runs and approve what goes out in my name, at two gates per item. Times are Eastern. The scheduled jobs live in the swarms project in T3 Code on the Windows PC. The one exception is the weekly branch cleanup, which runs on the PC, the MacBook Air and the Linux desktop. Each job covers both targets.
 
 1. **7:45, morning status.** A scheduled job runs `swarms-status`. It opens with `swarms.py rules`, the change in Kye's upstream guidance since I last reviewed it. Then it gives each of my open PRs on both targets a verdict (wait, nudge, rebase, rework or close), lists the ones that credit a model Kye refuses, records merges and closes in the ledger, and reports the 7-day mix of code PRs per target. It asks me once why Kye closed any PR he closed without a word, and then checks each API PR's `Docs:` line. The report goes to `pr-status/<date>.md` in the tasks root.
-2. **8:00, today's picks.** A scheduled job runs `swarms-picks` on Opus 5.6. For the framework it reads Kye's issues, the last three days of swarms meetings in Wispr Flow, named bounties, the week's merged fixes, and the code for bugs, unused code, lint leads, style rules and slow paths. For the API it reads Kye's API issues, billing, auth and rate limits, and unused code. It splits the 10 shortlist slots evenly, 5 for the API and 5 for the framework. When one target has too few real leads, the other fills its slots. It writes up to 10 small items and up to 3 big PRs, one lead each: a paragraph found by reading, not yet proven. Bounties and Kye's direct requests rank first. The rest rank by what merged fastest in the last 30 days. It writes no briefs and opens no issues.
+2. **8:00, today's picks.** A scheduled job runs `swarms-picks` on Fable 5.2, which the skill pins. For the framework it reads Kye's issues, the last three days of swarms meetings in Wispr Flow, named bounties, the week's merged fixes, and the code for bugs, unused code, lint leads, style rules and slow paths. For the API it reads Kye's API issues, billing, auth and rate limits, and unused code. It splits the 10 shortlist slots evenly, 5 for the API and 5 for the framework. When one target has too few real leads, the other fills its slots. It writes up to 10 small items and up to 3 big PRs, one lead each: a paragraph found by reading, not yet proven. Bounties and Kye's direct requests rank first. The rest rank by what merged fastest in the last 30 days. It writes no briefs and opens no issues.
 3. **I pick.** I reply in the picks thread with the items to run, such as "run 1, 3 and 5". It starts one T3 thread per item at high effort, on the model the target's profile names in `models.start`, each in its own worktree on its target's base branch, with the message "own it" and the lead. It spreads the items over the linked machines, at most three at once on the Linux desktop and two on each other machine, and starts the next one when an item's PR opens or the item is dropped. While items wait, `swarms.py tasks wait` also reports a council reviewer that has gone 15 minutes with no verdict. It leaves out a machine that doesn't answer or has no T3 project for the target.
 4. **Owner threads.** Each thread runs `swarms-own` on its lead, through two gates. First it proves the problem on the base with `verify-swarms`, writes the item spec, and runs four independent reviews with `swarms-council`. The owner drops unproven items. I decide splits and escalations. Coding can proceed while I review new issue text. The push and the text gate wait for the recorded issue or security exemption. It makes the smallest change, and shows the spec's check failing on the base and passing on the branch. For a deletion, the proof is a search that finds no users and the same test results on both. It runs the test budget, style and copies checks, writes the PR text, and follows the target's docs rule: a docs PR with the code PR when the spec names a docs page, and for the API a body that follows the repo's PR template with a `Docs:` line that links it. Sol reviews the code and the text together for up to three rounds. At the **text gate** I approve the exact titles and bodies, and only then does `swarms-publish` post them. Then it watches the PR through CI and review and stops with a verdict: ready for Kye, waiting, or blocked. Kye is the only one who merges.
 5. **13:30, 16:30, 19:30 and 21:30, issue watch.** Kye posts most of his issues in the afternoon, and other contributors open PRs on them within hours. Scheduled jobs run the issue watch in `swarms-picks` on both code repos. For each of Kye's issues from the last 4 hours that no PR names yet, it checks the competition and writes a lead, then sends a phone notification. When there are none, it says so and stops. I pick from the leads the same way.
@@ -30,7 +30,7 @@ The ledger connects the steps. Picks add a row per item, `swarms-own` records wh
 
 ## The tasks root
 
-The tasks root is a clone of the private repo `Kpeguero16/swarms-tasks`, one per machine, at `~/Documents/Programming/swarms-tasks` or `SWARMS_TASKS`. `swarms.py` pulls it before reading and commits and pushes after writing, so both machines see the same reports, leads, item specs, PR text and ledger. Proof runs and standup checkouts use temp folders that the skills remove.
+The tasks root is a clone of the private repo `Kpeguero16/swarms-tasks`, one per machine, at `~/Documents/Programming/swarms-tasks` or `SWARMS_TASKS`. `swarms.py` pulls it before reading and commits and pushes after writing, so every machine sees the same reports, leads, item specs, PR text and ledger. Proof runs and standup checkouts use temp folders that the skills remove.
 
 | Path | Written by | What it holds |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ Each machine needs Python 3.10 or newer, `gh` logged in as `Kpeguero16`, and clo
 
 Three files, so house rules stay out of my other projects:
 
-- [`global/AGENTS.md`](global/AGENTS.md) is how I work, for both harnesses on both machines. Its last line points to the house rules for sessions in a Swarms repo.
+- [`global/AGENTS.md`](global/AGENTS.md) is how I work, for both harnesses on every machine. Its last line points to the house rules for sessions in a Swarms repo.
 - [`swarms/RULES.md`](swarms/RULES.md) is my house rules for Swarms work. It never repeats Kye's own `AGENTS.md` and `CLAUDE.md`, which agents read in the worktree. In Claude Code, the session hook prints it at the start of a session whose folder has a remote on one of the four Swarms repos, and prints nothing anywhere else. A test keeps it under the hook's 10,000-character limit.
 - `AGENTS.md` at the root describes this repo only.
 
@@ -113,7 +113,7 @@ The hook reads the command text, so it catches mistakes, not a script that runs 
 | `unslop` | Removes AI tells from writing. | None |
 | `diagnosing-bugs` | Runs a diagnosis loop on hard bugs and performance regressions. | None |
 
-All swarms skills run on macOS and Windows. Use `py -3` for `python3` on Windows.
+All swarms skills run on macOS, Windows and Linux. Use `py -3` for `python3` on Windows.
 
 ## Checks
 

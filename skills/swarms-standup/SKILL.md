@@ -14,7 +14,7 @@ For every PR I opened today in the code repo of each target, the framework and t
 1. **Collect.** Make an empty run folder and take its real path, since git lists macOS temp folders under `/private`: `run=$(python3 -c "import os, tempfile; print(os.path.realpath(tempfile.mkdtemp()))")`. It works on Windows too, with `python` and your shell's syntax. Then `python3 $T prs-today --out "$run"`, adding `--date yesterday` or `--date YYYY-MM-DD` for another day. It saves one facts JSON per code PR, merged and closed PRs included, for every target, and skips the docs repos. With no PRs, say so, remove `$run` and stop.
 2. **Check out.** `python3 $T checkout --run "$run"` fetches once per clone, so parallel agents never fight over fetch locks. It makes a detached worktree at each PR head (`$run/wt-<repo>-<n>`) and at its merge base (`$run/base-<repo>-<n>`), from the PR's own clone and base branch. `<repo>` is `swarms` or `swarms-api`.
 3. **Dispatch.** Launch one fresh `general-purpose` agent per PR with the prompt below, all in one message so they run in parallel, and wait for every one. Merged and closed PRs get an agent too. A dozen PRs take about 10 minutes.
-4. **Assemble.** Sort each repo's PRs by `createdAt` and fill the format below. From the facts JSON, take the status of a merged or closed PR, dated in local time. Take the reason for a close from the agent. Everything else comes from the agent's reply. Agents run long, so cut every answer to its main point: Status and Problem at most 1 line, Fix at most 3. Print the result as normal chat text, not in a code block, so the chat renders it. Apply `unslop` to every line you cut or write.
+4. **Assemble.** Sort each repo's PRs by `createdAt` and fill the format below. From the facts JSON, take the status of a merged or closed PR, dated in local time. Take the reason for a close from the agent. Everything else comes from the agent's reply. Cut every answer to its main point, so I can take each PR in at a glance during standup. Print the result as normal chat text, not in a code block, so the chat renders it. Apply `unslop` to every line you cut or write.
 5. **Clean up**, also after a failure: `python3 $T cleanup --run "$run"`. Check that it printed no `still listed` line. Don't run `git status` in the main clones: it can take their index lock while another session works there.
 
 ## Format
@@ -60,7 +60,7 @@ Status, for an open PR: ready to merge means not a draft, `mergeable` is MERGEAB
 
 Network: read GitHub through `gh` and git fetch, and install packages from PyPI or npm when a step needs them. Make no other calls: no model providers, no swarms services, nothing the code under test would reach on its own. Toward GitHub you only read: no comments, edits, pushes, reruns or approvals. Work only inside <run>.
 
-Reply with exactly these lines, in plain words. Read <unslop SKILL.md path> first and follow its rules. Status and Problem are at most 30 words each, and Fix at most 50. Put everything else in Notes:
+Reply with exactly these lines, in plain words. Read <unslop SKILL.md path> first and follow its rules. I read Status, Problem and Fix during standup, so keep each to its main point. Put everything else in Notes:
 
 Status: <Open, ready to merge (reason) | Open, not ready: reason | Merged YYYY-MM-DD | Closed unmerged: reason>
 Problem: ...

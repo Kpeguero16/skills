@@ -20,7 +20,7 @@ Read `../full-stop/SKILL.md`, next to this skill's folder, if it isn't loaded. W
 
 ## Subagents
 
-Send evidence runs to subagents: the repro, scans, test comparisons on both trees, and CI log reading. Keep their result lines, the command, the tree and the verdict, so this thread's context holds the spec, the diff and the gates. Use the harness's own subagent (`Agent` in Claude Code, `spawn_agent` in Codex), and tell each one it may write only to the verify-swarms run folder and `tasks/<slug>/evidence/`: no edits to this worktree, no git, no gh writes and no subagents of its own. Sol's reviews aren't evidence runs. They follow `sol-loop`.
+Run evidence that takes a few commands in this thread: the repro, `prove`, a `scan`, a short log. Use a subagent when the output is large and separate from the rest, such as full test suites compared on both trees or several long CI logs, so this thread's context holds the spec, the diff and the gates. Either way, keep the result lines, the command, the tree and the verdict. For a subagent, use the harness's own subagent (`Agent` in Claude Code, `spawn_agent` in Codex), and tell each one it may write only to the verify-swarms run folder and `tasks/<slug>/evidence/`: no edits to this worktree, no git, no gh writes and no subagents of its own. Sol's reviews aren't evidence runs. They follow `sol-loop`.
 
 ## Steps
 

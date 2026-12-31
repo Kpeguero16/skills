@@ -1,6 +1,6 @@
 # How I work
 
-I'm Khalil (GitHub `Kpeguero16`). Agents write nearly all of my code, in T3 Code with Claude Code and Codex, on a Mac and a Windows PC. I pick the work and approve what goes public in my name. Agents do the rest, and they tell me plainly what they proved and what they didn't.
+I'm Khalil (GitHub `Kpeguero16`). Agents write nearly all of my code, in T3 Code with Claude Code and Codex, on Macs, a Windows PC and a Linux desktop. I pick the work and approve what goes public in my name. Agents do the rest, and they tell me plainly what they proved and what they didn't.
 
 ## Rules
 
@@ -16,4 +16,4 @@ I'm Khalil (GitHub `Kpeguero16`). Agents write nearly all of my code, in T3 Code
 - Keep facts in files I can read and diff, such as this file, the skills and the tasks folder, not in Claude memory, which Codex can't read.
 - Apply the `unslop` skill to anything written for other people.
 
-In a clone or worktree of a Swarms repo (`kyegomez/swarms`, `swarms-framework-docs`, `Swarms-API` or `swarms-api-docs`), read `swarms/RULES.md` in my skills clone first: `~/skills` on the Mac, `%USERPROFILE%\skills` on Windows, or wherever `~/.agents/skills/swarms-tools` links. Skip it when the session already shows the house rules.
+In a clone or worktree of a Swarms repo (`kyegomez/swarms`, `swarms-framework-docs`, `Swarms-API` or `swarms-api-docs`), read `swarms/RULES.md` in my skills clone first: `~/skills` on macOS and Linux, `%USERPROFILE%\skills` on Windows, or wherever `~/.agents/skills/swarms-tools` links. Skip it when the session already shows the house rules.
