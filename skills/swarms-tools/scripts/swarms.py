@@ -1334,20 +1334,21 @@ def package_origin(t: Target, tree: Path, python: Path) -> list[Path]:
 
 def lock_drift(t: Target, tree: Path, python: Path) -> str:
     """A WARN line when python's venv has other versions than the API tree's uv.lock, or an empty string. It changes nothing."""
+    python = python.absolute()  # uv runs in the tree; resolve() would follow the venv's link to the base python
     venv = python.parent.parent
     if t.proof != "api-tests" or not (tree / "uv.lock").is_file() or not (venv / "pyvenv.cfg").is_file():
         return ""
     uv = shutil.which("uv")
     if not uv:
         return f"WARN uv isn't installed, so {venv} wasn't compared with the tree's uv.lock"
-    # --inexact ignores packages the lock doesn't have, as `uv run` does.
+    # --inexact ignores packages uv.lock doesn't have, as `uv run` does.
     p = subprocess.run([uv, "sync", "--frozen", "--check", "--inexact", "--offline", "--no-python-downloads", "--python", str(python)],
                        cwd=tree, env={**pinned_env(t, tree), "UV_PROJECT_ENVIRONMENT": str(venv)},
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     if p.returncode == 0:
         return ""
     have, want = (dict(re.findall(rf"^ {re.escape(sign)} (\S+)==(\S+)", p.stderr, re.M)) for sign in "-+")
-    drift = ", ".join(f"{name} {have.get(name, 'missing')} (lock {version})" for name, version in want.items())
+    drift = ", ".join(f"{name} {have.get(name, 'missing')} (uv.lock {version})" for name, version in want.items())
     return (f"WARN {venv} isn't at the tree's uv.lock: {drift}. verify-swarms says how to sync it" if drift
             else f"WARN could not compare {venv} with the tree's uv.lock: {p.stderr.strip()[-300:]}")
 

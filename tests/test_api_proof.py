@@ -62,9 +62,11 @@ class ApiRun(unittest.TestCase):
         (tree / "uv.lock").write_text("", encoding="utf-8")
         (self.tmp / "venv/bin").mkdir(parents=True)
         (self.tmp / "venv/pyvenv.cfg").write_text("", encoding="utf-8")
-        python = self.tmp / "venv/bin/python"
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        python = Path("venv/bin/python")  # relative to here, while uv runs in the tree
         old = "Would install 2 packages\n - black==25.9.0\n + black==26.10.1\n + mcp==2.3.0\nerror: The environment is outdated\n"
-        for uv, rc, err, want in (("uv", 1, old, "black 25.9.0 (lock 26.10.1), mcp missing (lock 2.3.0)"),
+        for uv, rc, err, want in (("uv", 1, old, "black 25.9.0 (uv.lock 26.10.1), mcp missing (uv.lock 2.3.0)"),
                                   ("uv", 0, "Would make no changes\n", ""),
                                   ("uv", 2, "error: bad lock\n", "could not compare"),
                                   (None, 0, "", "uv isn't installed")):
@@ -77,6 +79,7 @@ class ApiRun(unittest.TestCase):
             if uv:
                 self.assertIn("--check", run.call_args.args[0])  # without it, uv would change the venv
                 self.assertEqual(run.call_args.kwargs["env"]["UV_PROJECT_ENVIRONMENT"], str(self.tmp / "venv"))
+                self.assertIn(str(self.tmp / python), run.call_args.args[0])
         self.assertEqual(swarms.lock_drift(swarms.TARGETS["framework"], tree, python), "")
 
     def test_prove_needs_red_on_base_and_green_on_head(self):
