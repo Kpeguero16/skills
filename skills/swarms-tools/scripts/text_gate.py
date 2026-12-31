@@ -67,6 +67,16 @@ def load(task: Path, t) -> dict:
     return m
 
 
+def prs(m: dict) -> list[dict]:
+    """publish.json's PR entries, in the order they post."""
+    return m["prs"]
+
+
+def security(m: dict) -> bool:
+    """Whether publish.json marks the item a security fix."""
+    return bool(m.get("security"))
+
+
 def texts(pr: dict) -> list[str]:
     """Every file that can end up on GitHub for this PR: title, body, and the relabel body."""
     return [pr["title"], pr["body"]] + ([pr["relabel_body"]] if pr.get("relabel_body") else [])
@@ -74,13 +84,13 @@ def texts(pr: dict) -> list[str]:
 
 def destinations(m: dict) -> list[dict]:
     """Where each PR posts: its id, repo, head and base."""
-    return [{k: pr[k] for k in ("id", "repo", "head", "base")} for pr in m["prs"]]
+    return [{k: pr[k] for k in ("id", "repo", "head", "base")} for pr in prs(m)]
 
 
 def approved_files(m: dict) -> list[str]:
     """The files an approval covers, the manifest first."""
     files = [MANIFEST]  # where it posts and how it's announced are part of what Khalil approved
-    for pr in m["prs"]:
+    for pr in prs(m):
         files += texts(pr)
     if m.get("approval"):
         files.append(GATE_QUESTION)
@@ -123,8 +133,8 @@ def approve(task: Path, t, question: str, answer: str | None, seen: dict[str, st
     missing = [f for f in approved_files(m) if f != GATE_QUESTION and not (task / f).exists()]
     if missing:
         raise SystemExit(f"FAIL missing {', '.join(missing)}")
-    shown = {name: (task / name).read_text(encoding="utf-8") for pr in m["prs"] for name in (pr["title"], pr["body"])}
-    for pr in m["prs"]:  # a claim that a change is internal rests on Khalil's reading of it, so the question says it
+    shown = {name: (task / name).read_text(encoding="utf-8") for pr in prs(m) for name in (pr["title"], pr["body"])}
+    for pr in prs(m):  # a claim that a change is internal rests on Khalil's reading of it, so the question says it
         if t.docs_linked and pr["repo"] == t.code.repo and pr.get("public_api") is False:
             shown[f"the claim public_api: false for [{pr['id']}]"] = "public_api: false"
     answer = _khalils_answer(question, shown, answer)

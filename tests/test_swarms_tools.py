@@ -65,8 +65,8 @@ class Discord(unittest.TestCase):
     def test_message_groups_sorts_and_drops_empty_repos(self):
         groups = {
             FW.code.repo: [
-                {"title": "[FIX][b][Second]", "url": "https://x/2", "createdAt": "2026-11-04T15:00:00Z"},
-                {"title": "[FIX][a_b][First]", "url": "https://x/1", "createdAt": "2026-11-04T14:00:00Z"},
+                github.PR(title="[FIX][b][Second]", url="https://x/2", created="2026-11-04T15:00:00Z"),
+                github.PR(title="[FIX][a_b][First]", url="https://x/1", created="2026-11-04T14:00:00Z"),
             ],
             FW.docs.repo: [],
         }
@@ -213,14 +213,10 @@ class Lint(unittest.TestCase):
 
 
 class Checks(unittest.TestCase):
-    def test_rollup_normalizes_noise_and_reruns(self):
-        rollup = [
-            {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
-            {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"},
-            {"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": ""},
-            {"__typename": "StatusContext", "context": "Bounty guard", "state": "FAILURE"},
-        ]
-        self.assertEqual(swarms.check_results(rollup, FW.docs.repo), [
+    def test_check_results_name_noise_and_let_a_rerun_that_passed_win(self):
+        Check = github.Check
+        checks = [Check("test", "fail"), Check("test", "pass"), Check("lint", "pending"), Check("Bounty guard", "fail", context=True)]
+        self.assertEqual(swarms.check_results(checks, FW.docs.repo), [
             {"name": "Bounty guard", "result": "noise"},
             {"name": "lint", "result": "pending"},
             {"name": "test", "result": "pass"},
@@ -235,124 +231,246 @@ class Checks(unittest.TestCase):
         self.assertEqual(dict(swarms.removed_lines_by_file(diff)),
                          {"x.py": ["def helper_that_nobody_calls():", "return compute_the_value(1)"]})
 
+    def seen(self, repo=FW.code.repo, body="", labels=(), **fields):
+        """PR #358 as status reads it: mergeable, clean, a few days old, with no activity."""
+        pr = {k: fields.pop(k) for k in ("title", "author", "deletions", "additions", "draft", "base") if k in fields}
+        return github.Activity(
+            pr=github.PR(**{**dict(repo=repo, number=358, url=f"https://github.com/{repo}/pull/358", body=body,
+                                   labels=tuple(labels), base="main", sha="a" * 40, created="2026-11-01T00:00:00Z",
+                                   updated="2026-11-04T00:00:00Z"), **pr}),
+            **{**dict(mergeable="MERGEABLE", merge_state="CLEAN"), **fields})
+
+    def row(self, repo=FW.code.repo, **facts):
+        """The status row judged from facts alone, three days after the PR was last updated. What isn't a fact
+        of StatusFacts describes the PR."""
+        told = {k: facts.pop(k) for k in list(facts) if k not in ("inline", "compared", "since", "base_checks", "waits", "gone")}
+        seen = self.seen(repo, **{"body": "Docs: checked, no update needed\n", "labels": (FW.ai_label,), **told})
+        return swarms.status_row(swarms.StatusFacts(seen.pr.url, seen, swarms.parse_ts("2026-11-05T00:00:00Z"), **facts))
+
     def test_docs_pr_is_not_ready_while_its_framework_pr_is_open(self):
-        def fake(*args, json_out=True, **kwargs):
-            args = tuple(map(str, args))
-            if args[:3] == ("pr", "view", "https://github.com/The-Swarm-Corporation/swarms-framework-docs/pull/358"):
-                return {"number": 358, "body": body,
-                        "baseRefName": "main", "headRefOid": "a" * 40, "createdAt": "2026-11-01T00:00:00Z",
-                        "updatedAt": "2026-11-04T00:00:00Z", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-                        "reviewDecision": "", "isDraft": False, "labels": [], "comments": [], "reviews": [],
-                        "commits": [], "statusCheckRollup": [], "deletions": 0}
-            if args[:3] == ("pr", "view", "3124"):
-                return {"state": state}
-            if args[:3] == ("pr", "view", "2606"):
-                raise swarms.GhError("gh pr view 2606: GraphQL: Could not resolve to a PullRequest with the number of 2606.")
-            if args[:2] == ("api", "--paginate"):
-                return []
-            if args[0] == "api" and "/compare/" in args[1]:
-                return {"behind_by": 0, "files": []}
-            raise AssertionError(f"unexpected gh call {args}")
+        url = f"https://github.com/{FW.docs.repo}/pull/358"
 
-        url = "https://github.com/The-Swarm-Corporation/swarms-framework-docs/pull/358"
+        def facts(body, state):  # #2606 is an issue, so GitHub has no PR of that number
+            hub = github.Memory(activities={(FW.docs.repo, 358): self.seen(FW.docs.repo, body)},
+                                prs=[github.PR(repo=FW.code.repo, number=3124, state=state)],
+                                comparisons={(FW.docs.repo, "main", "a" * 40): github.Comparison()})
+            return swarms.pr_facts(hub, url)
+
         body = "Tracks https://github.com/kyegomez/swarms/pull/3124."
-        with mock.patch.object(swarms, "gh", fake):
-            state = "OPEN"
-            self.assertFalse(swarms.pr_facts(url)["ready"])
-            state = "MERGED"
-            self.assertTrue(swarms.pr_facts(url)["ready"])
-            # Hand-written bodies name the PR in short form, next to the issue it closes.
-            body = "Merge after kyegomez/swarms#3124. Closes kyegomez/swarms#2606."
-            state = "OPEN"
-            facts = swarms.pr_facts(url)
-            self.assertEqual(facts["waits_on"], [{"pr": "kyegomez/swarms#3124", "state": "OPEN"}])
-            self.assertFalse(facts["ready"])
+        self.assertFalse(facts(body, "OPEN")["ready"])
+        self.assertTrue(facts(body, "MERGED")["ready"])
+        # Hand-written bodies name the PR in short form, next to the issue it closes.
+        found = facts("Merge after kyegomez/swarms#3124. Closes kyegomez/swarms#2606.", "OPEN")
+        self.assertEqual(found["waits_on"], [{"pr": "kyegomez/swarms#3124", "state": "OPEN"}])
+        self.assertFalse(found["ready"])
 
-    def test_ci_reports_only_failures_the_forked_base_did_not_have(self):
-        stamp = "2026-11-07T13:31:32.6984345Z "
+    def test_a_status_row_is_the_status_files_format_under_the_names_it_has_always_had(self):
+        review = github.Review("kyegomez", "APPROVED", "2026-11-03T00:00:00Z", "ok")
+        row = self.row(title="[FIX][a][b]", author=ME, additions=5, deletions=2, changed_files=1, review_decision="APPROVED",
+                       reviews=(review,), latest_reviews=(review,), review_requests=("other",),
+                       checks=(github.Check("test", "pass"),), commits=(github.Push(ME, "2026-11-01T00:00:00Z", "Fix it"),))
+        self.assertEqual(json.dumps(row), json.dumps({
+            "additions": 5, "author": {"login": ME}, "baseRefName": "main", "changedFiles": 1, "closedAt": None,
+            "createdAt": "2026-11-01T00:00:00Z", "deletions": 2, "headRefName": "", "headRefOid": "a" * 40,
+            "headRepositoryOwner": {"login": ""}, "isDraft": False, "labels": [{"name": FW.ai_label}],
+            "latestReviews": [{"author": {"login": "kyegomez"}, "state": "APPROVED", "submittedAt": "2026-11-03T00:00:00Z", "body": "ok"}],
+            "mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE", "mergedAt": None, "number": 358,
+            "reviewDecision": "APPROVED", "reviewRequests": [{"login": "other"}], "state": "OPEN", "title": "[FIX][a][b]",
+            "updatedAt": "2026-11-04T00:00:00Z", "url": f"https://github.com/{FW.code.repo}/pull/358",
+            "repo": FW.code.repo, "target": "framework", "checks": [{"name": "test", "result": "pass"}],
+            "ci": {"failing_pr_caused": [], "failing_also_on_base": [], "pending": []}, "activity_24h": [], "unanswered": [],
+            "age_days": 4.0, "idle_days": 2.0, "has_ai_label": True, "behind_by": 0, "base_touched_files": [], "waits_on": [],
+            "ready": True, "hint": "wait", "signals": []}))  # in this order too: an approval asks nothing of me
+
+    def test_a_status_row_reads_conflicts_drafts_reviews_and_idle_days_off_the_pr(self):
+        verdict = lambda **told: (lambda row: (row["hint"], row["ready"], row["signals"]))(self.row(**told))
+        self.assertEqual(verdict(mergeable="CONFLICTING"), ("rebase", False, ["conflicts with the base branch"]))
+        self.assertEqual(verdict(merge_state="DIRTY"), ("rebase", False, ["conflicts with the base branch"]))
+        self.assertEqual(verdict(merge_state="BLOCKED"), ("wait", False, []))
+        self.assertEqual(verdict(review_decision="CHANGES_REQUESTED"), ("rework", False, ["changes requested"]))
+        self.assertEqual(verdict(review_decision="REVIEW_REQUIRED"), ("wait", False, []))
+        self.assertEqual(verdict(checks=(github.Check("test", "pending"),)), ("wait", False, ["checks pending: test"]))
+        self.assertEqual(verdict(labels=()), ("wait", True, [f"missing the {FW.ai_label} label"]))
+        old = swarms.status_row(swarms.StatusFacts("https://github.com/kyegomez/swarms/pull/358", self.seen(labels=(FW.ai_label,)),
+                                                   swarms.parse_ts("2026-11-08T00:00:00Z")))
+        self.assertEqual((old["hint"], old["signals"]), ("nudge", ["no human activity for 4.0 days"]))
+        draft = swarms.status_row(swarms.StatusFacts("https://github.com/kyegomez/swarms/pull/358", self.seen(labels=(FW.ai_label,), draft=True),
+                                                     swarms.parse_ts("2026-11-08T00:00:00Z")))
+        self.assertEqual((draft["hint"], draft["ready"]), ("wait", False))
+
+    def test_a_status_row_tells_whose_word_is_last_and_which_failures_the_base_shares(self):
+        said = github.Comment("kyegomez", "2026-11-04T12:00:00Z", "why this way?")
+        inline = (github.Comment("kyegomez", "2026-11-04T13:00:00Z", "and here"), github.Comment("coderabbitai[bot]", "2026-11-04T14:00:00Z", "nit"))
+        row = self.row(comments=(said,), inline=inline)
+        self.assertEqual((row["hint"], [(u["kind"], u["who"]) for u in row["unanswered"]], row["ready"]),
+                         ("rework", [("comment", "kyegomez"), ("inline comment", "kyegomez")], False))
+        self.assertEqual([(a["kind"], a["who"], a["text"]) for a in row["activity_24h"]],
+                         [("comment", "kyegomez", "why this way?"), ("inline comment", "kyegomez", "and here")])
+        mine = github.Comment(ME, "2026-11-04T15:00:00Z", "because")
+        self.assertEqual(self.row(comments=(said, mine), inline=inline)["unanswered"], [])
+        pushed = github.Push(ME, "2026-11-04T15:00:00Z", "Answer the review")  # a commit of mine answers too
+        self.assertEqual(self.row(comments=(said,), commits=(pushed,))["unanswered"], [])
+        wordy = github.Review("kyegomez", "COMMENTED", "2026-11-04T16:00:00Z", "see above")
+        silent = github.Review("kyegomez", "APPROVED", "2026-11-04T17:00:00Z", "fine")
+        self.assertEqual([u["kind"] for u in self.row(reviews=(wordy, silent))["unanswered"]], ["review commented"])
+        failing = tuple(github.Check(name, "fail") for name in ("lint", "test"))
+        row = self.row(checks=failing, base_checks={"lint": "fail", "test": "pass"})
+        self.assertEqual((row["ci"], row["hint"], row["signals"][-1]), (
+            {"failing_pr_caused": ["test"], "failing_also_on_base": ["lint"], "pending": []}, "rework",
+            "failing here but not on main: test"))
+
+    def test_a_status_row_reports_each_fact_that_could_not_be_read_and_the_drift_and_a_superseded_pr(self):
+        failed = swarms.Failed
+        api = swarms.TARGETS["api"].code.repo  # the API's rule asks a Docs: line, which is a signal too
+        row = self.row(repo=api, inline=failed("HTTP 502"), compared=failed("HTTP 500"), gone=failed("HTTP 503"))
+        self.assertEqual(row["signals"], ["inline comments unread: HTTP 502", "compare failed: HTTP 500",
+                                          "Docs: checked, no update needed", "superseded check failed: HTTP 503"])
+        self.assertIsNone(row["behind_by"])
+        behind = github.Comparison(behind=2, merge_base="c" * 40, files=("swarms/a.py", "swarms/b.py"))
+        row = self.row(compared=behind, since=github.Comparison(files=("swarms/b.py", "swarms/c.py")))
+        self.assertEqual((row["behind_by"], row["base_touched_files"], row["signals"][-1]),
+                         (2, ["swarms/b.py"], "main changed swarms/b.py since the branch point"))
+        row = self.row(compared=behind, since=failed("HTTP 500"))  # how far behind it is was read; what changed wasn't
+        self.assertEqual((row["behind_by"], row["base_touched_files"], row["signals"][0]), (2, [], "compare failed: HTTP 500"))
+        row = self.row(gone="main no longer has any of the 4 lines this PR removes")
+        self.assertEqual((row["hint"], row["ready"], row["signals"][-1]),
+                         ("close", False, "superseded: main no longer has any of the 4 lines this PR removes"))
+        row = self.row(repo=FW.docs.repo, waits=(("3124", failed("HTTP 502")),))  # a code PR that couldn't be read
+        self.assertEqual((row["waits_on"], row["ready"]), ([{"pr": "kyegomez/swarms#3124", "state": "UNKNOWN"}], False))
+
+    def test_status_reads_the_base_checks_and_the_removed_lines_only_for_a_pr_that_needs_them(self):
+        url = f"https://github.com/{FW.code.repo}/pull/358"
+        diff = "--- a/swarms/a.py\n+++ b/swarms/a.py\n@@ -1,3 +0,0 @@\n" + "".join(f"-    value_{n} = compute_the_thing({n})\n" for n in range(3))
+        seen = self.seen(base="master", deletions=3, checks=(github.Check("test", "fail"),))
+        hub = github.Memory(activities={(FW.code.repo, 358): seen}, diffs={(FW.code.repo, 358): diff},
+                            files={(FW.code.repo, "swarms/a.py", "master"): "x = 1\n"},
+                            comparisons={(FW.code.repo, "master", "a" * 40): github.Comparison(behind=1, merge_base="c" * 40, files=("swarms/a.py",)),
+                                         (FW.code.repo, "c" * 40, "master"): github.Comparison(files=("swarms/a.py",))},
+                            history={(FW.code.repo, "master"): (github.Commit("f" * 40), github.Commit("e" * 40))},
+                            runs={(FW.code.repo, "f" * 40): (github.Run(1, "test", "in_progress"),),
+                                  (FW.code.repo, "e" * 40): (github.Run(2, "test", "completed", "failure"), github.Run(3, "lint", "completed", "success"))})
+        facts = swarms.status_facts(hub, url)
+        self.assertEqual((facts.base_checks, facts.gone, facts.since.files),  # the newest finished run of each check
+                         ({"test": "fail", "lint": "pass"}, "master no longer has any of the 3 lines this PR removes", ("swarms/a.py",)))
+        asked = []
+        swarms.status_facts(hub, url, base_checks=lambda repo: asked.append(repo) or {})
+        self.assertEqual(asked, [FW.code.repo])  # a status run answers for the repo itself, once
+        hub.fail("commits", FW.code.repo, "HTTP 502")
+        self.assertEqual(swarms.status_facts(hub, url).base_checks, {"__error__": "HTTP 502"})
+        quiet = github.Memory(activities={(FW.code.repo, 358): self.seen(base="master")},
+                              comparisons={(FW.code.repo, "master", "a" * 40): github.Comparison()})
+        facts = swarms.status_facts(quiet, url)  # nothing failing, nothing removed: no history, diff or second compare is read
+        self.assertEqual((facts.base_checks, facts.gone, facts.since), (None, None, None))
+
+    def test_a_pr_is_superseded_when_the_base_has_none_of_the_lines_it_removes(self):
+        removed = {"swarms/a.py": ["value_one = compute(1)", "value_two = compute(2)"], "swarms/b.py": ["value_three = compute(3)"]}
+        gone = swarms.gone_from_base
+        self.assertEqual(gone(removed, {"swarms/a.py": "x = 1\n", "swarms/b.py": None}, "master"),
+                         "master no longer has any of the 3 lines this PR removes")
+        self.assertIsNone(gone(removed, {"swarms/a.py": "    value_two = compute(2)\n", "swarms/b.py": None}, "master"))
+        self.assertIsNone(gone({"swarms/a.py": removed["swarms/a.py"]}, {"swarms/a.py": ""}, "master"))  # too few lines to say
+        self.assertIsNone(gone({f"swarms/{n}.py": ["value_one = compute(1)"] for n in range(11)}, {}, "master"))  # too many files
+
+    def ci_hub(self, pr_log, base_conclusion="failure", running=False, **state):
+        """PR #7 with a failing test job 11, whose base runs are job 22 at the merge base and job 33 at a newer commit."""
+        repo, stamp = FW.code.repo, "2026-11-07T13:31:32.6984345Z "
         base_log = "\n".join([stamp + "\x1b[31mFAILED tests/a.py::test_old - boom\x1b[0m",
                               stamp + "swarms/p.py:4:8: F401 [*] `uuid` imported but unused"])
+        checks = (github.Check("test", job="11"), github.Check("lint", "pass")) + (github.Check("build", "pending"),) * running
+        return github.Memory(
+            checks={(repo, 7): checks}, prs=[github.PR(repo=repo, number=7, sha="h" * 40)],
+            comparisons={(repo, "master", "h" * 40): github.Comparison(merge_base="f" * 40)},
+            history={(repo, sha * 40): (github.Commit(sha * 40),) for sha in "fe"},
+            runs={(repo, sha * 40): (github.Run(job, "test", "completed", base_conclusion),) for sha, job in (("f", 22), ("e", 33))},
+            logs={(repo, 11): pr_log.replace("BASE", base_log), (repo, 22): base_log,
+                  (repo, 33): base_log + "\nFAILED tests/c.py::test_newer - x"}, **state)
+
+    def test_ci_reports_only_failures_the_forked_base_did_not_have(self):
         newer = f"HEAD is now at 3a5968f Merge {'c' * 40} into {'e' * 40}\nFAILED tests/c.py::test_newer - x\n"
         cases = [  # (PR log, base conclusion, expected exit, expected line, a check still running)
-            (base_log.replace(":4:8:", ":9:8:"), "failure", 0, "PASS test: 2 failures here, 0 not on master", False),
-            (base_log + "\nFAILED tests/b.py::test_new - x", "failure", 1, "  FAILED tests/b.py::test_new", False),
-            (base_log, "success", 1, "FAIL test: fails here and passes on master", False),
+            ("BASE", "failure", 0, "PASS test: 2 failures here, 0 not on master", False),
+            ("BASE\nFAILED tests/b.py::test_new - x", "failure", 1, "  FAILED tests/b.py::test_new", False),
+            ("BASE", "success", 1, "FAIL test: fails here and passes on master", False),
             ("no test names here", "failure", 1, "WARN test: fails here and on master, and the log names no test", False),
-            (base_log, "failure", 1, "RESULT pending", True),
-            (base_log + "\n./swarms/a.py:3:1: C901 'f' is too complex (12)", "failure", 0, "RESULT clean", False),
-            (newer + base_log, "failure", 0, "PASS test: 3 failures here, 0 not on master", False),
+            ("BASE", "failure", 1, "RESULT pending", True),
+            ("BASE\n./swarms/a.py:3:1: C901 'f' is too complex (12)", "failure", 0, "RESULT clean", False),
+            (newer + "BASE", "failure", 0, "PASS test: 3 failures here, 0 not on master", False),
         ]
         for pr_log, base_conclusion, code, line, running in cases:
-            def fake(*args, json_out=True, **kwargs):
-                args = tuple(map(str, args))
-                if args[:2] == ("pr", "view"):
-                    return {"headRefOid": "h" * 40, "statusCheckRollup": [
-                        {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE",
-                         "detailsUrl": "https://github.com/kyegomez/swarms/actions/runs/1/job/11"},
-                        {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"}]
-                        + [{"name": "build", "status": "IN_PROGRESS"}] * running}
-                if args[-1].endswith(f"/compare/master...{'h' * 40}"):
-                    return {"merge_base_commit": {"sha": "f" * 40}}
-                for sha, job in (("f" * 40, 22), ("e" * 40, 33)):
-                    if args[-1].endswith(f"commits?sha={sha}&per_page=10"):
-                        return [{"sha": sha}]
-                    if args[-1].endswith(f"commits/{sha}/check-runs?per_page=100"):
-                        return {"check_runs": [{"id": job, "name": "test", "status": "completed", "conclusion": base_conclusion}]}
-                if args[-1].endswith("/jobs/11/logs"):
-                    return pr_log
-                if args[-1].endswith("/jobs/22/logs"):
-                    return base_log
-                if args[-1].endswith("/jobs/33/logs"):
-                    return base_log + "\nFAILED tests/c.py::test_newer - x"
-                raise AssertionError(f"unexpected gh call {args}")
-
-            with self.subTest(line=line), mock.patch.object(swarms, "gh", fake):
-                lines, got = swarms.ci_report(FW.code.repo, 7)
+            with self.subTest(line=line):
+                lines, got = swarms.ci_report(self.ci_hub(pr_log, base_conclusion, running), FW.code.repo, 7)
                 self.assertEqual(got, code, lines)
                 self.assertTrue(any(l.startswith(line) for l in lines), lines)
 
+    def test_ci_ignores_line_numbers_when_it_compares_a_log_with_the_base(self):
+        hub = self.ci_hub("BASE")
+        hub.logs[FW.code.repo, "11"] = hub.logs[FW.code.repo, "11"].replace(":4:8:", ":9:8:")
+        self.assertEqual(swarms.ci_report(hub, FW.code.repo, 7), (["PASS test: 2 failures here, 0 not on master", "RESULT clean"], 0))
+
+    def test_ci_judges_a_check_with_no_job_a_noise_check_and_one_the_base_never_ran(self):
+        Check = github.Check
+        judged = lambda *checks, **facts: swarms.ci_lines(FW.docs.repo, swarms.CiFacts("main", checks, **facts))
+        self.assertEqual(judged(Check("netlify", context=True), Check("Bounty guard", context=True), Check("build", "pending")), (
+            ["WARN netlify: failed, and it isn't a GitHub Actions job, so there is no log to compare",
+             "INFO build: still running", "RESULT pending"], 1))  # Bounty guard is noise on the docs repo
+        self.assertEqual(judged(Check("links", job="11"), logs={"11": "x"}, fork="f" * 40, bases={"f" * 40: {}}),
+                         (["WARN links: failed, and it hasn't run on main lately", "RESULT unknown"], 1))
+        self.assertEqual(judged(Check("links", "pass")), (["RESULT clean"], 0))
+
     def test_ci_wait_reports_once_the_running_jobs_finish(self):
-        import contextlib
-        import io
-        rollups = iter([[{"name": "build", "status": "IN_PROGRESS"}]] + [[{"name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}]] * 2)
-        fake = lambda *args, **kwargs: {"headRefOid": "h" * 40, "statusCheckRollup": next(rollups)}
-        out = io.StringIO()
-        with mock.patch.object(swarms, "gh", fake), mock.patch.object(swarms.time, "sleep") as sleep, contextlib.redirect_stdout(out):
-            self.assertEqual(swarms.main(["ci", "7", "--wait"]), 0)
-        # time.sleep is replaced for the whole process, and subprocess polls a child that is slow to exit with
-        # sleeps of 0.05 seconds at most, so only the command's own wait is counted.
-        self.assertEqual(len([c for c in sleep.call_args_list if c.args[0] > 1]), 1)
+        running, done = (github.Check("build", "pending"),), (github.Check("build", "pass"),)
+        hub = github.Memory(checks={(FW.code.repo, 7): github.InTurn(running, done)})
+        out, waits = io.StringIO(), []
+        with mock.patch.object(github, "sleep", waits.append), contextlib.redirect_stdout(out):
+            self.assertEqual(swarms.main(["ci", "7", "--wait"], hub=hub), 0)
+        self.assertEqual(len(waits), 1)  # it waited once, through github.sleep, and then the check had finished
         self.assertIn("RESULT clean", out.getvalue())
 
-    def test_job_log_drops_the_escape_flag_on_a_gh_older_than_2_97(self):
-        def fake_gh(new):  # gh 2.97+ refuses escape sequences without the flag; older gh doesn't know the flag
-            calls = []
+    def test_ci_passes_on_a_job_log_that_cannot_be_read(self):
+        hub = self.ci_hub("BASE")
+        hub.fail("job_log", FW.code.repo, "gh api repos/...: HTTP 404: Not Found")
+        with self.assertRaisesRegex(swarms.GhError, "404"):
+            swarms.ci_report(hub, FW.code.repo, 7)
 
-            def fake(*args, json_out=True, **kwargs):
-                calls.append(args)
-                if swarms.ESCAPE_FLAG in args and not new:
-                    raise swarms.GhError(f"gh api {swarms.ESCAPE_FLAG} repos/...: unknown flag: {swarms.ESCAPE_FLAG}")
-                if swarms.ESCAPE_FLAG not in args and new:
-                    raise swarms.GhError("gh api repos/...: the response contains terminal escape sequences")
-                return "\x1b[31mFAILED tests/a.py::test_x\x1b[0m"
-            return fake, calls
+    def test_the_copies_check_reads_my_newest_100_open_prs_and_nobody_elses(self):
+        repo = FW.code.repo
+        added = lambda n: f"diff --git a/swarms/f{n}.py b/swarms/f{n}.py\n@@ -0,0 +1 @@\n+def _helper_{n}():\n"
+        mine = [github.PR(repo=repo, number=n, author=ME) for n in range(1, 102)]
+        hub = github.Memory(prs=[*mine, github.PR(repo=repo, number=200, author="other")],
+                            # no diff is stated for #1, the 101st of mine, nor for the other author's #200
+                            diffs={(repo, n): added(n) for n in range(2, 102)})
+        found = swarms.defs_in_open_prs(hub, FW, skip=50)
+        self.assertEqual(sorted(found), [n for n in range(2, 102) if n != 50])
+        self.assertEqual(found[101], {"_helper_101": {"swarms/f101.py"}})
 
-        for new, first_calls in ((True, 1), (False, 2)):
-            fake, calls = fake_gh(new)
-            with self.subTest(new=new), mock.patch.object(swarms, "gh", fake), \
-                    mock.patch.object(swarms, "escape_flag", [swarms.ESCAPE_FLAG]):
-                self.assertIn("FAILED", swarms.job_log("kyegomez/swarms", 11))
-                self.assertEqual(len(calls), first_calls)
-                swarms.job_log("kyegomez/swarms", 12)  # an old gh is asked once: the second log goes without the flag
-                self.assertEqual(len(calls), first_calls + 1)
-                self.assertEqual(swarms.ESCAPE_FLAG in calls[-1], new)
+    def test_competition_reads_the_first_50_prs_a_term_finds(self):
+        repo = FW.code.repo
+        hub = github.Memory(searches={github.query(repo=repo, search="arun"): [
+            github.PR(repo=repo, number=n, author="other") for n in range(60, 0, -1)]})
+        self.assertEqual([r["number"] for r in swarms.competition(hub, repo, ["arun"], None, set())], list(range(60, 10, -1)))
 
-    def test_job_log_raises_other_gh_errors(self):
-        def fake(*args, **kwargs):
-            raise swarms.GhError("gh api repos/...: HTTP 404: Not Found")
-        with mock.patch.object(swarms, "gh", fake), mock.patch.object(swarms, "escape_flag", [swarms.ESCAPE_FLAG]):
-            with self.assertRaisesRegex(swarms.GhError, "404"):
-                swarms.job_log("kyegomez/swarms", 11)
+    def test_competition_lists_what_each_term_finds_and_whether_it_removes_the_same_lines(self):
+        repo = FW.code.repo
+        pr = lambda n, **f: github.PR(repo=repo, number=n, url=f"u/{n}", author="other", title=f"t{n}", **f)
+        five, six, seven = pr(5, additions=3, deletions=1, created="2026-12-01T00:00:00Z", updated="2026-12-02T00:00:00Z"), pr(6, state="CLOSED"), pr(7)
+        hub = github.Memory(searches={github.query(repo=repo, search="arun"): [seven, six, five],
+                                      github.query(repo=repo, search="awaitable"): [five]},
+                            diffs={(repo, 5): "--- a/x.py\n-    def run(self):\n", (repo, 6): "--- a/x.py\n+    def run(self):\n"})
+        rows = swarms.competition(hub, repo, ["arun", "awaitable"], None, {7})
+        self.assertEqual(rows, [
+            {"number": 6, "title": "t6", "state": "CLOSED", "author": "other", "additions": 0, "deletions": 0, "url": "u/6",
+             "updatedAt": "", "createdAt": "", "terms": ["arun"]},
+            {"number": 5, "title": "t5", "state": "OPEN", "author": "other", "additions": 3, "deletions": 1, "url": "u/5",
+             "updatedAt": "2026-12-02T00:00:00Z", "createdAt": "2026-12-01T00:00:00Z", "terms": ["arun", "awaitable"]}])
+        hub.fail("diff", repo, "HTTP 502")  # the newest PR's diff, which is read first
+        rows = swarms.competition(hub, repo, ["arun"], r"def run\(", {7})
+        self.assertEqual([(r["number"], r["removes_same"], r.get("error")) for r in rows], [(6, None, "HTTP 502"), (5, True, None)])
+        out = io.StringIO()
+        with mock.patch.object(swarms, "regulars", lambda t: {"other"}), contextlib.redirect_stdout(out):  # the picks' read
+            swarms.main(["competition", "arun", "--removed", r"def run\(", "--allow", "7", "--target", "framework"], hub=hub)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "#6 closed by other (daily, +0/-0, opened , updated ) t6, doesn't remove these lines <u/6>",
+            "#5 open by other (daily, +3/-1, opened 2026-12-01, updated 2026-12-02) t5, removes the same lines <u/5>"])
 
     def test_doctor_warns_on_a_gh_older_than_2_97(self):
         for out, status in (("gh version 2.96.0 (2026-07-02)\n", "WARN"), ("gh version 2.97.0 (2026-07-31)\n", "PASS"),
@@ -821,10 +939,23 @@ class PublishFlow(unittest.TestCase):
         self.approve()
         diff = "diff --git a/swarms/a.py b/swarms/a.py\n@@ -0,0 +1 @@\n+def _helper():\n"
         c = MainClone(Path(self.tmp.name), FW.code.repo, "master", {"swarms/b.py": "def _helper():\n    pass\n"})
-        with mock.patch.dict(os.environ, {FW.code.clone_env: str(c.path)}), \
-                mock.patch.object(swarms, "defs_in_open_prs", return_value={}):  # the copies check hasn't moved
-            fails = [line for line in self.checks(diff=diff) if line.startswith("FAIL")]
+        mine = github.PR(repo=FW.code.repo, number=40, author=ME)  # another open PR of mine adds the same helper
+        hub = self.hub(diff=diff, prs=[mine])
+        hub.diffs[FW.code.repo, 40] = "diff --git a/swarms/c.py b/swarms/c.py\n@@ -0,0 +1 @@\n+def _helper():\n"
+        with mock.patch.dict(os.environ, {FW.code.clone_env: str(c.path)}):
+            fails = [line for line in swarms.publish_checks(hub, FW, self.task, swarms.load_manifest(self.task, FW)[0], None)
+                     if line.startswith("FAIL")]
         self.assertTrue(any("_helper is added in swarms/a.py, and the base already defines it in swarms/b.py" in f for f in fails), fails)
+        self.assertTrue(any("_helper is added in swarms/a.py, and my open PR #40 adds it in swarms/c.py" in f for f in fails), fails)
+
+    def test_an_entry_that_names_terms_gets_the_prs_a_search_for_them_finds(self):
+        pr = dict(swarms.text_gate.prs(swarms.load_manifest(self.task, FW)[0])[0], competition={"terms": ["arun"], "allow": [6]})
+        hub = self.hub()
+        hub.searches[github.query(repo=FW.code.repo, search="arun")] = [
+            github.PR(repo=FW.code.repo, number=n, author="other", url=f"u/{n}") for n in (6, 5)]
+        self.assertEqual([(r["number"], r["terms"]) for r in swarms.entry_facts(hub, FW, pr).rivals], [(5, ["arun"])])
+        hub.fail("prs", FW.code.repo, "HTTP 502", times=9)  # every list of the repo's PRs, the search among them
+        self.assertEqual(swarms.entry_facts(hub, FW, pr).rivals, swarms.Failed("HTTP 502"))
 
     def test_code_written_before_the_council_approved_fails(self):
         self.approve()
@@ -1138,7 +1269,7 @@ class Environment(unittest.TestCase):
             (run / "swarms-12.json").write_text(json.dumps({"baseRefName": "master", "headRefOid": head}),
                                                 encoding="utf-8")
             with mock.patch.dict(os.environ, {"SWARMS_REPO": str(c.path)}), mock.patch.object(swarms, "git", watched):
-                made = swarms.checkout(run, [(FW.code.repo, "pr:12"), (FW.code.repo, "master")])
+                made = swarms.checkout(github.Memory(), run, [(FW.code.repo, "pr:12"), (FW.code.repo, "master")])
             in_clone = {args[0] for path, args in calls if path == c.path}
             self.assertEqual(git(c.path, "status", "--porcelain"), "")
             self.assertEqual(git(c.path, "symbolic-ref", "--short", "HEAD"), "master")
