@@ -287,6 +287,10 @@ class ApiPublish(unittest.TestCase):
             self.assertIn(f"FAIL [api] PR already exists: {opened.url}", self.check(other))
         self.assertIn("PASS [api] no PR yet for " + PR_1185["head"],
                       self.check(dataclasses.replace(opened, head_owner="someone")))  # another fork's branch of that name
+        # A PR whose fork was deleted has no owner. Taking it for someone else's would let post open a second PR.
+        self.assertIn(f"FAIL [api] could not list PRs for {PR_1185['head']}: {opened.url} is from a branch named "
+                      f"{PR_1185['head']}, but GitHub doesn't say whose fork it came from",
+                      self.check(dataclasses.replace(opened, head_owner="")))
 
     def test_an_improvement_may_take_the_performance_label(self):
         self.manifest["prs"][0]["labels"] = ["performance", "errors"]
@@ -306,8 +310,10 @@ class ApiPublish(unittest.TestCase):
         self.manifest["prs"].append({**self.manifest["prs"][0], "id": "api2", "head": "Kpeguero16:x"})
         self.save()
         now = hub()
-        code, out = self.post(now)
+        with mock.patch.object(swarms, "wait_for_label") as waited:
+            code, out = self.post(now)
         self.assertEqual(code, 0, out)
+        waited.assert_not_called()  # the API has no labeler to wait for
         first, second = now.opened
         self.assertEqual(now.labels(API, first.number), ("cleanup", "errors"))
         self.assertEqual(now.edits, [(API, first.number, "gh-api-patch")])  # gh pr edit fails on Swarms-API

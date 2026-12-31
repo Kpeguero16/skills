@@ -104,6 +104,7 @@ TRANSIENT = github.TRANSIENT
 def gh(*args, json_out: bool = True, timeout: int = 120, tries: int = 3, input: str | None = None):
     """Run gh with a timeout and retries on network errors. Raises GhError otherwise."""
     cmd = ["gh", *map(str, args)]
+    github.refuse_real_gh(("gh",), cmd[1:])
     err = ""
     for attempt in range(tries):
         try:
@@ -2620,7 +2621,7 @@ def upstream_checks(t: Target, task: Path, m: dict) -> list[str]:
 
 @dataclass(frozen=True)
 class EntryFacts:
-    """What GitHub and the clone hold for one entry of publish.json.
+    """What GitHub and the Code tree hold for one entry of publish.json.
 
     `live` is the SHA its fork branch is at, `posted` the PR already opened from that branch, `compared` its
     head against its base, and `since` what the base gained after the branch point, None when it gained
@@ -2900,6 +2901,8 @@ def posted_pr(hub: github.GitHub, pr: dict) -> github.PR | None:
     """
     owner, branch = pr["head"].split(":", 1)
     for found in hub.prs(pr["repo"], state="all", head=branch):
+        if not found.head_owner:  # a deleted fork; guessing "not mine" here would open a second PR
+            raise GhError(f"{found.url} is from a branch named {branch}, but GitHub doesn't say whose fork it came from")
         if found.head_owner.lower() == owner.lower():
             return found
     return None

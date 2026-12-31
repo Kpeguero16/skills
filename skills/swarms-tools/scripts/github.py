@@ -1,8 +1,8 @@
 """The GitHub facts the swarms workflow reads and the writes it makes, behind one interface.
 
-`GitHub` is the interface. `Gh` answers it by running the gh CLI, and holds every gh command line, the retries
-and the paging. `Memory` answers it from data a test states, and applies each write to that data so a later
-read sees it. Callers get the named values below in the glossary's terms, never gh's JSON.
+`GitHub` is the interface. `Gh` answers it by running the gh CLI, and holds every gh command line and the
+retries. `Memory` answers it from data a test states, and applies each write to that data so a later read
+sees it. Callers get the named values below in the glossary's terms, never gh's JSON.
 
 There is no instance at module level (docs/adr/0001-no-active-target.md): swarms.py's main() makes one `Gh`
 and passes it down as `hub`, beside the Target.
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -32,6 +33,22 @@ class GhError(RuntimeError):
 
 class Absent(GhError):
     """The thing asked for isn't there: a 404. The text is still gh's."""
+
+
+class RealGhRefused(Exception):
+    """The real gh was about to run while NO_REAL_GH is set. Not a GhError, so no caller takes it for GitHub's answer."""
+
+
+# The tests set this, so no test can reach GitHub, in its own process or in a swarms.py it starts. On
+# 2026-12-31 a test that called main() with no hub opened a real issue on kyegomez/swarms.
+NO_REAL_GH = "SWARMS_NO_REAL_GH"
+
+
+def refuse_real_gh(program, args) -> None:
+    """Raise when `program` is the real gh and the environment forbids it."""
+    if os.environ.get(NO_REAL_GH) and tuple(program) == ("gh",):
+        raise RealGhRefused(f"{NO_REAL_GH} is set, so gh {' '.join(map(str, args[:3]))} was not run; "
+                            "a test must give a github.Memory as the hub, or replace swarms.gh")
 
 
 # Failures worth one more try. Nov 4's status run died on a connection reset, and a
@@ -230,6 +247,7 @@ class Gh(GitHub):
     def _run(self, *args, json_out: bool = True, timeout: int = 120, tries: int = 3, input: str | None = None):
         """Run gh with a timeout, and again after a network error. A write passes tries=1: it may have landed."""
         args = [str(a) for a in args]
+        refuse_real_gh(self.program, args)
         err = ""
         for attempt in range(tries):
             try:
@@ -249,13 +267,6 @@ class Gh(GitHub):
                 sleep(5 * 3**attempt)
         shown = " ".join(["gh", *args[:4]]) + (" ..." if len(args) > 4 else "")
         raise (Absent if NOT_THERE.search(err) else GhError)(f"{shown}: {err[:500]}")
-
-    def _pages(self, path: str) -> list:
-        """GET a paginated REST list and flatten the pages."""
-        out: list = []
-        for page in self._run("api", "--paginate", "--slurp", path) or []:
-            out.extend(page if isinstance(page, list) else [page])
-        return out
 
     def _with_body(self, body: str, run):
         """Call run with the path of a file that holds `body`, which gh reads."""
@@ -431,7 +442,8 @@ class Memory(GitHub):
     def prs(self, repo, *, state="open", head="") -> list[PR]:
         self._call("prs", repo)
         return [p for (where, _), p in sorted(self._prs.items(), reverse=True)
-                if where == repo.lower() and state in ("all", p.state.lower()) and head in ("", p.branch)]
+                if where == repo.lower() and head in ("", p.branch)
+                and (state in ("all", p.state.lower()) or (state, p.state) == ("closed", "MERGED"))]  # as gh pr list does
 
     def head(self, repo, branch) -> str:
         self._call("head", repo)

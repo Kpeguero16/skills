@@ -213,13 +213,14 @@ class GhAdapter(unittest.TestCase):
         self.assertEqual(" ".join(call["args"]), f"issue create --repo {REPO} --title [BUG][X.run][Drops img] --body-file - --label bug")
         self.assertEqual(call["stdin"].replace("\r\n", "\n"), "It drops img.\n")
 
-    def test_pages_are_flattened_into_one_list(self):
-        self.replies([[{"n": 1}, {"n": 2}], [{"n": 3}]])
-        self.assertEqual(self.hub._pages(f"repos/{REPO}/pulls/1/commits"), [{"n": 1}, {"n": 2}, {"n": 3}])
-        self.assertEqual(self.ran(), [f"api --paginate --slurp repos/{REPO}/pulls/1/commits"])
-
 
 class InMemory(unittest.TestCase):
+    def test_closed_prs_include_the_merged_ones_as_gh_lists_them(self):
+        hub = github.Memory(prs=[github.PR(repo=REPO, number=n, state=state)
+                                 for n, state in ((1, "OPEN"), (2, "CLOSED"), (3, "MERGED"))])
+        self.assertEqual([p.number for p in hub.prs(REPO, state="closed")], [3, 2])
+        self.assertEqual([p.number for p in hub.prs(REPO, state="merged")], [3])
+
     def test_a_pr_that_was_opened_reads_back_with_its_labels_and_its_edited_body(self):
         hub = github.Memory(login="Kpeguero16", heads={(FORK, "fix"): "a" * 40}, next_number=101)
         opened = hub.open_pr(REPO, base="master", head="Kpeguero16:fix", title="t", body="b", labels=("bug",))
