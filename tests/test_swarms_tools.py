@@ -654,6 +654,8 @@ class LedgerOutcomes(unittest.TestCase):
         self.assertEqual((found.by, found.number, round(found.hours, 1)), ("Steve-Dusty", 3696, 19.1))
         self.assertIsNone(swarms.first_taker(opened, []))  # nobody's PR closes it
         self.assertIsNone(swarms.first_taker(opened, [theirs, mine]))  # one of mine does
+        gone = github.PR(number=3690, author="", created="2026-11-23T10:00:00Z")  # its author's account was deleted
+        self.assertEqual(swarms.first_taker(opened, [gone, theirs]).by, "ghost")
 
     def test_an_issues_taker_is_read_from_the_prs_that_close_it_on_the_targets_code_repo(self):
         repo = FW.code.repo

@@ -1078,7 +1078,7 @@ def first_taker(opened: str, prs: list[github.PR]) -> ledger.Taken | None:
         return None
     first = min(prs, key=lambda p: p.created)
     hours = (parse_ts(first.created) - parse_ts(opened)).total_seconds() / 3600
-    return ledger.Taken(by=first.author, number=first.number, hours=hours)
+    return ledger.Taken(by=first.author or "ghost", number=first.number, hours=hours)  # GitHub's name for a deleted account
 
 
 def issue_taker(hub: github.GitHub, t: Target, number: int) -> ledger.Taken | None:

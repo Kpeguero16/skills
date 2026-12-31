@@ -705,7 +705,9 @@ class Gh(GitHub):
                        tuple(f["path"] for f in d.get("files") or [])) for d in found]
 
     def said(self, repo, number) -> Activity:
-        d = self._run("pr", "view", number, "--repo", repo, "--json", "reviews,comments") or {}
+        d = self._run("pr", "view", number, "--repo", repo, "--json", "reviews,comments")
+        if d is None:  # nothing said and no answer look alike to the Ledger, which keeps a reason once it has one
+            raise GhError(f"gh pr view {number} --repo ...: gh printed nothing")
         return Activity(comments=tuple(_comment(c) for c in d.get("comments") or []),
                         reviews=tuple(_review(r) for r in d.get("reviews") or []))
 
@@ -1056,7 +1058,8 @@ class Memory(GitHub):
 
     def said(self, repo, number) -> Activity:
         self._call("said", repo)
-        return self._activity_of(self._find(repo, number))
+        stated = self._activity_of(self._find(repo, number))
+        return Activity(comments=stated.comments, reviews=stated.reviews)  # all Gh fills
 
     def closers(self, repo, number) -> Closers:
         self._call("closers", repo)

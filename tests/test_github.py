@@ -426,12 +426,12 @@ class GhAdapter(unittest.TestCase):
             "number": n, "title": f"[FIX][a][Fix {n}]", "state": state, "createdAt": "2026-12-01T10:00:00Z",
             "mergedAt": None, "closedAt": None, "additions": 2, "deletions": 1, "url": f"https://github.com/{REPO}/pull/{n}",
             "reviewDecision": "", "body": "Closes #40.", **more}
-        self.replies([row(7, "MERGED", mergedAt="2026-12-02T10:00:00Z", closedAt="2026-12-02T10:00:00Z"),
+        self.replies([row(7, "MERGED", mergedAt="2026-12-02T10:00:00Z", closedAt="2026-12-02T10:00:01Z"),
                       row(6, "OPEN", reviewDecision="CHANGES_REQUESTED", body=None)])
         self.assertEqual(self.hub.authored(REPO, "Kpeguero16"), [
             github.Activity(github.PR(repo=REPO, number=7, url=f"https://github.com/{REPO}/pull/7", state="MERGED",
                                       title="[FIX][a][Fix 7]", body="Closes #40.", created="2026-12-01T10:00:00Z",
-                                      merged="2026-12-02T10:00:00Z", closed="2026-12-02T10:00:00Z", additions=2, deletions=1)),
+                                      merged="2026-12-02T10:00:00Z", closed="2026-12-02T10:00:01Z", additions=2, deletions=1)),
             github.Activity(github.PR(repo=REPO, number=6, url=f"https://github.com/{REPO}/pull/6", title="[FIX][a][Fix 6]",
                                       created="2026-12-01T10:00:00Z", additions=2, deletions=1),
                             review_decision="CHANGES_REQUESTED")])
@@ -464,7 +464,7 @@ class GhAdapter(unittest.TestCase):
         self.replies({"comments": [{"author": kye, "createdAt": "2026-12-02T11:00:00Z", "body": "first"}],
                       "reviews": [{"author": kye, "state": "COMMENTED", "submittedAt": None, "body": ""},
                                   {"author": None, "state": "APPROVED", "submittedAt": "2026-12-02T12:00:00Z", "body": "ok"}]},
-                     {"comments": [], "reviews": []}, {"err": "HTTP 500"})
+                     {"comments": [], "reviews": []}, {"err": "HTTP 500"}, None)
         self.assertEqual(self.hub.said(REPO, 7), github.Activity(
             comments=(github.Comment("kyegomez", "2026-12-02T11:00:00Z", "first"),),
             reviews=(github.Review("kyegomez", "COMMENTED", "", ""), github.Review("", "APPROVED", "2026-12-02T12:00:00Z", "ok"))))
@@ -473,6 +473,9 @@ class GhAdapter(unittest.TestCase):
         with self.assertRaises(github.GhError) as stop:  # the Ledger sync prints this beside the repo's name
             self.hub.said(REPO, 9)
         self.assertEqual(str(stop.exception), "gh pr view 9 --repo ...: HTTP 500")
+        with self.assertRaises(github.GhError) as stop:  # no answer is not "nothing said": the Ledger would keep that for good
+            self.hub.said(REPO, 10)
+        self.assertEqual(str(stop.exception), "gh pr view 10 --repo ...: gh printed nothing")
 
     def test_an_issues_closers_are_when_it_opened_and_the_urls_of_the_prs_that_close_it(self):
         self.replies({"createdAt": "2026-11-22T22:06:00Z", "closedByPullRequestsReferences": [
@@ -749,7 +752,7 @@ class InMemory(unittest.TestCase):
         self.assertEqual([(a.pr, a.review_decision) for a in found],
                          [(mine[2], ""), (mine[1], "CHANGES_REQUESTED"), (mine[0], "")])
         self.assertEqual([a.pr.number for a in hub.authored(REPO, "Kpeguero16", limit=2)], [3, 2])  # no refusal
-        self.assertEqual((hub.said(REPO, 2).comments, hub.said(REPO, 3)), (said.comments, github.Activity(pr=mine[2])))
+        self.assertEqual((hub.said(REPO, 2).comments, hub.said(REPO, 3)), (said.comments, github.Activity()))
         with self.assertRaises(github.Absent):
             hub.said(REPO, 9)
         self.assertEqual(hub.authored(FORK, "Kpeguero16"), [])
