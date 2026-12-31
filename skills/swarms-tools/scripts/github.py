@@ -7,10 +7,12 @@ sees it. Callers get the named values below in the glossary's terms, never gh's 
 There is no instance at module level (docs/adr/0001-no-active-target.md): swarms.py's main() makes one `Gh`
 and passes it down as `hub`, beside the Target.
 
-Only the calls of the publish path are here so far. The other families still use swarms.py's own gh().
+The publish path and every read of a PR's facts are here so far. Prune, the Ledger sync, the rules watch,
+the picks and doctor still use swarms.py's own gh().
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import os
@@ -18,6 +20,7 @@ import re
 import subprocess
 import tempfile
 import time
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,7 +74,8 @@ API_PATCH = "gh-api-patch"  # a Profile's body_edit for a repo where gh pr edit 
 @dataclass(frozen=True)
 class PR:
     """A pull request. `state` is OPEN, CLOSED or MERGED, `head_owner` the login that owns the fork it comes
-    from, `branch` and `sha` its head, and `created`, `merged` and `closed` GitHub's timestamps, "" for none."""
+    from, `branch` and `sha` its head, and `created`, `updated`, `merged` and `closed` GitHub's timestamps, ""
+    for none. A PR that a search found has no head, base or size."""
 
     repo: str = ""
     number: int = 0
@@ -89,6 +93,9 @@ class PR:
     created: str = ""
     merged: str = ""
     closed: str = ""
+    updated: str = ""
+    additions: int = 0
+    deletions: int = 0
 
 
 @dataclass(frozen=True)
@@ -131,6 +138,55 @@ class Issue:
     is_pr: bool = False
 
 
+@dataclass(frozen=True)
+class Check:
+    """One check on a PR's head. `running` is a check run that hasn't finished, `passed` one that succeeded, was
+    neutral or was skipped, and `job` the id of its GitHub Actions job, "" when it has none. `context` marks a
+    commit status, which is never running and has no job."""
+
+    name: str = ""
+    running: bool = False
+    passed: bool = False
+    job: str = ""
+    context: bool = False
+
+
+@dataclass(frozen=True)
+class Run:
+    """A check run on a commit: `status` is queued, in_progress or completed, and `conclusion` GitHub's word for
+    how it ended, "" until it has."""
+
+    id: int = 0
+    name: str = ""
+    status: str = "completed"
+    conclusion: str = ""
+
+
+@dataclass(frozen=True)
+class Comment:
+    """A comment on a line of a PR's diff."""
+
+    author: str = ""
+    at: str = ""
+    body: str = ""
+
+
+@dataclass(frozen=True)
+class PRCommits:
+    """A PR with the commits that were read for it. `total` is how many it has, which is more when GitHub cut
+    the list short."""
+
+    pr: PR = PR()
+    commits: tuple[Commit, ...] = ()
+    total: int = 0
+
+
+def query(**what) -> tuple:
+    """A search, as the qualifiers it was asked with. Memory's `searches` are keyed by it, where a value of ...
+    stands for any, such as a date worked out from the clock."""
+    return tuple(sorted((k, v) for k, v in what.items() if v != ""))
+
+
 # ---------------------------------------------------------------- the interface
 
 
@@ -142,13 +198,64 @@ class GitHub:
         """The account gh is signed in as."""
         raise NotImplementedError
 
-    def pr(self, repo_or_url: str, number: int | str | None = None) -> PR:
-        """One PR, by its URL, or by its repo and number."""
+    def pr(self, repo_or_url: str, number: int | str | None = None, *, rest: bool = False) -> PR:
+        """One PR, by its URL, or by its repo and number. rest=True asks over REST, which has its own budget,
+        and takes a repo and number."""
         raise NotImplementedError
 
-    def prs(self, repo: str, *, state: str = "open", head: str = "") -> list[PR]:
-        """The repo's PRs in a state (open, closed, merged or all), from the branch `head` when given. Forks
-        share branch names, so check `head_owner`."""
+    def prs(self, repo: str, *, state: str = "open", head: str = "", author: str = "", search: str = "",
+            limit: int | None = None) -> list[PR]:
+        """The repo's PRs in a state (open, closed, merged or all), newest first: from the branch `head`, by
+        `author`, or matching GitHub's `search`, when given. Forks share branch names, so check `head_owner`.
+        Without a `limit` gh stops at 30."""
+        raise NotImplementedError
+
+    def open_pr_from(self, repo: str, head: str) -> PR | None:
+        """The open PR on `repo` from `head`, as owner:branch, or None. Over REST."""
+        raise NotImplementedError
+
+    def search(self, *, author: str = "", owner: str = "", repo: str = "", state: str = "", created: str = "",
+               merged: str = "") -> list[PR]:
+        """PRs across GitHub, up to 1,000: by `author` (@me is the signed-in account), on repos of `owner`, on
+        one `repo`, in a `state`, `created` or `merged` in a date range as GitHub's search writes one."""
+        raise NotImplementedError
+
+    def view(self, repo_or_url: str, number: int | str | None = None, *, activity: bool = False) -> dict:
+        """A PR as gh pr view prints it for VIEW_FIELDS, plus ACTIVITY_FIELDS with activity=True. The status
+        file and the standup's facts files hold this record as it is, so it stays gh's and isn't a named value."""
+        raise NotImplementedError
+
+    def diff(self, repo: str, number: int | str) -> str:
+        """A PR's change as a unified diff."""
+        raise NotImplementedError
+
+    def checks(self, repo: str, number: int | str) -> tuple[Check, ...]:
+        """The checks on a PR's head, reruns included."""
+        raise NotImplementedError
+
+    def review_comments(self, repo: str, number: int | str) -> tuple[Comment, ...]:
+        """Every comment on a line of a PR's diff."""
+        raise NotImplementedError
+
+    def pr_commits(self, repo: str, number: int | str) -> tuple[Commit, ...]:
+        """Every commit of a PR."""
+        raise NotImplementedError
+
+    def open_pr_commits(self, repo: str, author: str) -> list[PRCommits]:
+        """Each open PR of `author` on a repo with its commits, the first 100 of them. Of the PR only `url` and
+        `body` are promised."""
+        raise NotImplementedError
+
+    def commits(self, repo: str, ref: str, *, limit: int = 10) -> tuple[Commit, ...]:
+        """The newest `limit` commits up to a branch or a SHA, newest first."""
+        raise NotImplementedError
+
+    def check_runs(self, repo: str, sha: str) -> tuple[Run, ...]:
+        """The check runs on a commit."""
+        raise NotImplementedError
+
+    def job_log(self, repo: str, job: int | str) -> str:
+        """The log of a GitHub Actions job."""
         raise NotImplementedError
 
     def head(self, repo: str, branch: str) -> str:
@@ -207,7 +314,23 @@ def url_parts(url: str) -> tuple[str, int]:
 # ---------------------------------------------------------------- the gh adapter
 
 PR_FIELDS = ("number,url,state,title,body,author,isDraft,labels,headRepositoryOwner,headRefName,headRefOid,"
-             "baseRefName,createdAt,mergedAt,closedAt")
+             "baseRefName,createdAt,mergedAt,closedAt,updatedAt,additions,deletions")
+SEARCH_FIELDS = "url,number,title,createdAt,state,repository,labels,closedAt"
+# What view() reads. A file written from it is read by the status and standup skills, so a field leaves this
+# list only with them.
+VIEW_FIELDS = (
+    "number,title,url,state,author,isDraft,createdAt,updatedAt,mergedAt,closedAt,mergeable,"
+    "mergeStateStatus,reviewDecision,additions,deletions,changedFiles,headRefOid,headRefName,"
+    "baseRefName,labels,statusCheckRollup"
+)
+ACTIVITY_FIELDS = "body,reviews,comments,commits,latestReviews,reviewRequests,headRepositoryOwner"
+OPEN_PR_COMMITS = """query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:25,after:$endCursor){
+pageInfo{hasNextPage endCursor} nodes{... on PullRequest{url body commits(first:100){totalCount
+nodes{commit{oid message parents{totalCount}}}}}}}}"""
+# gh 2.97.0 refuses to print a raw body with terminal escape sequences, as job logs have, unless given this
+# flag, even into a pipe. Older gh has no such flag and prints them anyway, so the flag is dropped there.
+ESCAPE_FLAG = "--allow-escape-sequences"
+PASSED = ("SUCCESS", "NEUTRAL", "SKIPPED")
 ISSUE_FIELDS = "number,url,state,title,body,author,labels"
 
 
@@ -224,12 +347,43 @@ def _pr(d: dict) -> PR:
               body=d.get("body") or "", author=_login(d.get("author")), draft=bool(d.get("isDraft")),
               labels=_names(d.get("labels")), head_owner=_login(d.get("headRepositoryOwner")),
               branch=d["headRefName"], sha=d["headRefOid"], base=d["baseRefName"], created=d.get("createdAt") or "",
-              merged=d.get("mergedAt") or "", closed=d.get("closedAt") or "")
+              merged=d.get("mergedAt") or "", closed=d.get("closedAt") or "", updated=d.get("updatedAt") or "",
+              additions=d.get("additions") or 0, deletions=d.get("deletions") or 0)
+
+
+def _rest_pr(d: dict) -> PR:
+    """A PR as REST's pulls routes give it. REST says closed for a merged one, with the time it merged."""
+    head, state = d["head"], "MERGED" if d.get("merged_at") else d["state"].upper()
+    return PR(repo=url_parts(d["html_url"])[0], number=d["number"], url=d["html_url"], state=state, title=d["title"],
+              body=d.get("body") or "", author=_login(d.get("user")), draft=bool(d.get("draft")),
+              labels=_names(d.get("labels")), head_owner=_login((head.get("repo") or {}).get("owner")),
+              branch=head["ref"], sha=head["sha"], base=d["base"]["ref"], created=d.get("created_at") or "",
+              merged=d.get("merged_at") or "", closed=d.get("closed_at") or "", updated=d.get("updated_at") or "",
+              additions=d.get("additions") or 0, deletions=d.get("deletions") or 0)
+
+
+def _found(d: dict) -> PR:
+    """A PR as gh search prs gives it, which says open, closed or merged in lower case."""
+    return PR(repo=d["repository"]["nameWithOwner"], number=d["number"], url=d["url"], state=d["state"].upper(),
+              title=d["title"], labels=_names(d.get("labels")), created=d.get("createdAt") or "",
+              closed=d.get("closedAt") or "")
+
+
+def _commit(c: dict) -> Commit:
+    return Commit(c["sha"], c["commit"]["message"], len(c["parents"]), (c["commit"].get("author") or {}).get("date") or "")
+
+
+def _check(c: dict) -> Check:
+    """One entry of statusCheckRollup: a check run, or a commit status, which has a context and a state."""
+    context = "context" in c
+    job = re.search(r"/job/(\d+)", c.get("detailsUrl") or "")
+    return Check(name=c.get("name") or c.get("context", ""), context=context,
+                 running=not context and (c.get("status") or "").upper() != "COMPLETED",
+                 passed=(c.get("conclusion") or c.get("state") or "").upper() in PASSED, job=job.group(1) if job else "")
 
 
 def _comparison(d: dict) -> Comparison:
-    commits = tuple(Commit(c["sha"], c["commit"]["message"], len(c["parents"]),
-                           (c["commit"].get("author") or {}).get("date") or "") for c in d.get("commits") or [])
+    commits = tuple(_commit(c) for c in d.get("commits") or [])
     return Comparison(ahead=d["ahead_by"], behind=d["behind_by"], merge_base=d["merge_base_commit"]["sha"],
                       commits=commits, files=tuple(f["filename"] for f in d.get("files") or []))
 
@@ -243,6 +397,9 @@ class Gh(GitHub):
 
     def __init__(self, program: tuple[str, ...] = ("gh",)):
         self.program = tuple(program)
+        # The one thing a Gh learns: that this gh predates ESCAPE_FLAG. It is set once, to the same value by
+        # whichever thread finds out, so the thread pools in swarms.py can share a Gh.
+        self._escape_flag: tuple[str, ...] = (ESCAPE_FLAG,)
 
     def _run(self, *args, json_out: bool = True, timeout: int = 120, tries: int = 3, input: str | None = None):
         """Run gh with a timeout, and again after a network error. A write passes tries=1: it may have landed."""
@@ -275,17 +432,83 @@ class Gh(GitHub):
             path.write_text(body, encoding="utf-8")
             return run(path)
 
+    def _pages(self, path: str) -> list:
+        """Every page of a REST list, flattened."""
+        out: list = []
+        for page in self._run("api", "--paginate", "--slurp", path) or []:
+            out.extend(page if isinstance(page, list) else [page])
+        return out
+
     def login(self) -> str:
         return self._run("api", "user", "--jq", ".login", json_out=False).strip()
 
-    def pr(self, repo_or_url, number=None) -> PR:
+    def pr(self, repo_or_url, number=None, *, rest=False) -> PR:
+        if rest:
+            return _rest_pr(self._run("api", f"repos/{repo_or_url}/pulls/{number}"))
         where = [repo_or_url] if number is None else [number, "--repo", repo_or_url]
         return _pr(self._run("pr", "view", *where, "--json", PR_FIELDS))
 
-    def prs(self, repo, *, state="open", head="") -> list[PR]:
-        found = self._run("pr", "list", "--repo", repo, "--state", state, *(["--head", head] if head else []),
-                          "--json", PR_FIELDS)
-        return [_pr(d) for d in found or []]
+    def prs(self, repo, *, state="open", head="", author="", search="", limit=None) -> list[PR]:
+        flags = [f for name, value in (("--author", author), ("--state", state), ("--head", head), ("--search", search),
+                                       ("--limit", limit)) if value for f in (name, value)]
+        return [_pr(d) for d in self._run("pr", "list", "--repo", repo, *flags, "--json", PR_FIELDS) or []]
+
+    def open_pr_from(self, repo, head) -> PR | None:
+        found = self._run("api", f"repos/{repo}/pulls?state=open&head={urllib.parse.quote(head, safe=':')}") or []
+        return _rest_pr(found[0]) if found else None
+
+    def search(self, *, author="", owner="", repo="", state="", created="", merged="") -> list[PR]:
+        # In this order, which is the one a failure has always printed its first words in.
+        flags = [f"--{name}={value}" for name, value in (("author", author), ("owner", owner)) if value]
+        flags += ["--repo", repo] if repo else []
+        flags += [f"--{name}={value}" for name, value in (("state", state), ("created", created), ("merged-at", merged))
+                  if value]
+        return [_found(d) for d in self._run("search", "prs", *flags, "--limit", "1000", "--json", SEARCH_FIELDS) or []]
+
+    def view(self, repo_or_url, number=None, *, activity=False) -> dict:
+        where = [repo_or_url] if number is None else [number, "--repo", repo_or_url]
+        return self._run("pr", "view", *where, "--json", VIEW_FIELDS + ("," + ACTIVITY_FIELDS if activity else ""))
+
+    def diff(self, repo, number) -> str:
+        return self._run("pr", "diff", number, "--repo", repo, json_out=False)
+
+    def checks(self, repo, number) -> tuple[Check, ...]:
+        seen = self._run("pr", "view", number, "--repo", repo, "--json", "statusCheckRollup")
+        return tuple(_check(c) for c in seen["statusCheckRollup"] or [])
+
+    def review_comments(self, repo, number) -> tuple[Comment, ...]:
+        return tuple(Comment(_login(c.get("user")), c["created_at"], c.get("body") or "")
+                     for c in self._pages(f"repos/{repo}/pulls/{number}/comments"))
+
+    def pr_commits(self, repo, number) -> tuple[Commit, ...]:
+        return tuple(_commit(c) for c in self._pages(f"repos/{repo}/pulls/{number}/commits?per_page=100"))
+
+    def open_pr_commits(self, repo, author) -> list[PRCommits]:
+        pages = self._run("api", "graphql", "--paginate", "--slurp", "-f", f"query={OPEN_PR_COMMITS}",
+                          "-f", f"q=repo:{repo} is:pr is:open author:{author}") or []
+        return [PRCommits(PR(repo=repo, number=url_parts(pr["url"])[1], url=pr["url"], body=pr["body"] or "", author=author),
+                          tuple(Commit(n["commit"]["oid"], n["commit"]["message"], n["commit"]["parents"]["totalCount"])
+                                for n in pr["commits"]["nodes"]),
+                          pr["commits"]["totalCount"])
+                for page in pages for pr in page["data"]["search"]["nodes"]]
+
+    def commits(self, repo, ref, *, limit=10) -> tuple[Commit, ...]:
+        return tuple(_commit(c) for c in self._run("api", f"repos/{repo}/commits?sha={ref}&per_page={limit}") or [])
+
+    def check_runs(self, repo, sha) -> tuple[Run, ...]:
+        runs = self._run("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100") or {}
+        return tuple(Run(r["id"], r["name"], r.get("status") or "", r.get("conclusion") or "")
+                     for r in runs.get("check_runs", []))
+
+    def job_log(self, repo, job) -> str:
+        path = f"repos/{repo}/actions/jobs/{job}/logs"
+        try:
+            return self._run("api", *self._escape_flag, path, json_out=False)
+        except GhError as e:
+            if not self._escape_flag or f"unknown flag: {ESCAPE_FLAG}" not in str(e):
+                raise
+        self._escape_flag = ()  # this gh predates the flag: leave it off from now on
+        return self._run("api", path, json_out=False)
 
     def head(self, repo, branch) -> str:
         return self._run("api", f"repos/{repo}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
@@ -377,6 +600,14 @@ class Unseeded(AssertionError):
     """A test asked Memory for a fact it never stated."""
 
 
+class InTurn(list):
+    """Answers Memory gives one after another, the last one from then on: InTurn(running, done) for a check
+    that finishes between two reads."""
+
+    def __init__(self, *answers):
+        super().__init__(answers)
+
+
 class Memory(GitHub):
     """GitHub as data, for tests. State what GitHub holds when you make it:
 
@@ -388,20 +619,39 @@ class Memory(GitHub):
         labelers     the repos the account may set labels on
         labeler      {repo: label} that GitHub's own labeler adds to a PR there each time its body is edited
         next_number  the number the next PR or issue opened gets
+        searches     {query(...): [PR, ...]}, what each search finds
+        views        {(repo, number): the record view() gives}
+        diffs        {(repo, number): the PR's diff}
+        checks       {(repo, number): (Check, ...)}
+        comments     {(repo, number): (Comment, ...)}, the comments on lines of a PR's diff
+        commits      {(repo, number): (Commit, ...)}, a PR's commits
+        history      {(repo, ref): (Commit, ...)}, the commits up to a branch or a SHA, newest first
+        runs         {(repo, sha): (Run, ...)}
+        logs         {(repo, job): text}
 
     A write changes that state, so a later read sees it, and is also kept in `opened`, `opened_issues`,
     `labeled` and `edits`. A read of something that isn't there raises Absent or returns nothing, as GitHub
-    would. The login and a comparison have no such answer, so asking for one that was never stated raises
-    Unseeded. `fail` states a failure.
+    would. The login, a comparison, a view, a diff, a PR's checks and commits, a branch's history and a log have
+    no such answer, so asking for one that was never stated raises Unseeded. `fail` states a failure. A view or a
+    PR's checks may be an InTurn, for a fact that changes between two reads.
+
+    Memory cannot work out what a GitHub search would find. Each search is stated as data, keyed by the query
+    it was asked with: query(author="@me", state="open") for search(), and query(repo=..., search=...) for
+    prs() with a search. A search nobody stated raises Unseeded.
     """
 
     def __init__(self, *, login: str = "", prs=(), issues=(), heads=None, files=None, comparisons=None,
-                 labelers=(), labeler=None, next_number: int = 1):
+                 labelers=(), labeler=None, next_number: int = 1, searches=None, views=None, diffs=None, checks=None,
+                 comments=None, commits=None, history=None, runs=None, logs=None):
         self._login, self.next_number = login, next_number
         self._prs = {(p.repo.lower(), p.number): p for p in prs}
         self._issues = {(i.repo.lower(), i.number): i for i in issues}
         self.heads, self.files, self.comparisons = dict(heads or {}), dict(files or {}), dict(comparisons or {})
         self.labelers, self.labeler = set(labelers), dict(labeler or {})
+        self.searches, self.views, self.diffs = dict(searches or {}), dict(views or {}), dict(diffs or {})
+        self.checks_of, self.comments, self.commits_of = dict(checks or {}), dict(comments or {}), dict(commits or {})
+        self.history, self.runs = dict(history or {}), dict(runs or {})
+        self.logs = {(repo, str(job)): text for (repo, job), text in (logs or {}).items()}
         self.opened: list[PR] = []  # as open_pr returned them
         self.opened_issues: list[Issue] = []
         self.labeled: list[tuple[str, int, tuple[str, ...]]] = []  # (repo, number, labels) for each add that landed
@@ -429,21 +679,86 @@ class Memory(GitHub):
         self.next_number += 1
         return self.next_number - 1
 
+    def _stated(self, held: dict, key, what: str):
+        """What a test stated for `key`, the next answer of an InTurn."""
+        if key not in held:
+            raise Unseeded(f"Memory was given no {what}")
+        answer = held[key]
+        if isinstance(answer, InTurn):
+            return answer.pop(0) if len(answer) > 1 else answer[0]
+        return answer
+
+    def _searched(self, **what) -> list[PR]:
+        asked = dict(query(**what))
+        for stated, found in self.searches.items():
+            if set(dict(stated)) == set(asked) and all(v in (..., asked[k]) for k, v in stated):
+                return list(found)
+        raise Unseeded(f"Memory was given no search for {asked}")
+
     def login(self) -> str:
         self._call("login")
         if not self._login:
             raise Unseeded("Memory was given no login")
         return self._login
 
-    def pr(self, repo_or_url, number=None) -> PR:
+    def pr(self, repo_or_url, number=None, *, rest=False) -> PR:
         self._call("pr", repo_or_url)
         return self._find(*(url_parts(repo_or_url) if number is None else (repo_or_url, number)))
 
-    def prs(self, repo, *, state="open", head="") -> list[PR]:
+    def prs(self, repo, *, state="open", head="", author="", search="", limit=None) -> list[PR]:
         self._call("prs", repo)
-        return [p for (where, _), p in sorted(self._prs.items(), reverse=True)
-                if where == repo.lower() and head in ("", p.branch)
-                and (state in ("all", p.state.lower()) or (state, p.state) == ("closed", "MERGED"))]  # as gh pr list does
+        among = self._searched(repo=repo, search=search) if search else [
+            p for (where, _), p in sorted(self._prs.items(), reverse=True) if where == repo.lower()]
+        found = [p for p in among if head in ("", p.branch) and author in ("", p.author)
+                 and (state in ("all", p.state.lower()) or (state, p.state) == ("closed", "MERGED"))]  # as gh pr list does
+        return found[:limit]
+
+    def open_pr_from(self, repo, head) -> PR | None:
+        self._call("open_pr_from", repo)
+        owner, _, branch = head.partition(":")
+        return next((p for p in self.prs(repo, head=branch) if p.head_owner == owner), None)
+
+    def search(self, *, author="", owner="", repo="", state="", created="", merged="") -> list[PR]:
+        self._call("search", repo or None)
+        return self._searched(author=author, owner=owner, repo=repo, state=state, created=created, merged=merged)
+
+    def view(self, repo_or_url, number=None, *, activity=False) -> dict:
+        self._call("view", repo_or_url)
+        repo, number = url_parts(repo_or_url) if number is None else (repo_or_url, int(number))
+        return copy.deepcopy(self._stated(self.views, (repo, number), f"view of {repo}#{number}"))
+
+    def diff(self, repo, number) -> str:
+        self._call("diff", repo)
+        return self._stated(self.diffs, (repo, int(number)), f"diff of {repo}#{number}")
+
+    def checks(self, repo, number) -> tuple[Check, ...]:
+        self._call("checks", repo)
+        return tuple(self._stated(self.checks_of, (repo, int(number)), f"checks of {repo}#{number}"))
+
+    def review_comments(self, repo, number) -> tuple[Comment, ...]:
+        self._call("review_comments", repo)
+        return tuple(self.comments.get((repo, int(number)), ()))
+
+    def pr_commits(self, repo, number) -> tuple[Commit, ...]:
+        self._call("pr_commits", repo)
+        return tuple(self._stated(self.commits_of, (repo, int(number)), f"commits of {repo}#{number}"))
+
+    def open_pr_commits(self, repo, author) -> list[PRCommits]:
+        self._call("open_pr_commits", repo)
+        return [PRCommits(p, self.pr_commits(repo, p.number), len(self.pr_commits(repo, p.number)))
+                for p in self.prs(repo, author=author)]
+
+    def commits(self, repo, ref, *, limit=10) -> tuple[Commit, ...]:
+        self._call("commits", repo)
+        return tuple(self._stated(self.history, (repo, ref), f"history of {ref} on {repo}"))[:limit]
+
+    def check_runs(self, repo, sha) -> tuple[Run, ...]:
+        self._call("check_runs", repo)
+        return tuple(self.runs.get((repo, sha), ()))
+
+    def job_log(self, repo, job) -> str:
+        self._call("job_log", repo)
+        return self._stated(self.logs, (repo, str(job)), f"log of job {job} on {repo}")
 
     def head(self, repo, branch) -> str:
         self._call("head", repo)

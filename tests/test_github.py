@@ -213,8 +213,198 @@ class GhAdapter(unittest.TestCase):
         self.assertEqual(" ".join(call["args"]), f"issue create --repo {REPO} --title [BUG][X.run][Drops img] --body-file - --label bug")
         self.assertEqual(call["stdin"].replace("\r\n", "\n"), "It drops img.\n")
 
+    def test_prs_are_listed_by_author_search_and_limit_after_the_repo(self):
+        self.replies([], [])
+        self.hub.prs(REPO, author="Kpeguero16", limit=100)
+        self.hub.prs(REPO, state="all", search="arun in:title", limit=50)
+        self.assertEqual(self.ran(), [
+            f"pr list --repo {REPO} --author Kpeguero16 --state open --limit 100 --json {github.PR_FIELDS}",
+            f"pr list --repo {REPO} --state all --search arun in:title --limit 50 --json {github.PR_FIELDS}"])
+
+    def test_a_search_keeps_the_order_of_its_qualifiers_and_maps_what_it_finds(self):
+        hit = {"url": f"https://github.com/{REPO}/pull/7", "number": 7, "title": "[FIX][a][b]", "state": "merged",
+               "createdAt": "2026-12-07T10:00:00Z", "closedAt": "2026-12-07T12:00:00Z",
+               "repository": {"name": "swarms", "nameWithOwner": REPO}, "labels": [{"name": "security"}]}
+        self.replies([hit], [], [], None)
+        self.assertEqual(self.hub.search(author="@me", repo=REPO, created="2026-12-07T00:00:00..2026-12-07T23:59:59"), [
+            github.PR(repo=REPO, number=7, url=hit["url"], state="MERGED", title="[FIX][a][b]", labels=("security",),
+                      created="2026-12-07T10:00:00Z", closed="2026-12-07T12:00:00Z")])
+        self.hub.search(owner="Kpeguero16", state="open")
+        self.hub.search(author="@me", merged=">=2026-12-06T00:00:00Z")
+        self.assertEqual(self.hub.search(author="@me", state="open"), [])
+        tail = f"--limit 1000 --json {github.SEARCH_FIELDS}"
+        self.assertEqual(self.ran(), [
+            f"search prs --author=@me --repo {REPO} --created=2026-12-07T00:00:00..2026-12-07T23:59:59 {tail}",
+            f"search prs --owner=Kpeguero16 --state=open {tail}",
+            f"search prs --author=@me --merged-at=>=2026-12-06T00:00:00Z {tail}",
+            f"search prs --author=@me --state=open {tail}"])
+        self.replies({"err": "HTTP 401: Bad credentials"})
+        with self.assertRaises(github.GhError) as stop:
+            self.hub.search(author="@me", state="open")
+        self.assertEqual(str(stop.exception), "gh search prs --author=@me --state=open ...: HTTP 401: Bad credentials")
+
+    def test_a_view_is_ghs_own_record_with_the_activity_only_when_asked(self):
+        record = {"number": 7, "author": {"login": "Kpeguero16", "is_bot": False}, "statusCheckRollup": []}
+        self.replies(record, record)
+        url = f"https://github.com/{REPO}/pull/7"
+        self.assertEqual(self.hub.view(REPO, 7), record)
+        self.assertEqual(self.hub.view(url, activity=True), record)
+        self.assertEqual(self.ran(), [f"pr view 7 --repo {REPO} --json {github.VIEW_FIELDS}",
+                                      f"pr view {url} --json {github.VIEW_FIELDS},{github.ACTIVITY_FIELDS}"])
+
+    def test_a_diff_is_the_text_gh_prints(self):
+        self.replies("diff --git a/a.py b/a.py\n")
+        self.assertEqual(self.hub.diff(REPO, 7), "diff --git a/a.py b/a.py\n")
+        self.assertEqual(self.ran(), [f"pr diff 7 --repo {REPO}"])
+
+    def test_checks_tell_a_run_from_a_status_and_find_the_actions_job(self):
+        self.replies({"statusCheckRollup": [
+            {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE",
+             "detailsUrl": f"https://github.com/{REPO}/actions/runs/1/job/11"},
+            {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED"},
+            {"__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS", "conclusion": ""},
+            {"__typename": "StatusContext", "context": "Bounty guard", "state": "PENDING", "targetUrl": "https://x"},
+            {"__typename": "StatusContext", "context": "netlify", "state": "SUCCESS"}]}, {"statusCheckRollup": None})
+        Check = github.Check
+        self.assertEqual(self.hub.checks(REPO, 7), (
+            Check("test", job="11"), Check("lint", passed=True), Check("build", running=True),
+            Check("Bounty guard", context=True),  # a pending status isn't a run, so nothing waits for it
+            Check("netlify", passed=True, context=True)))
+        self.assertEqual(self.hub.checks(REPO, 8), ())
+        self.assertEqual(self.ran()[0], f"pr view 7 --repo {REPO} --json statusCheckRollup")
+
+    def test_every_page_of_a_prs_review_comments_and_commits_is_read(self):
+        comment = lambda who, at: {"user": {"login": who}, "created_at": at, "body": "why?"}
+        commit = lambda sha: {"sha": sha * 40, "parents": [{}], "commit": {"message": sha, "author": {"date": "2026-12-01T00:00:00Z"}}}
+        self.replies([[comment("kyegomez", "2026-12-01T00:00:00Z")], [comment("other", "2026-12-02T00:00:00Z")]],
+                     [[commit("a"), commit("b")], [commit("c")]], [])
+        self.assertEqual(self.hub.review_comments(REPO, 7), (github.Comment("kyegomez", "2026-12-01T00:00:00Z", "why?"),
+                                                             github.Comment("other", "2026-12-02T00:00:00Z", "why?")))
+        self.assertEqual([c.message for c in self.hub.pr_commits(REPO, 7)], ["a", "b", "c"])
+        self.assertEqual(self.hub.review_comments(REPO, 8), ())
+        self.assertEqual(self.ran(), [f"api --paginate --slurp repos/{REPO}/pulls/7/comments",
+                                      f"api --paginate --slurp repos/{REPO}/pulls/7/commits?per_page=100",
+                                      f"api --paginate --slurp repos/{REPO}/pulls/8/comments"])
+        self.replies({"err": "HTTP 401: Bad credentials"})
+        with self.assertRaises(github.GhError) as stop:
+            self.hub.review_comments(REPO, 7)
+        self.assertEqual(str(stop.exception), f"gh api --paginate --slurp repos/{REPO}/pulls/7/comments: HTTP 401: Bad credentials")
+
+    def test_my_open_prs_come_with_their_commits_over_every_page_of_one_query(self):
+        def page(*prs):
+            return {"data": {"search": {"nodes": [
+                {"url": f"https://github.com/{REPO}/pull/{n}", "body": body, "commits": {"totalCount": total, "nodes": [
+                    {"commit": {"oid": "a" * 40, "message": "one", "parents": {"totalCount": 1}}}]}}
+                for n, body, total in prs]}}}
+
+        self.replies([page((7, "the body", 1)), page((8, None, 120))])
+        seven, eight = self.hub.open_pr_commits(REPO, "Kpeguero16")
+        self.assertEqual((seven.pr.url, seven.pr.body, seven.commits, seven.total),
+                         (f"https://github.com/{REPO}/pull/7", "the body", (github.Commit("a" * 40, "one", 1),), 1))
+        self.assertEqual((eight.pr.body, len(eight.commits), eight.total), ("", 1, 120))  # GitHub cut the list at 100
+        call, = self.calls()
+        self.assertEqual(call["args"][:5] + call["args"][6:], [
+            "api", "graphql", "--paginate", "--slurp", "-f", "-f", f"q=repo:{REPO} is:pr is:open author:Kpeguero16"])
+        self.assertTrue(call["args"][5].startswith("query=query($q:String!,$endCursor:String)"))
+
+    def test_a_pr_and_the_open_pr_of_a_branch_can_be_read_over_rest(self):
+        pull = {"number": 7, "html_url": f"https://github.com/{REPO}/pull/7", "state": "closed", "title": "t", "body": None,
+                "user": {"login": "Kpeguero16"}, "draft": False, "labels": [{"name": "bug"}], "merged_at": "2026-12-02T00:00:00Z",
+                "head": {"ref": "fix", "sha": "a" * 40, "repo": None}, "base": {"ref": "master"}}
+        self.replies(pull, [{**pull, "state": "open", "merged_at": None, "head": {**pull["head"], "repo": {"owner": {"login": "Kpeguero16"}}}}], [])
+        merged = self.hub.pr(REPO, 7, rest=True)
+        self.assertEqual((merged.state, merged.body, merged.url, merged.labels, merged.head_owner, merged.branch, merged.base),
+                         ("MERGED", "", pull["html_url"], ("bug",), "", "fix", "master"))
+        found = self.hub.open_pr_from(REPO, "Kpeguero16:fix/a b")
+        self.assertEqual((found.state, found.head_owner), ("OPEN", "Kpeguero16"))
+        self.assertIsNone(self.hub.open_pr_from(REPO, "Kpeguero16:none"))
+        self.assertEqual(self.ran(), [f"api repos/{REPO}/pulls/7", f"api repos/{REPO}/pulls?state=open&head=Kpeguero16:fix%2Fa%20b",
+                                      f"api repos/{REPO}/pulls?state=open&head=Kpeguero16:none"])
+
+    def test_a_branchs_newest_commits_and_a_commits_check_runs(self):
+        self.replies([{"sha": "f" * 40, "parents": [{}], "commit": {"message": "m"}}],
+                     {"check_runs": [{"id": 22, "name": "test", "status": "completed", "conclusion": "failure"},
+                                     {"id": 23, "name": "lint", "status": "in_progress", "conclusion": None}]}, None, None)
+        self.assertEqual(self.hub.commits(REPO, "master"), (github.Commit("f" * 40, "m", 1),))
+        self.assertEqual(self.hub.check_runs(REPO, "f" * 40), (github.Run(22, "test", "completed", "failure"),
+                                                               github.Run(23, "lint", "in_progress", "")))
+        self.assertEqual((self.hub.commits(REPO, "e" * 40, limit=3), self.hub.check_runs(REPO, "e" * 40)), ((), ()))
+        self.assertEqual(self.ran(), [f"api repos/{REPO}/commits?sha=master&per_page=10",
+                                      f"api repos/{REPO}/commits/{'f' * 40}/check-runs?per_page=100",
+                                      f"api repos/{REPO}/commits?sha={'e' * 40}&per_page=3",
+                                      f"api repos/{REPO}/commits/{'e' * 40}/check-runs?per_page=100"])
+
+    def test_a_job_log_goes_without_the_escape_flag_once_gh_says_it_predates_it(self):
+        flag, path = github.ESCAPE_FLAG, f"repos/{REPO}/actions/jobs"
+        log = "\x1b[31mFAILED tests/a.py::test_x\x1b[0m"
+        self.replies(log, log)  # gh 2.97 and newer refuses escape sequences without the flag
+        self.assertIn("FAILED", self.hub.job_log(REPO, 11))
+        self.hub.job_log(REPO, 12)
+        self.assertEqual(self.ran(), [f"api {flag} {path}/11/logs", f"api {flag} {path}/12/logs"])
+        self.replies({"err": f"unknown flag: {flag}"}, log, log)  # an older gh doesn't know the flag
+        self.assertIn("FAILED", self.hub.job_log(REPO, 11))
+        self.hub.job_log(REPO, 12)  # it is asked once: the second log goes without the flag
+        self.assertEqual(self.ran(), [f"api {flag} {path}/11/logs", f"api {path}/11/logs", f"api {path}/12/logs"])
+
+    def test_a_job_log_raises_any_other_failure(self):
+        self.replies({"err": "HTTP 404: Not Found"})
+        with self.assertRaisesRegex(github.GhError, "404"):
+            self.hub.job_log(REPO, 11)
+        self.assertEqual(len(self.calls()), 1)
+
 
 class InMemory(unittest.TestCase):
+    def test_a_search_finds_what_was_stated_for_that_query_and_nothing_else(self):
+        seven, eight = github.PR(repo=REPO, number=7), github.PR(repo=REPO, number=8, state="CLOSED")
+        hub = github.Memory(prs=[seven], searches={github.query(author="@me", state="open"): [seven],
+                                                    github.query(author="@me", created=...): [seven, eight],
+                                                    github.query(repo=REPO, search="arun"): [eight, seven]})
+        self.assertEqual(hub.search(author="@me", state="open"), [seven])
+        self.assertEqual(hub.search(author="@me", created=">=2026-12-24"), [seven, eight])  # ... stands for any date
+        self.assertEqual(hub.prs(REPO, state="all", search="arun"), [eight, seven])
+        self.assertEqual(hub.prs(REPO, state="all", search="arun", limit=1), [eight])
+        self.assertEqual(hub.prs(REPO, search="arun"), [seven])  # the state still narrows what the search found
+        for unstated in (lambda: hub.search(owner="Kpeguero16", state="open"), lambda: hub.search(author="@me"),
+                         lambda: hub.prs(REPO, search="run")):
+            with self.assertRaises(github.Unseeded):  # it can't work out what GitHub's search would find
+                unstated()
+
+    def test_prs_narrow_by_author_and_limit_and_a_branchs_open_pr_is_found_by_its_owner(self):
+        hub = github.Memory(prs=[github.PR(repo=REPO, number=n, author=who, head_owner=who, branch="fix")
+                                 for n, who in ((1, "Kpeguero16"), (2, "other"), (3, "Kpeguero16"))])
+        self.assertEqual([p.number for p in hub.prs(REPO, author="Kpeguero16")], [3, 1])
+        self.assertEqual([p.number for p in hub.prs(REPO, limit=2)], [3, 2])
+        self.assertEqual(hub.open_pr_from(REPO, "other:fix").number, 2)
+        self.assertIsNone(hub.open_pr_from(REPO, "nobody:fix"))
+
+    def test_answers_in_turn_change_between_reads_and_a_view_is_the_readers_own_copy(self):
+        running, done = (github.Check("build", running=True),), (github.Check("build", passed=True),)
+        hub = github.Memory(checks={(REPO, 7): github.InTurn(running, done)},
+                            views={(REPO, 7): {"number": 7, "labels": []}})
+        self.assertEqual([hub.checks(REPO, 7) for _ in range(3)], [running, done, done])
+        hub.view(REPO, 7)["labels"].append("changed by the reader")
+        self.assertEqual(hub.view(f"https://github.com/{REPO}/pull/7"), {"number": 7, "labels": []})
+
+    def test_my_open_prs_come_with_the_commits_stated_for_each(self):
+        commit = github.Commit("a" * 40, "one")
+        hub = github.Memory(prs=[github.PR(repo=REPO, number=7, author="Kpeguero16", body="b"),
+                                 github.PR(repo=REPO, number=8, author="other"),
+                                 github.PR(repo=REPO, number=9, author="Kpeguero16", state="MERGED")],
+                            commits={(REPO, 7): (commit,)})
+        self.assertEqual(hub.open_pr_commits(REPO, "Kpeguero16"), [github.PRCommits(hub.pr(REPO, 7), (commit,), 1)])
+        self.assertEqual(hub.pr_commits(REPO, 7), (commit,))
+
+    def test_a_pr_fact_nobody_stated_is_an_error_except_where_none_is_an_answer(self):
+        hub = github.Memory(history={(REPO, "master"): (github.Commit("f" * 40), github.Commit("e" * 40))},
+                            logs={(REPO, 11): "FAILED tests/a.py::test_x"})
+        self.assertEqual((hub.review_comments(REPO, 7), hub.check_runs(REPO, "f" * 40)), ((), ()))
+        self.assertEqual(([c.sha[0] for c in hub.commits(REPO, "master", limit=1)], hub.job_log(REPO, "11")),
+                         (["f"], "FAILED tests/a.py::test_x"))
+        for read in (lambda: hub.view(REPO, 7), lambda: hub.diff(REPO, 7), lambda: hub.checks(REPO, 7),
+                     lambda: hub.pr_commits(REPO, 7), lambda: hub.commits(REPO, "main"), lambda: hub.job_log(REPO, 12)):
+            with self.assertRaises(github.Unseeded):
+                read()
+
     def test_closed_prs_include_the_merged_ones_as_gh_lists_them(self):
         hub = github.Memory(prs=[github.PR(repo=REPO, number=n, state=state)
                                  for n, state in ((1, "OPEN"), (2, "CLOSED"), (3, "MERGED"))])
