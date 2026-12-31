@@ -134,23 +134,5 @@ class Standup(unittest.TestCase):
         self.assertEqual(trees, {c: [heads[c], bases[c]] for c in clones.values()})
 
 
-class Retro(unittest.TestCase):
-    def test_stats_give_merge_rate_and_hours_per_target_and_the_drops_per_target(self):
-        def row(repo, n, state, hours=""):
-            return {"listed": "2026-12-01", "item": f"x{n}", "pr": f"{repo}#{n}", "state": state, "hours": hours}
-
-        rows = [row(SWARMS, 1, "merged", "1"), row(SWARMS, 2, "merged", "3"), row(SWARMS, 3, "merged", "2"),
-                row(SWARMS, 4, "closed"), row(DOCS, 5, "merged", "5"), row(API, 6, "merged", "10"), row(API, 7, "open"),
-                {"listed": "2026-12-01", "item": "a", "state": "dropped", "reason": "no repro", "target": "api"},
-                {"listed": "2026-12-01", "item": "b", "state": "dropped", "reason": "already fixed", "target": ""}]
-        stats = swarms.ledger_stats(rows, None, SWARMS)  # --repo picks the rows of the other tables only
-        self.assertIn("| Repo | PRs | merged | open | closed | merge rate | median hours to merge |\n"
-                      "| --- | --- | --- | --- | --- | --- | --- |\n"
-                      "| Swarms | 4 | 3 | 0 | 1 | 75% | 2.0 |\n"
-                      "| Swarms docs | 1 | 1 | 0 | 0 | 100% | 5.0 |\n"
-                      "| Swarms API | 2 | 1 | 1 | 0 | 50% | 10.0 |", stats)
-        self.assertIn("Dropped at the spec step: 2 (api 1, framework 1).\n- a: no repro\n- b: already fixed", stats)
-
-
 if __name__ == "__main__":
     unittest.main()

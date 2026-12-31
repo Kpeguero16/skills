@@ -76,6 +76,14 @@ class Git(unittest.TestCase):
         self.assertTrue(self.lock.exists())
         self.assertEqual(plain(self.repo, "ls-files"), "")
 
+    def test_a_caller_with_a_retry_of_its_own_turns_the_lock_retry_off(self):
+        self.lock.write_text("")
+        waits = []
+        with mock.patch.object(gitrun, "sleep", waits.append):
+            p = self.add_a_file(check=False, lock_retry=False)
+        self.assertEqual(waits, [])
+        self.assertIn("index.lock", p.stderr)
+
     def test_an_error_that_isnt_a_lock_is_not_tried_again(self):
         waits = []
         with mock.patch.object(gitrun, "sleep", waits.append):
@@ -114,10 +122,14 @@ class Git(unittest.TestCase):
             self.add_a_file(check=False)
         self.assertEqual(waits, [gitrun.LOCK_WAIT])
 
-    def test_swarms_py_has_no_other_way_to_run_git(self):
+    def test_swarms_py_and_its_modules_have_no_other_way_to_run_git(self):
         self.assertIs(swarms.git, gitrun.git)
-        source = Path(swarms.__file__).read_text(encoding="utf-8")
-        self.assertNotIn('["git"', source)  # a git command line built for subprocess
+        self.assertIs(swarms.tasks_root.git, gitrun.git)
+        for module in (swarms, swarms.tasks_root, swarms.ledger):
+            source = Path(module.__file__).read_text(encoding="utf-8")
+            self.assertNotIn('["git"', source, module.__name__)  # a git command line built for subprocess
+        for module in (swarms.tasks_root, swarms.ledger):  # and the modules beside it start no process at all
+            self.assertNotIn("import subprocess", Path(module.__file__).read_text(encoding="utf-8"), module.__name__)
 
 
 if __name__ == "__main__":
