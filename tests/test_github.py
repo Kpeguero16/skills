@@ -575,6 +575,105 @@ class GhAdapter(unittest.TestCase):
         self.assertEqual(drop(), github.Dropped(github.REFUSED, error=failed))
 
 
+    def test_gh_says_its_own_version_and_a_gh_that_cant_start_is_an_error(self):
+        self.replies("gh version 2.108.0 (2026-12-16)\nhttps://github.com/cli/cli/releases/tag/v2.108.0\n", {"err": "no such gh"})
+        self.assertTrue(self.hub.version().startswith("gh version 2.108.0 (2026-12-16)\n"))
+        with self.assertRaises(github.GhError) as stop:
+            self.hub.version()
+        self.assertEqual((str(stop.exception), self.ran()), ("gh --version: no such gh", ["--version", "--version"]))
+
+    def test_the_rate_limits_are_the_calls_left_in_each_budget(self):
+        self.replies({"resources": {"core": {"limit": 5000, "remaining": 4990, "used": 10}, "graphql": {"remaining": 0}},
+                      "rate": {"remaining": 4990}})
+        self.assertEqual(self.hub.rate_limits(), {"core": 4990, "graphql": 0})
+        self.assertEqual(self.ran(), ["api rate_limit"])
+
+    def test_a_branchs_commit_sha_is_asked_of_the_commits_route_and_a_missing_one_is_absent(self):
+        self.replies("2" * 40 + "\n", {"err": "gh: No commit found for SHA: gone (HTTP 422)"}, {"err": "gh: Not Found (HTTP 404)"})
+        self.assertEqual(self.hub.commit_sha(REPO, "master"), "2" * 40)
+        with self.assertRaises(github.GhError) as stop:
+            self.hub.commit_sha(REPO, "gone")
+        self.assertNotIsInstance(stop.exception, github.Absent)
+        self.assertEqual(str(stop.exception), "gh api -H Accept: application/vnd.github.sha "
+                                              f"repos/{REPO}/commits/gone: gh: No commit found for SHA: gone (HTTP 422)")
+        with self.assertRaises(github.Absent):
+            self.hub.commit_sha("no/repo", "main")
+        self.assertEqual(self.ran()[0], f"api -H Accept: application/vnd.github.sha repos/{REPO}/commits/master")
+
+    def test_a_tree_lists_each_files_blob_and_one_github_cut_short_is_refused(self):
+        entries = [{"path": "AGENTS.md", "type": "blob", "sha": "a" * 40}, {"path": ".github", "type": "tree", "sha": "b" * 40},
+                   {"path": ".github/labeler.yml", "type": "blob", "sha": "c" * 40}]
+        self.replies({"truncated": False, "tree": entries}, {"truncated": True, "tree": entries})
+        self.assertEqual(self.hub.tree(REPO, "1" * 40), {"AGENTS.md": "a" * 40, ".github/labeler.yml": "c" * 40})
+        with self.assertRaises(github.GhError) as stop:  # a file missing from a cut-off list would read as deleted
+            self.hub.tree(REPO, "1" * 40)
+        self.assertEqual(str(stop.exception), f"the tree of {REPO} at 111111111111 is too big to list in one call")
+        self.assertEqual(self.ran()[0], f"api repos/{REPO}/git/trees/{'1' * 40}?recursive=1")
+
+    def test_the_commits_a_head_adds_are_read_over_every_page_and_those_of_a_path_carry_their_commit_date(self):
+        row = lambda sha, date: {"sha": sha, "parents": [{}], "commit": {"message": "m", "committer": {"date": date}}}
+        self.replies("a" * 40 + "\n" + "b" * 40 + "\n" + "c" * 40 + "\n", "",  # gh prints each page's SHAs one after another
+                     [row("b" * 40, "2026-11-29T12:00:00Z")], None)
+        self.assertEqual(self.hub.added_commits(REPO, "1" * 40, "2" * 40), ("a" * 40, "b" * 40, "c" * 40))
+        self.assertEqual(self.hub.added_commits(REPO, "1" * 40, "1" * 40), ())
+        self.assertEqual(self.hub.commits(REPO, "2" * 40, path="AGENTS.md", limit=100),
+                         (github.Commit("b" * 40, "m", 1, "", "2026-11-29T12:00:00Z"),))
+        self.assertEqual(self.hub.commits(REPO, "2" * 40, path=".github/labeler.yml", limit=100), ())
+        self.assertEqual(self.ran(), [
+            f"api --paginate repos/{REPO}/compare/{'1' * 40}...{'2' * 40}?per_page=100 --jq .commits[].sha",
+            f"api --paginate repos/{REPO}/compare/{'1' * 40}...{'1' * 40}?per_page=100 --jq .commits[].sha",
+            f"api repos/{REPO}/commits?sha={'2' * 40}&path=AGENTS.md&per_page=100",
+            f"api repos/{REPO}/commits?sha={'2' * 40}&path=.github/labeler.yml&per_page=100"])
+
+    def test_prs_are_listed_for_what_they_say_in_one_lean_list_that_is_taken_as_long_as_it_comes(self):
+        row = lambda n, **more: {"number": n, "title": f"[FIX][a][Fix {n}]", "body": "Closes #3", "state": "OPEN",  # noqa: E731
+                                 "author": {"login": "out"}, "createdAt": "2026-12-06T16:00:00Z", "additions": 4,
+                                 "deletions": 1, **more}
+        self.replies([row(9), row(8, body=None, author=None, state="MERGED")], None, [row(n) for n in (3, 2, 1)])
+        self.assertEqual(self.hub.pr_texts(REPO, state="all", since="2026-12-06T15:00:00Z", limit=500), [
+            github.PR(repo=REPO, number=9, url=f"https://github.com/{REPO}/pull/9", title="[FIX][a][Fix 9]", body="Closes #3",
+                      author="out", created="2026-12-06T16:00:00Z", additions=4, deletions=1),
+            github.PR(repo=REPO, number=8, url=f"https://github.com/{REPO}/pull/8", state="MERGED", title="[FIX][a][Fix 8]",
+                      created="2026-12-06T16:00:00Z", additions=4, deletions=1)])
+        self.assertEqual(self.hub.pr_texts(REPO, state="merged", limit=5000), [])
+        self.assertEqual(len(self.hub.pr_texts(REPO, limit=3)), 3)  # no refusal at the limit
+        fields = "number,title,body,state,author,createdAt,additions,deletions"
+        self.assertEqual(self.ran(), [
+            f"pr list --repo {REPO} --state all --limit 500 --search created:>=2026-12-06T15:00:00Z --json {fields}",
+            f"pr list --repo {REPO} --state merged --limit 5000 --json {fields}",
+            f"pr list --repo {REPO} --state open --limit 3 --json {fields}"])
+
+    def test_issues_are_listed_without_their_bodies_and_a_full_list_is_taken_too(self):
+        row = lambda n, **more: {"number": n, "title": f"[BUG][x][{n}]", "url": f"https://github.com/{REPO}/issues/{n}",  # noqa: E731
+                                 "state": "OPEN", "author": {"login": "kyegomez"}, "createdAt": "2026-12-06T15:00:00Z",
+                                 "closedAt": None, "labels": [], "assignees": [], **more}
+        self.replies([row(5, labels=[{"name": "bug"}], assignees=[{"login": "a"}, {"login": "b"}]),
+                      row(4, state="CLOSED", closedAt="2026-12-06T16:00:00Z", author=None)], None, [row(n) for n in (2, 1)])
+        self.assertEqual(self.hub.lean_issues(REPO, author="kyegomez", state="all", since="2026-12-06T14:00:00Z", limit=200), [
+            github.Issue(repo=REPO, number=5, url=f"https://github.com/{REPO}/issues/5", title="[BUG][x][5]", author="kyegomez",
+                         labels=("bug",), created="2026-12-06T15:00:00Z", assignees=("a", "b")),
+            github.Issue(repo=REPO, number=4, url=f"https://github.com/{REPO}/issues/4", state="CLOSED", title="[BUG][x][4]",
+                         created="2026-12-06T15:00:00Z", closed="2026-12-06T16:00:00Z")])
+        self.assertEqual(self.hub.lean_issues(REPO, limit=500), [])
+        self.assertEqual(len(self.hub.lean_issues(REPO, limit=2)), 2)
+        fields = "number,title,url,state,author,createdAt,closedAt,labels,assignees"
+        self.assertEqual(self.ran(), [
+            f"issue list --repo {REPO} --author kyegomez --state all --limit 200 --search created:>=2026-12-06T14:00:00Z --json {fields}",
+            f"issue list --repo {REPO} --state open --limit 500 --json {fields}",
+            f"issue list --repo {REPO} --state open --limit 2 --json {fields}"])
+
+    def test_who_merged_since_a_day_is_asked_without_the_files(self):
+        self.replies([{"author": {"login": "ayaan"}, "mergedAt": "2026-12-02T10:00:00Z"},
+                      {"author": None, "mergedAt": "2026-12-01T10:00:00Z"}], [{"author": {"login": "a"}, "mergedAt": "x"}] * 2)
+        self.assertEqual(self.hub.merge_authors(REPO, "2026-12-01"), [
+            github.PR(repo=REPO, state="MERGED", author="ayaan", merged="2026-12-02T10:00:00Z"),
+            github.PR(repo=REPO, state="MERGED", merged="2026-12-01T10:00:00Z")])
+        self.assertEqual(len(self.hub.merge_authors(REPO, "2026-12-01", limit=2)), 2)
+        self.assertEqual(self.ran(), [
+            f"pr list --repo {REPO} --state merged --limit 1000 --search merged:>=2026-12-01 --json author,mergedAt",
+            f"pr list --repo {REPO} --state merged --limit 2 --search merged:>=2026-12-01 --json author,mergedAt"])
+
+
 class InMemory(unittest.TestCase):
     def test_a_search_finds_what_was_stated_for_that_query_and_nothing_else(self):
         seven, eight = github.PR(repo=REPO, number=7), github.PR(repo=REPO, number=8, state="CLOSED")
@@ -795,6 +894,51 @@ class InMemory(unittest.TestCase):
             hub.branches(FORK)
         self.assertEqual(len(hub.synced), 1)
 
+
+    def test_a_tree_is_the_files_stated_at_a_ref_and_two_refs_agree_only_on_the_same_text(self):
+        hub = github.Memory(heads={(REPO, "master"): "2" * 40}, files={
+            (REPO, "AGENTS.md", "1" * 40): "old\n", (REPO, "AGENTS.md", "2" * 40): "new\n",
+            (REPO, "README.md", "1" * 40): "same\n", (REPO, "README.md", "2" * 40): "same\n", (FORK, "x.md", "2" * 40): ""})
+        old, new = hub.tree(REPO, "1" * 40), hub.tree(REPO, "2" * 40)
+        self.assertEqual((sorted(old), sorted(new)), (["AGENTS.md", "README.md"],) * 2)
+        self.assertEqual((old["README.md"] == new["README.md"], old["AGENTS.md"] == new["AGENTS.md"]), (True, False))
+        with self.assertRaises(github.Unseeded):
+            hub.tree(REPO, "3" * 40)
+        self.assertEqual(hub.commit_sha(REPO, "master"), "2" * 40)
+        with self.assertRaises(github.GhError) as stop:
+            hub.commit_sha(REPO, "gone")
+        self.assertNotIsInstance(stop.exception, github.Absent)  # as Gh: GitHub answers 422 there, not 404
+
+    def test_added_commits_come_from_the_comparison_and_a_paths_history_is_stated_on_its_own(self):
+        one, two = github.Commit("a" * 40, committed="2026-11-29T12:00:00Z"), github.Commit("b" * 40)
+        hub = github.Memory(comparisons={(REPO, "old", "new"): github.Comparison(commits=(one, two))},
+                            history={(REPO, "new"): (two, one), (REPO, "new", "AGENTS.md"): (one,)})
+        self.assertEqual(hub.added_commits(REPO, "old", "new"), ("a" * 40, "b" * 40))
+        self.assertEqual((hub.commits(REPO, "new"), hub.commits(REPO, "new", path="AGENTS.md")), ((two, one), (one,)))
+        for read in (lambda: hub.added_commits(REPO, "new", "old"), lambda: hub.commits(REPO, "new", path="CLAUDE.md"),
+                     hub.version, hub.rate_limits):
+            with self.assertRaises(github.Unseeded):
+                read()
+        hub = github.Memory(version="gh version 2.108.0\n", limits={"core": 1})
+        self.assertEqual((hub.version(), hub.rate_limits()), ("gh version 2.108.0\n", {"core": 1}))
+
+    def test_lean_lists_go_by_state_author_and_the_time_each_was_created_and_are_cut_at_the_limit(self):
+        issue = lambda n, at, **more: github.Issue(**{"repo": REPO, "number": n, "body": "long", "author": "kyegomez", "created": at, **more})
+        pr = lambda n, at, **more: github.PR(repo=REPO, number=n, created=at, **more)
+        hub = github.Memory(
+            issues=[issue(1, "2026-12-01T00:00:00Z"), issue(2, "2026-12-02T00:00:00Z", state="CLOSED"),
+                    issue(3, "2026-12-03T00:00:00Z"), issue(4, "2026-12-03T00:00:00Z", author="x")],
+            prs=[pr(5, "2026-12-01T00:00:00Z"), pr(6, "2026-12-02T00:00:00Z", state="MERGED", author="a", merged="2026-12-03T01:00:00Z"),
+                 pr(7, "2026-12-03T00:00:00Z", state="CLOSED"), pr(8, "2026-12-03T00:00:00Z")])
+        numbers = lambda found: [x.number for x in found]
+        self.assertEqual(numbers(hub.lean_issues(REPO, limit=9)), [4, 3, 1])
+        self.assertEqual(numbers(hub.lean_issues(REPO, author="kyegomez", state="all", since="2026-12-02T00:00:00Z", limit=9)), [3, 2])
+        self.assertEqual((numbers(hub.lean_issues(REPO, limit=2)), hub.lean_issues(REPO, limit=1)[0].body), ([4, 3], ""))
+        self.assertEqual(numbers(hub.pr_texts(REPO, limit=9)), [8, 5])
+        self.assertEqual(numbers(hub.pr_texts(REPO, state="all", since="2026-12-02T00:00:00Z", limit=9)), [8, 7, 6])
+        self.assertEqual((numbers(hub.pr_texts(REPO, state="merged", limit=9)), numbers(hub.pr_texts(REPO, state="all", limit=1))), ([6], [8]))
+        self.assertEqual(numbers(hub.merge_authors(REPO, "2026-12-03")), [6])
+        self.assertEqual(hub.merge_authors(REPO, "2026-12-04"), [])
 
 if __name__ == "__main__":
     unittest.main()

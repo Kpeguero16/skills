@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -453,7 +454,13 @@ class Checks(unittest.TestCase):
         repo = FW.code.repo
         pr = lambda n, **f: github.PR(repo=repo, number=n, url=f"u/{n}", author="other", title=f"t{n}", **f)
         five, six, seven = pr(5, additions=3, deletions=1, created="2026-12-01T00:00:00Z", updated="2026-12-02T00:00:00Z"), pr(6, state="CLOSED"), pr(7)
-        hub = github.Memory(searches={github.query(repo=repo, search="arun"): [seven, six, five],
+        # "other" merged on five days of the last thirty, which makes a daily contributor, and "rare" on four
+        ago = lambda days: f"{dt.date.today() - dt.timedelta(days=days)}T12:00:00Z"
+        merges = [(who, day) for who, days in (("other", 5), ("rare", 4)) for day in range(1, days + 1)]
+        merged = [github.PR(repo=repo, number=n, state="MERGED", author=who, merged=ago(day))
+                  for n, (who, day) in enumerate([*merges, *[("old", day) for day in range(40, 46)]], 900)]
+        hub = github.Memory(prs=merged,
+                            searches={github.query(repo=repo, search="arun"): [seven, six, five],
                                       github.query(repo=repo, search="awaitable"): [five]},
                             diffs={(repo, 5): "--- a/x.py\n-    def run(self):\n", (repo, 6): "--- a/x.py\n+    def run(self):\n"})
         rows = swarms.competition(hub, repo, ["arun", "awaitable"], None, {7})
@@ -465,8 +472,10 @@ class Checks(unittest.TestCase):
         hub.fail("diff", repo, "HTTP 502")  # the newest PR's diff, which is read first
         rows = swarms.competition(hub, repo, ["arun"], r"def run\(", {7})
         self.assertEqual([(r["number"], r["removes_same"], r.get("error")) for r in rows], [(6, None, "HTTP 502"), (5, True, None)])
+        self.assertEqual(swarms.regulars(hub, FW), {"other", "kyegomez", ME})  # and "old" merged too long ago
+        self.assertEqual(swarms.regulars(hub, FW, min_days=4), {"other", "rare", "kyegomez", ME})
         out = io.StringIO()
-        with mock.patch.object(swarms, "regulars", lambda t: {"other"}), contextlib.redirect_stdout(out):  # the picks' read
+        with contextlib.redirect_stdout(out):
             swarms.main(["competition", "arun", "--removed", r"def run\(", "--allow", "7", "--target", "framework"], hub=hub)
         self.assertEqual(out.getvalue().splitlines(), [
             "#6 closed by other (daily, +0/-0, opened , updated ) t6, doesn't remove these lines <u/6>",
@@ -475,8 +484,9 @@ class Checks(unittest.TestCase):
     def test_doctor_warns_on_a_gh_older_than_2_97(self):
         for out, status in (("gh version 2.96.0 (2026-07-02)\n", "WARN"), ("gh version 2.97.0 (2026-07-31)\n", "PASS"),
                             ("gh version 2.108.0 (2026-12-16)\n", "PASS"), ("gh version DEV\n", "WARN")):
-            with self.subTest(out=out), mock.patch.object(swarms, "gh", lambda *a, **k: out):
-                self.assertEqual(swarms.gh_version_check()[0], status)
+            with self.subTest(out=out):
+                self.assertEqual(swarms.gh_version_check(out)[0], status)
+        self.assertEqual(swarms.gh_version_check(swarms.Failed("gh --version: not found")), ("FAIL", "gh --version: gh --version: not found"))
 
     def test_bots(self):
         self.assertTrue(swarms.is_bot("coderabbitai[bot]"))
@@ -486,38 +496,82 @@ class Checks(unittest.TestCase):
 
 class KyeIssues(unittest.TestCase):
     def test_lists_the_issues_no_pr_named_by_then(self):
-        def issue(n, at, closed=None):
-            return {"number": n, "title": f"[BUG][x][{n}]", "url": f"u/{n}", "createdAt": at, "closedAt": closed}
+        repo = FW.code.repo
+
+        def issue(n, at, closed="", who="kyegomez"):
+            return github.Issue(repo=repo, number=n, title=f"[BUG][x][{n}]", url=f"u/{n}", author=who, created=at,
+                                closed=closed, state="CLOSED" if closed else "OPEN")
+
+        def pr(n, body, at, state="OPEN"):
+            return github.PR(repo=repo, number=n, title="[FIX][x][y]", body=body, created=at, state=state)
 
         issues = [issue(1, "2026-11-22T22:06:00Z"), issue(2, "2026-11-22T22:06:00Z"), issue(3, "2026-11-22T22:06:00Z"),
-                  issue(4, "2026-11-22T22:06:00Z", closed="2026-11-22T22:30:00Z"), issue(5, "2026-11-23T02:00:00Z")]
-        prs = [{"number": 9, "title": "[FIX][x][y]", "body": "Closes #2", "createdAt": "2026-11-22T23:00:00Z"},
-               {"number": 10, "title": "[FIX][x][y]", "body": "Closes #3", "createdAt": "2026-11-23T05:00:00Z"},
-               {"number": 11, "title": "[FIX][x][y]", "body": "Part of #12", "createdAt": "2026-11-22T23:00:00Z"}]
-        fake = lambda *args, **kwargs: issues if args[0] == "issue" else prs
-        with mock.patch.object(swarms, "gh", fake):
-            found = swarms.unclaimed_issues(FW, 4, swarms.parse_ts("2026-11-23T00:00:00Z"))
-        # 2 has a PR by then, 3's PR comes later, 4 was closed, 5 didn't exist yet, and #12 isn't #1.
-        self.assertEqual([i["number"] for i in found], [1, 3])
+                  issue(4, "2026-11-22T22:06:00Z", closed="2026-11-22T22:30:00Z"), issue(5, "2026-11-23T02:00:00Z"),
+                  issue(6, "2026-11-22T22:06:00Z", closed="2026-11-23T01:00:00Z"), issue(7, "2026-11-22T22:06:00Z", who="x"),
+                  issue(8, "2026-11-22T19:00:00Z"), issue(14, "2026-11-22T22:06:00Z")]
+        prs = [pr(9, "Closes #2", "2026-11-22T23:00:00Z"), pr(10, "Closes #3", "2026-11-23T05:00:00Z"),
+               pr(11, "Part of #12", "2026-11-22T23:00:00Z"), pr(13, "Closes #14", "2026-11-22T23:00:00Z", "CLOSED")]
+        found = swarms.unclaimed_issues(github.Memory(issues=issues, prs=prs), FW, 4, swarms.parse_ts("2026-11-23T00:00:00Z"))
+        # 2 has a PR by then, 3's PR comes later, 4 was closed, 5 didn't exist yet, and #12 isn't #1. 6 closed only
+        # later, 7 isn't Kye's, 8 is older than the four hours, and the PR that named 14 counts though it is closed.
+        self.assertEqual([i.number for i in found], [1, 3, 6])
 
     def test_outside_claims_lists_issues_only_old_outside_prs_name(self):
-        issues = [{"number": n, "title": "t", "url": "u", "author": {"login": "kyegomez" if n != 2 else "x"},
-                   "createdAt": "2026-11-01T00:00:00Z", "assignees": [{"login": "a"}] if n == 6 else []}
-                  for n in range(1, 8)]
+        repo = FW.code.repo
+        issues = [github.Issue(repo=repo, number=n, title="t", url="u", author="kyegomez" if n != 2 else "x",
+                               created="2026-11-01T00:00:00Z", assignees=("a",) if n == 6 else (),
+                               state="CLOSED" if n == 8 else "OPEN") for n in range(1, 9)]
 
-        def pr(issue, who, made):
-            return {"number": 100 + issue, "title": "[FIX][x][y]", "body": f"Closes #{issue}", "author": {"login": who},
-                    "createdAt": made, "additions": 1, "deletions": 1}
+        def pr(number, issue, who, made, state="OPEN"):
+            return github.PR(repo=repo, number=number, title="[FIX][x][y]", body=f"Closes #{issue}", author=who,
+                             created=made, additions=1, deletions=1, state=state)
 
         old, new = "2026-11-10T00:00:00Z", "2026-11-24T00:00:00Z"
-        prs = [pr(1, "out", old), pr(2, "out", old), pr(3, "out", new), pr(4, "out", old), pr(4, "ayaan", old),
-               pr(5, "out", old), pr(6, "out", old)]
-        fake = lambda *args, **kwargs: issues if args[0] == "issue" else [pr(5, "me", old)] if "merged" in args else prs
-        with mock.patch.object(swarms, "gh", fake):
-            found = swarms.outside_claims(FW, swarms.parse_ts("2026-11-26T00:00:00Z"), 7, {"ayaan", "me"})
-        # Kye's issue first. 3's PR is 2 days old, 4 has a daily contributor's, 5 has a merged one, 6 is assigned.
-        self.assertEqual([i["number"] for i in found], [1, 2])
+        prs = [pr(101, 1, "out", old), pr(102, 2, "out", old), pr(103, 3, "out", new), pr(104, 4, "out", old),
+               pr(114, 4, "ayaan", old), pr(105, 5, "out", old), pr(106, 6, "out", old), pr(108, 8, "out", old),
+               pr(115, 5, "me", old, "MERGED"), pr(117, 7, "out", old, "CLOSED")]
+        hub = github.Memory(issues=issues, prs=prs)
+        found = swarms.outside_claims(hub, FW, swarms.parse_ts("2026-11-26T00:00:00Z"), 7, {"ayaan", "me"})
+        # Kye's issue first. 3's PR is 2 days old, 4 has a daily contributor's, 5 has a merged one, 6 is assigned,
+        # 7's only PR is closed, and 8 is closed itself.
+        self.assertEqual([(n.issue.number, [p.number for p in n.prs]) for n in found], [(1, [101]), (2, [102])])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            swarms.main(["outside-claims", "--target", "framework"], hub=hub)
+        # The command goes by the clock, where every one of these PRs is old, and by who merged lately, which
+        # is nobody here, so ayaan is an outsider.
+        self.assertEqual(re.sub(r"\d+ days old", "N days old", out.getvalue()).splitlines(), [
+            "# 4 open issues whose only open PRs are outside contributors' and 7+ days old, Kye's first",
+            f"# Daily contributors: {ME}, kyegomez",
+            "#4 N days old, by kyegomez  t  <u>", "  #114 by ayaan, N days old (+1/-1)", "  #104 by out, N days old (+1/-1)",
+            "#3 N days old, by kyegomez  t  <u>", "  #103 by out, N days old (+1/-1)",
+            "#1 N days old, by kyegomez  t  <u>", "  #101 by out, N days old (+1/-1)",
+            "#2 N days old, by x  t  <u>", "  #102 by out, N days old (+1/-1)"])
 
+
+    def test_each_list_the_picks_read_is_cut_where_it_always_was_and_nothing_says_so(self):
+        """200 of Kye's issues and 500 PRs for the two commands about his issues; 500 issues, 1,000 open PRs and
+        5,000 merged ones for outside-claims. Each list takes the entry at its limit and never sees the next."""
+        repo, at, now = FW.code.repo, "2026-11-22T22:00:00Z", swarms.parse_ts("2026-11-23T00:00:00Z")
+        issue = lambda n: github.Issue(repo=repo, number=n, author="kyegomez", created=at)
+        pr = lambda n, names=0, who="out", state="OPEN": github.PR(
+            repo=repo, number=n, body=f"Closes #{names}" if names else "", author=who, created=at, state=state)
+        # Of 201 issues #1 is past the limit. Of 501 PRs #1000 is past it and names #3, and #1001, the last one in, names #4.
+        hub = github.Memory(issues=map(issue, range(1, 202)), prs=[pr(1000, 3), pr(1001, 4), *map(pr, range(1002, 1501))])
+        self.assertEqual([i.number for i in swarms.unclaimed_issues(hub, FW, 4, now)], [2, 3, *range(5, 202)])
+        found = swarms.open_kye_issues(hub, FW)
+        self.assertEqual([n.issue.number for n in found], list(range(201, 1, -1)))
+        self.assertEqual({n.issue.number: [p.number for p in n.prs] for n in found if n.issue.number in (3, 4)}, {3: [], 4: [1001]})
+        # Each of #1 to #5 has an outsider's old PR, so each is listed unless something else is seen. #1 is past
+        # the 500 issues. A daily contributor's PR names #2 from past the 1,000 open PRs, and another names #4 as
+        # the last one in. A merged PR names #3 from past the 5,000, and another names #5 as the last one in.
+        hub = github.Memory(
+            issues=map(issue, range(1, 502)),
+            prs=[pr(10000, 2, "ayaan"), pr(10001, 4, "ayaan"), *map(pr, range(10002, 10996)),
+                 *[pr(20000 + n, n) for n in range(1, 6)],
+                 pr(100, 3, state="MERGED"), pr(30001, 5, state="MERGED"), *[pr(n, state="MERGED") for n in range(30002, 35001)]])
+        found = swarms.outside_claims(hub, FW, swarms.parse_ts("2026-12-23T00:00:00Z"), 7, {"ayaan"})
+        self.assertEqual([n.issue.number for n in found], [3, 2])
 
 class LedgerOutcomes(unittest.TestCase):
     """What swarms.py reads from GitHub for the ledger's sync. The ledger's own rules are in test_ledger.py."""
@@ -740,12 +794,9 @@ class PublishFlow(unittest.TestCase):
         }
         (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
         self.addCleanup(self.tmp.cleanup)
-        for patch in (mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(self.tmp.name) / "tasks")}),
-                      mock.patch.object(swarms, "gh", side_effect=AssertionError("the publish path must not call swarms.gh")),
-                      # the rules watch hasn't moved: each upstream head is where the approval saw it
-                      mock.patch.object(swarms, "branch_head", return_value="d" * 40)):
-            patch.start()
-            self.addCleanup(patch.stop)
+        tasks = mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(self.tmp.name) / "tasks")})
+        tasks.start()
+        self.addCleanup(tasks.stop)
 
     def hub(self, labeler=True, files=(), diff="", commits=(COMMIT,), prs=(), base=FW.code.base):
         """GitHub as the fixture needs it: both branches pushed and one commit ahead, issue #1 open, and a
@@ -753,7 +804,9 @@ class PublishFlow(unittest.TestCase):
         ahead = github.Comparison(ahead=1, merge_base="c" * 40, commits=tuple(commits), files=tuple(files), patch=diff)
         return github.Memory(
             login=ME, next_number=101, prs=prs, labeler={FW.code.repo: FW.ai_label} if labeler else None,
-            heads={(f"{ME}/swarms", "feat/x-arun"): "a" * 40, (f"{ME}/swarms-framework-docs", "docs/x-arun"): "b" * 40},
+            heads={(f"{ME}/swarms", "feat/x-arun"): "a" * 40, (f"{ME}/swarms-framework-docs", "docs/x-arun"): "b" * 40,
+                   # each upstream head is where the approval saw it
+                   (FW.code.repo, FW.code.base): "d" * 40, (FW.docs.repo, FW.docs.base): "d" * 40},
             comparisons={(FW.code.repo, base, f"{ME}:{'a' * 40}"): ahead,
                          (FW.docs.repo, FW.docs.base, f"{ME}:{'b' * 40}"): ahead},
             issues=[github.Issue(repo=FW.code.repo, number=1)])
@@ -1104,10 +1157,10 @@ class PublishJudge(unittest.TestCase):
                  "texts": {"t.txt": "[FIX][a][b]\n", "b.md": self.BODY}, "entries": {"framework": entry},
                  "permit": swarms.council.Permit(False, 1, None), "issues": swarms.IssueFacts(github.Issue(repo=FW.code.repo, number=1)),
                  "text_approved": dt.datetime(2026, 12, 30, tzinfo=dt.timezone.utc), **facts}
-        return swarms.publish_lines(FW, m, on, swarms.PublishFacts(**facts))
+        return swarms.publish_lines(FW, Path("tasks/fix"), m, on, swarms.PublishFacts(**facts))
 
     def test_facts_with_nothing_wrong_judge_to_these_lines_in_this_order(self):
-        self.assertEqual(self.lines(upstream=("PASS kyegomez/swarms guidance unchanged since the approval",)), [
+        self.assertEqual(self.lines(upstream={"kyegomez/swarms": ()}), [
             "PASS gh logged in as Kpeguero16",
             "PASS approved text and publish.json unchanged",
             "PASS kyegomez/swarms guidance unchanged since the approval",
@@ -1258,13 +1311,17 @@ class Scans(unittest.TestCase):
     def test_merged_filters_by_type_and_leaves_tests_out_of_the_files(self):
         import contextlib
         import io
-        prs = [{"number": 1, "title": "[DOCS][a][Say it]", "author": {"login": "y"}, "mergedAt": "2026-11-13T12:00:00Z", "files": []},
-               {"number": 2, "title": "[FIX][A.run][Fix it]", "author": {"login": "x"}, "mergedAt": "2026-11-14T12:00:00Z",
-                "files": [{"path": "swarms/a.py"}, {"path": "tests/test_a.py"}]}]
+        repo, day = FW.code.repo, lambda ago: f"{dt.date.today() - dt.timedelta(days=ago)}"
+        merged = lambda n, title, who, ago: github.PR(repo=repo, number=n, title=title, author=who, state="MERGED",
+                                                      merged=f"{day(ago)}T12:00:00Z")
+        hub = github.Memory(prs=[merged(1, "[DOCS][a][Say it]", "y", 3), merged(2, "[FIX][A.run][Fix it]", "x", 2),
+                                 merged(4, "[FIX][B.run][Fix that]", "z", 1), merged(3, "[FIX][C][Long ago]", "x", 400)],
+                            changed={(repo, 2): ("swarms/a.py", "tests/test_a.py")})
         out = io.StringIO()
-        with mock.patch.object(swarms, "gh", lambda *args, **kwargs: prs), contextlib.redirect_stdout(out):
-            swarms.main(["merged", "--type", "fix"])
-        self.assertEqual(out.getvalue().splitlines()[1:], ["#2 2026-11-14 x [FIX][A.run][Fix it]", "  swarms/a.py"])
+        with contextlib.redirect_stdout(out):
+            swarms.main(["merged", "--type", "fix", "--target", "framework"], hub=hub)
+        self.assertEqual(out.getvalue().splitlines()[1:], [  # newest merge first, whatever its number
+            f"#4 {day(1)} z [FIX][B.run][Fix that]", f"#2 {day(2)} x [FIX][A.run][Fix it]", "  swarms/a.py"])
 
 
 class Environment(unittest.TestCase):

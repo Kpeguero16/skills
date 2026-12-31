@@ -34,7 +34,8 @@ def hub(*prs, labelers=(API, API_DOCS), issues=()):
     return github.Memory(
         login=ME, labelers=labelers, next_number=1201,
         heads={(f"{ME}/Swarms-API", branch): "a" * 40 for branch in (PR_1185["head"], "x", "bugf/sec")}
-        | {(f"{ME}/swarms-api-docs", branch): "a" * 40 for branch in ("docs/log-500", "y")},
+        | {(f"{ME}/swarms-api-docs", branch): "a" * 40 for branch in ("docs/log-500", "y")}
+        | {(repo, "main"): "d" * 40 for repo in (API, API_DOCS)},  # each upstream head is where the approval saw it
         comparisons={(repo, "main", f"{ME}:{'a' * 40}"): AHEAD for repo in (API, API_DOCS)},
         issues=[github.Issue(repo=API, number=1172), *issues],
         prs=[github.PR(repo=API, number=1203, url=github.pr_url(API, 1203), body="Closes #1172"), *prs])
@@ -55,12 +56,9 @@ class ApiPublish(unittest.TestCase):
             {"id": "api", "repo": API, "head": f"Kpeguero16:{PR_1185['head']}", "sha": "a" * 40,
              "title": "pr_title.txt", "body": "pr_body.md", "labels": PR_1185["labels"], "public_api": False}]}
         self.addCleanup(self.tmp.cleanup)
-        for patch in (mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(self.tmp.name) / "tasks")}),
-                      mock.patch.object(swarms, "gh", side_effect=AssertionError("the publish path must not call swarms.gh")),
-                      # the rules watch hasn't moved: each upstream head is where the approval saw it
-                      mock.patch.object(swarms, "branch_head", return_value="d" * 40)):
-            patch.start()
-            self.addCleanup(patch.stop)
+        tasks = mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(self.tmp.name) / "tasks")})
+        tasks.start()
+        self.addCleanup(tasks.stop)
 
     def save(self):
         (self.task / "publish.json").write_text(json.dumps(self.manifest), encoding="utf-8")

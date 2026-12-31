@@ -484,9 +484,6 @@ class CouncilCli(Record):
 
     def setUp(self):
         super().setUp()
-        wire = patch.object(swarms, "gh", side_effect=AssertionError("the publish path must not call swarms.gh"))
-        wire.start()
-        self.addCleanup(wire.stop)
         self.hub = github.Memory(login=ME)
         nowhere = tempfile.TemporaryDirectory()  # a Tasks root that doesn't hold the task folder
         self.addCleanup(nowhere.cleanup)
