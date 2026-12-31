@@ -721,9 +721,9 @@ def status_facts(hub: github.GitHub, url: str, base_checks=None) -> StatusFacts:
         for num in code_prs_named(owner, record.get("body") or ""):
             try:
                 waits.append((num, hub.pr(owner.code.repo, num)))
-            except github.Absent:
-                continue  # an issue, such as the one the framework PR closes; nothing waits on it
             except GhError as e:
+                if "Could not resolve to a PullRequest" in str(e):
+                    continue  # an issue, such as the one the framework PR closes; nothing waits on it
                 waits.append((num, Failed(str(e))))
     gone = fetched(superseded, hub, repo, n, base) if record.get("deletions", 0) >= 3 and side else None
     return StatusFacts(url, record, now_utc(), inline, compared, since, on_base, tuple(waits), gone)

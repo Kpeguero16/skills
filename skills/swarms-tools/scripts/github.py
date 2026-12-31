@@ -672,7 +672,7 @@ class Memory(GitHub):
     def _find(self, repo: str, number) -> PR:
         found = self._prs.get((repo.lower(), int(number)))
         if not found:
-            raise Absent(f"{repo}#{number}: Not Found (HTTP 404)")
+            raise Absent(f"{repo}: Could not resolve to a PullRequest with the number of {number}.")  # gh's words
         return found
 
     def _number(self) -> int:
