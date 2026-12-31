@@ -117,6 +117,16 @@ class Install(unittest.TestCase):
         self.assertEqual(self.session(self.tmp), "")  # not a target: nothing printed
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), head)
 
+    def test_the_installer_reads_git_through_the_target_module_without_importing_it_as_target(self):
+        """The session hook imports target after update(), so it reads the file the fast-forward left."""
+        code = ("import sys, importlib.util as u; from pathlib import Path\n"
+                f"spec = u.spec_from_file_location('install', {str(self.clone / 'scripts/install.py')!r})\n"
+                "install = u.module_from_spec(spec); spec.loader.exec_module(install)\n"
+                f"print(install.state(Path({str(self.clone)!r}))['branch'], 'target' in sys.modules, "
+                "any(m in sys.modules for m in ('swarms', 'gitrun')))")
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(p.stdout.split(), ["main", "False", "False"], p.stderr)
+
     def test_a_dirty_or_diverged_clone_is_left_alone_and_reported(self):
         install.install(self.home, self.clone)
         (self.clone / "README.md").write_text("local edit\n", encoding="utf-8")

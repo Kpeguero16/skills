@@ -1,9 +1,11 @@
 """Unit tests for skills/swarms-tools/scripts/swarms.py. Offline: nothing here calls gh or git."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -317,7 +319,9 @@ class Checks(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(swarms, "gh", fake), mock.patch.object(swarms.time, "sleep") as sleep, contextlib.redirect_stdout(out):
             self.assertEqual(swarms.main(["ci", "7", "--wait"]), 0)
-        self.assertEqual(sleep.call_count, 1)
+        # time.sleep is replaced for the whole process, and subprocess polls a child that is slow to exit with
+        # sleeps of 0.05 seconds at most, so only the command's own wait is counted.
+        self.assertEqual(len([c for c in sleep.call_args_list if c.args[0] > 1]), 1)
         self.assertIn("RESULT clean", out.getvalue())
 
     def test_job_log_drops_the_escape_flag_on_a_gh_older_than_2_97(self):
@@ -1166,17 +1170,31 @@ class Environment(unittest.TestCase):
 
     def test_snapshot_replaces_an_old_one_and_clones_with_long_paths_on(self):
         """On Windows git's pack files are read-only, and a fresh clone doesn't inherit the main clone's core.longpaths."""
-        done = mock.Mock(returncode=0, stdout="abc1234\n", stderr="")
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms.subprocess, "run", return_value=done) as run:
-            pack = Path(tmp) / "snap" / "old.pack"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            seed = tmp / "seed"
+            seed.mkdir()
+            git(seed, "init", "-q")
+            git(seed, "commit", "-q", "--allow-empty", "-m", "first")
+            for side in FW.repos:  # github.com's repos, as bare repos on this disk
+                git(tmp, "clone", "-q", "--bare", seed, tmp / "github" / f"{side.repo}.git")
+            pack = tmp / "snap" / "old.pack"
             pack.parent.mkdir()
             (pack.parent / ".swarms-snapshot").write_text("", encoding="utf-8")
             pack.write_text("x", encoding="utf-8")
             pack.chmod(0o444)
-            swarms.main(["snapshot", "--dest", str(pack.parent)])
+            offline = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{(tmp / 'github').as_uri()}/.insteadOf",
+                       "GIT_CONFIG_VALUE_0": "https://github.com/"}
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, offline), contextlib.redirect_stdout(out):
+                swarms.main(["snapshot", "--dest", str(pack.parent), "--target", "framework"])
             self.assertFalse(pack.exists())
-        clones = [c.args[0] for c in run.call_args_list if "clone" in c.args[0]]
-        self.assertEqual([("core.longpaths=true" in c) for c in clones], [True, True])
+            head = git(seed, "rev-parse", "--short", "HEAD")
+            self.assertEqual(out.getvalue().splitlines(),
+                             [f"{side.repo} {head} {pack.parent / side.short}" for side in FW.repos])
+            for side in FW.repos:
+                self.assertEqual(git(pack.parent / side.short, "config", "core.longpaths"), "true")
+                self.assertEqual(git(pack.parent / side.short, "rev-list", "--count", "HEAD"), "1")
 
 
 class Secrets(unittest.TestCase):

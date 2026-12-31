@@ -212,18 +212,21 @@ def install(home: Path, clone: Path, dry: bool = False) -> list[str]:
 
 @functools.cache
 def target():
-    """The Target module, loaded by path the way the session hook loads this file, or the copy a caller such as
-    swarms.py has already imported. Its probe asks git a question quietly: the answer is "" when git fails."""
-    if "target" not in sys.modules:
-        spec = importlib.util.spec_from_file_location("target", ROOT / "skills/swarms-tools/scripts/target.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["target"] = module  # before it runs: its dataclasses look their module up there
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            del sys.modules["target"]
-            raise
-    return sys.modules["target"]
+    """The Target module, loaded by path the way the session hook loads this file. Its probe asks git a question
+    quietly: the answer is "" when git fails.
+
+    It's loaded under a name of the installer's own, not as `target`. update() runs before the session hook imports
+    target, and that import must read the file as the fast-forward left it."""
+    name = "install_target"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "skills/swarms-tools/scripts/target.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # before it runs: its dataclasses look their module up there
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[name]
+        raise
+    return module
 
 
 def fetch(clone: Path, wait: float) -> bool:

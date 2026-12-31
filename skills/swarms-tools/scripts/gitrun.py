@@ -14,7 +14,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
-LOCK_ERROR = re.compile(r"\.lock\b.*(?:File exists|exists)|Unable to create .*\.lock|cannot lock ref", re.I)
+# git's own words for a lock it couldn't take. Not any line that names a .lock file: "path 'swarms/rules.lock'
+# exists on disk, but not in <commit>" is a missing file, and waiting wouldn't bring it back.
+LOCK_ERROR = re.compile(r"Unable to create .*\.lock|\.lock'?: File exists|cannot lock ref", re.I)
 LOCK_WAIT = 2  # seconds before the one retry
 # The wait under a name of this file's own. A test that replaces time.sleep itself also replaces the sleep that
 # subprocess polls a child with, and counts thousands of calls on a slow exit.

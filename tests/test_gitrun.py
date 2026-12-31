@@ -82,6 +82,14 @@ class Git(unittest.TestCase):
             gitrun.git(self.repo, "rev-parse", "--verify", "gone", check=False)
         self.assertEqual(waits, [])
 
+    def test_a_missing_file_whose_name_ends_in_lock_is_not_a_lock_error(self):
+        (self.repo / "rules.lock").write_text("{}\n", encoding="utf-8")  # on disk, in no commit
+        waits = []
+        with mock.patch.object(gitrun, "sleep", waits.append):
+            p = gitrun.git(self.repo, "show", "HEAD:rules.lock", check=False)
+        self.assertIn("exists on disk, but not in", p.stderr)
+        self.assertEqual(waits, [])
+
     def test_the_check_before_runs_before_each_try_and_stops_the_command(self):
         self.lock.write_text("")
         looked = []
