@@ -8,9 +8,8 @@ view(): the record the standup's facts files hold, which is written as gh printe
 There is no instance at module level (docs/adr/0001-no-active-target.md): swarms.py's main() makes one `Gh`
 and passes it down as `hub`, beside the Target.
 
-The publish path, the PR facts that status, the standup, ci, competition, copies and models read, all of prune
-and what the Ledger sync reads are here so far, with what the rules watch, the picks and doctor will read. Those
-three still use swarms.py's own gh().
+Everything swarms.py and the scripts beside it ask of GitHub is here, down to doctor's gh --version: no other
+script starts gh.
 """
 from __future__ import annotations
 
@@ -54,7 +53,7 @@ def refuse_real_gh(program, args) -> None:
     """Raise when `program` is the real gh and the environment forbids it."""
     if os.environ.get(NO_REAL_GH) and tuple(program) == ("gh",):
         raise RealGhRefused(f"{NO_REAL_GH} is set, so gh {' '.join(map(str, args[:3]))} was not run; "
-                            "a test must give a github.Memory as the hub, or replace swarms.gh")
+                            "a test must give a github.Memory as the hub")
 
 
 # Failures worth one more try. Nov 4's status run died on a connection reset, and a

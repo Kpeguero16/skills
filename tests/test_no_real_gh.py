@@ -1,6 +1,7 @@
-"""No test reaches the real gh: `_load` sets a switch that both ways to gh obey, and a child process inherits it."""
+"""No test reaches the real gh: `_load` sets a switch that the one way to gh obeys, and a child process inherits it."""
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -35,11 +36,6 @@ class NoRealGh(unittest.TestCase):
         self.started.assert_not_called()
         self.assertFalse(list(Path(self.tmp.name).iterdir()))
 
-    def test_the_gh_function_of_the_families_not_moved_yet_is_refused_too(self):
-        with self.assertRaises(github.RealGhRefused):
-            swarms.gh("api", "user")
-        self.started.assert_not_called()
-
     def test_a_refusal_is_not_taken_for_githubs_answer(self):
         self.assertFalse(issubclass(github.RealGhRefused, github.GhError))
 
@@ -63,6 +59,30 @@ class ChildProcess(unittest.TestCase):
             run = subprocess.run([sys.executable, str(SCRIPT), *INIT, tmp], capture_output=True, text=True)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("RealGhRefused", run.stderr)
+
+
+class OneWayToGh(unittest.TestCase):
+    """github.Gh is the only code that starts gh, so the switch it obeys covers every script."""
+
+    def test_swarms_has_no_gh_function_of_its_own(self):
+        for name in ("gh", "gh_pages", "raw_file"):
+            self.assertFalse(hasattr(swarms, name), name)
+
+    def test_no_other_script_starts_gh(self):
+        """A command line that starts gh has the word "gh" as a string of its own, or begins a string with it
+        where a process is started. Only github.py may."""
+        scripts = sorted(SCRIPT.parent.glob("*.py"))
+        self.assertIn(SCRIPT, scripts)
+        for path in scripts:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            words = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value == "gh"]
+            started = [ast.unparse(call) for call in ast.walk(tree)
+                       if isinstance(call, ast.Call) and "subprocess" in ast.unparse(call.func)
+                       and re.search(r"""['"]gh[ '"]""", ast.unparse(call))]
+            if path.name == "github.py":
+                self.assertTrue(words, "the check finds nothing where gh is started")
+            else:
+                self.assertEqual((path.name, words, started), (path.name, [], []))
 
 
 class EveryTestFile(unittest.TestCase):

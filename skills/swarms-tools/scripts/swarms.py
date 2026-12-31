@@ -95,58 +95,9 @@ def venv_python(t: Target) -> Path:
 # ---------------------------------------------------------------- gh
 
 
-# The publish path, status, the standup, ci, competition, copies, models, prune and the Ledger sync reach GitHub
-# through github.py, as the `hub` main() passes down, and judge its named values. The one record that stays gh's
-# is hub.view()'s, which prs-today and checkout write to the standup's facts files as it is. gh(), gh_pages() and
-# raw_file() below serve what hasn't moved there yet: the rules watch, the picks and doctor.
-TRANSIENT = github.TRANSIENT
-
-
-def gh(*args, json_out: bool = True, timeout: int = 120, tries: int = 3, input: str | None = None):
-    """Run gh with a timeout and retries on network errors. Raises GhError otherwise."""
-    cmd = ["gh", *map(str, args)]
-    github.refuse_real_gh(("gh",), cmd[1:])
-    err = ""
-    for attempt in range(tries):
-        try:
-            p = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                input=input, timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            err = f"timed out after {timeout}s"
-        else:
-            if p.returncode == 0:
-                if not json_out:
-                    return p.stdout
-                return json.loads(p.stdout) if p.stdout.strip() else None
-            err = (p.stderr or p.stdout).strip()
-            if not TRANSIENT.search(err):
-                break
-        if attempt < tries - 1:
-            time.sleep(5 * 3**attempt)
-    shown = " ".join(cmd[:5]) + (" ..." if len(cmd) > 5 else "")
-    raise GhError(f"{shown}: {err[:500]}")
-
-
-def gh_pages(path: str) -> list:
-    """GET a paginated REST list and flatten the pages."""
-    pages = gh("api", "--paginate", "--slurp", path) or []
-    out: list = []
-    for page in pages:
-        out.extend(page if isinstance(page, list) else [page])
-    return out
-
-
-def raw_file(repo: str, path: str, ref: str) -> str | None:
-    """A file's text on a ref, or None when it doesn't exist there."""
-    try:
-        return gh("api", "-H", "Accept: application/vnd.github.raw+json",
-                  f"repos/{repo}/contents/{path}?ref={ref}", json_out=False)
-    except GhError as e:
-        if "404" in str(e) or "Not Found" in str(e):
-            return None
-        raise
+# Every command reaches GitHub through github.py, as the `hub` main() passes down, and judges its named values.
+# Nothing here starts gh. The one record that stays gh's is hub.view()'s, which prs-today and checkout write to
+# the standup's facts files as it is.
 
 
 # ---------------------------------------------------------------- dates
@@ -1270,12 +1221,10 @@ def parse_leads(ruff_json: str, tree: Path) -> dict[str, list[str]]:
     return {rule: [f"{rel}:{row} {msg}" for rel, row, msg in sorted(found)] for rule, found in hits.items()}
 
 
-def merged_prs(repo: str, days: int, fields: str = "number,title,author,mergedAt,files") -> list[dict]:
-    """Every PR merged into the repo in the last N days, anyone's, newest first, with its files unless fields drops them."""
+def merged_prs(hub: github.GitHub, repo: str, days: int) -> list[github.Merged]:
+    """Every PR merged into the repo in the last N days, anyone's, newest first, with its files."""
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
-    prs = gh("pr", "list", "--repo", repo, "--state", "merged", "--limit", "1000", "--search", f"merged:>={since}",
-             "--json", fields) or []
-    return sorted(prs, key=lambda p: p["mergedAt"], reverse=True)
+    return sorted(hub.merged_since(repo, since), key=lambda m: m.pr.merged, reverse=True)
 
 
 # ---------------------------------------------------------------- competition
@@ -2118,31 +2067,24 @@ def write_record(lines: list[str]) -> str | None:
 RULES_LOCK = SKILLS_DIR.parent / "swarms" / "rules.lock"
 
 
-def branch_head(repo: str, branch: str) -> str:
-    return gh("api", "-H", "Accept: application/vnd.github.sha", f"repos/{repo}/commits/{branch}", json_out=False).strip()
-
-
-def guidance_blobs(repo: str, ref: str, paths: list[str]) -> dict[str, tuple[str, str]]:
+def guidance_blobs(hub: github.GitHub, repo: str, ref: str, paths: list[str]) -> dict[str, tuple[str, str]]:
     """{lowercased path: (path, blob sha)} for the guidance files present at `ref`. GitHub reads template names in any case."""
-    tree = gh("api", f"repos/{repo}/git/trees/{ref}?recursive=1")
-    if tree.get("truncated"):
-        raise GhError(f"the tree of {repo} at {ref[:12]} is too big to list in one call")
     wanted = {p.lower() for p in paths}
-    return {e["path"].lower(): (e["path"], e["sha"]) for e in tree["tree"] if e["type"] == "blob" and e["path"].lower() in wanted}
+    return {path.lower(): (path, sha) for path, sha in hub.tree(repo, ref).items() if path.lower() in wanted}
 
 
-def guidance_diff(repo: str, paths: list[str], old: str, new: str) -> list[tuple[str, str]]:
+def guidance_diff(hub: github.GitHub, repo: str, paths: list[str], old: str, new: str) -> list[tuple[str, str]]:
     """(path, unified diff) for each guidance file that differs between two commits, in the profile's order."""
     if old == new:
         return []
-    before, after = guidance_blobs(repo, old, paths), guidance_blobs(repo, new, paths)
+    before, after = guidance_blobs(hub, repo, old, paths), guidance_blobs(hub, repo, new, paths)
     out = []
     for key in dict.fromkeys(p.lower() for p in paths):
         a, b = before.get(key), after.get(key)
         if (a and b and a[1] == b[1]) or not (a or b):
             continue
-        old_text = (raw_file(repo, a[0], old) or "") if a else ""
-        new_text = (raw_file(repo, b[0], new) or "") if b else ""
+        old_text = (hub.file(repo, a[0], old) or "") if a else ""
+        new_text = (hub.file(repo, b[0], new) or "") if b else ""
         diff = difflib.unified_diff(old_text.splitlines(), new_text.splitlines(),
                                     f"{repo}/{a[0]} @ {old[:12]}" if a else "/dev/null",
                                     f"{repo}/{b[0]} @ {new[:12]}" if b else "/dev/null", lineterm="")
@@ -2154,29 +2096,48 @@ def read_lock(path: Path = RULES_LOCK) -> dict[str, dict[str, str]]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-# Parses the lines rules_report prints, for publish approve. A repo that isn't in the lock ("lock none") doesn't match.
+# Parses the lines rules_lines prints, for publish approve. A repo that isn't in the lock ("lock none") doesn't match.
 RULES_LINE = re.compile(r"^rules \S+ (\S+/\S+): lock [0-9a-f]{12} -> \S+ ([0-9a-f]{40}),", re.M)
 
 
-def rules_report(name: str, lock: dict) -> tuple[list[str], dict[str, str]]:
-    """The `rules` lines for one target, and each of its repos' head commit."""
-    lines, heads = [], {}
+@dataclass(frozen=True)
+class Watched:
+    """One repo as the rules watch found it: the commit its base branch is at, the commit the Lock holds for
+    it, None when it isn't in the Lock, and each guidance file that changed between the two with its diff."""
+
+    repo: str
+    base: str
+    head: str
+    locked: str | None = None
+    changes: tuple[tuple[str, str], ...] = ()
+
+
+def rules_facts(hub: github.GitHub, name: str, lock: dict) -> list[Watched]:
+    """Fetch what the rules watch reports for one target: a Watched per repo, in the profile's order."""
+    found = []
     for block in TARGETS[name].repos:
         repo = block.repo
-        head = heads[repo] = branch_head(repo, block.base)
-        locked = lock.get(name, {}).get(repo)
-        if not locked:
-            lines.append(f"rules {name} {repo}: lock none -> {block.base} {head}, not in the lock; "
+        head, locked = hub.commit_sha(repo, block.base), lock.get(name, {}).get(repo)
+        changes = guidance_diff(hub, repo, list(block.guidance), locked, head) if locked else []
+        found.append(Watched(repo, block.base, head, locked, tuple(changes)))
+    return found
+
+
+def rules_lines(name: str, found: list[Watched]) -> list[str]:
+    """The `rules` lines for one target. It reads nothing."""
+    lines = []
+    for w in found:
+        if not w.locked:
+            lines.append(f"rules {name} {w.repo}: lock none -> {w.base} {w.head}, not in the lock; "
                          "review its guidance and add it to swarms/rules.lock")
             continue
-        changes = guidance_diff(repo, list(block.guidance), locked, head)
-        count = f"{len(changes)} guidance file{'s' * (len(changes) != 1)} changed" if changes else "no change"
-        lines.append(f"rules {name} {repo}: lock {locked[:12]} -> {block.base} {head}, {count}")
-        lines += [diff for _, diff in changes]
-    return lines, heads
+        count = f"{len(w.changes)} guidance file{'s' * (len(w.changes) != 1)} changed" if w.changes else "no change"
+        lines.append(f"rules {name} {w.repo}: lock {w.locked[:12]} -> {w.base} {w.head}, {count}")
+        lines += [diff for _, diff in w.changes]
+    return lines
 
 
-def lock_waits(root: Path, since: dt.date) -> list[str]:
+def lock_waits(hub: github.GitHub, root: Path, since: dt.date) -> list[str]:
     """How long each upstream guidance change waited for review: from its commit to the commit of `root`'s
     swarms/rules.lock that moved the lock past it, for each lock move since `since`."""
     lines = []
@@ -2194,14 +2155,13 @@ def lock_waits(root: Path, since: dt.date) -> list[str]:
                 if not old or old == new or not side:
                     continue
                 # The commits the move added, so a change merged after `old` counts whatever its commit date.
-                added = set(gh("api", "--paginate", f"repos/{repo}/compare/{old}...{new}?per_page=100",
-                               "--jq", ".commits[].sha", json_out=False).split())
+                added = set(hub.added_commits(repo, old, new))
                 for path in side.guidance:
-                    for c in gh("api", f"repos/{repo}/commits?sha={new}&path={path}&per_page=100") or []:
-                        if c["sha"] not in added:
+                    for c in hub.commits(repo, new, path=path, limit=100):
+                        if c.sha not in added:
                             continue
-                        at = dt.datetime.fromisoformat(c["commit"]["committer"]["date"].replace("Z", "+00:00"))
-                        lines.append(f"waited {repo} {c['sha'][:12]} {path}: committed {at.date()}, lock moved "
+                        at = dt.datetime.fromisoformat(c.committed.replace("Z", "+00:00"))
+                        lines.append(f"waited {repo} {c.sha[:12]} {path}: committed {at.date()}, lock moved "
                                      f"{moved_at.date()}, {(moved_at - at).total_seconds() / 86400:.1f} days")
     return lines
 
@@ -2613,30 +2573,43 @@ def issue_lines(t: Target, m: dict, texts: dict[str, str], recorded: int | None 
     return lines
 
 
-def upstream_checks(t: Target, task: Path, m: dict) -> list[str]:
-    """Upstream guidance is what it was when Khalil approved the text, so he approved it with the current rules in view."""
+def upstream_facts(hub: github.GitHub, m: dict) -> dict[str, tuple[str, ...] | Failed | None] | None:
+    """Fetch, for each repo whose guidance Khalil saw when he approved, the guidance files that changed since:
+    None for a repo in no profile, which has no guidance to read. None in all when there is no approval."""
     seen = text_gate.upstream(m)
     if seen is None:
+        return None
+    found: dict[str, tuple[str, ...] | Failed | None] = {}
+    for repo, sha in seen.items():
+        _, block = TARGETS.owning(repo)
+        try:
+            found[repo] = block and tuple(path for path, _ in guidance_diff(
+                hub, repo, list(block.guidance), sha, hub.commit_sha(repo, block.base)))
+        except GhError as e:
+            found[repo] = Failed(str(e))
+    return found
+
+
+def upstream_lines(t: Target, task: Path, found: dict[str, tuple[str, ...] | Failed | None] | None) -> list[str]:
+    """Upstream guidance is what it was when Khalil approved the text, so he approved it with the current rules
+    in view. It judges upstream_facts' answer and reads nothing."""
+    if found is None:
         return []
-    if not seen:  # approvals from before the rules watch, scheduled publishes included
+    if not found:  # approvals from before the rules watch, scheduled publishes included
         return [f"FAIL the approval doesn't record which upstream guidance Khalil saw. To approve again: run `python3 "
                 f"swarms.py rules --target {t.name}`, add its output to the end of {task / text_gate.GATE_QUESTION}, ask "
                 f"Khalil that question again, then run `python3 swarms.py publish approve {task} --question "
                 f"{task / text_gate.GATE_QUESTION} --answer <his reply, word for word>`"]
     lines = []
-    for repo, sha in seen.items():
-        _, block = TARGETS.owning(repo)
-        if not block:
+    for repo, changed in found.items():
+        if changed is None:
             lines.append(f"FAIL {repo} is in no profile, so its guidance can't be checked; approve again")
-            continue
-        try:
-            changed = [path for path, _ in guidance_diff(repo, list(block.guidance), sha, branch_head(repo, block.base))]
-        except GhError as e:
-            lines.append(f"FAIL could not read the upstream guidance of {repo}: {e}")
-            continue
-        lines.append(f"FAIL {repo} changed its guidance ({', '.join(changed)}) after Khalil approved the text; run `swarms.py rules "
-                     f"--target {t.name}`, ask the text gate question again with its output, and approve again"
-                     if changed else f"PASS {repo} guidance unchanged since the approval")
+        elif isinstance(changed, Failed):
+            lines.append(f"FAIL could not read the upstream guidance of {repo}: {changed.error}")
+        else:
+            lines.append(f"FAIL {repo} changed its guidance ({', '.join(changed)}) after Khalil approved the text; run `swarms.py rules "
+                         f"--target {t.name}`, ask the text gate question again with its output, and approve again"
+                         if changed else f"PASS {repo} guidance unchanged since the approval")
     return lines
 
 
@@ -2665,7 +2638,7 @@ class PublishFacts:
     """Everything the publish check judges, fetched once.
 
     `texts` is manifest_texts', `text_approved` when Khalil's approval was hashed, `changed` the approved files
-    that differ since, `upstream` the rules watch's lines, `permit` the Council record's answer, `issues` the
+    that differ since, `upstream` upstream_facts' answer, `permit` the Council record's answer, `issues` the
     issue check's facts (None under a legacy mark or a permit that failed), `docs` docs_facts' and `entries`
     an EntryFacts per PR id.
     """
@@ -2678,7 +2651,7 @@ class PublishFacts:
     entries: dict[str, EntryFacts]
     text_approved: dt.datetime | None = None
     changed: tuple[str, ...] = ()
-    upstream: tuple[str, ...] = ()
+    upstream: dict[str, tuple[str, ...] | Failed | None] | None = None
     issues: IssueFacts | Failed | None = None
     docs: dict[str, str | Failed] = dataclasses.field(default_factory=dict)
 
@@ -2718,7 +2691,7 @@ def publish_facts(hub: github.GitHub, t: Target, task: Path, m: dict) -> Publish
     login = fetched(hub.login)
     text_approved = text_gate.approved_at(task)
     changed = tuple(text_gate.changes(task, m)) if text_approved else ()
-    upstream = tuple(upstream_checks(t, task, m))
+    upstream = upstream_facts(hub, m)
     issues = None
     try:
         permit = direction_permit(hub, t, task, m)
@@ -2733,7 +2706,7 @@ def publish_facts(hub: github.GitHub, t: Target, task: Path, m: dict) -> Publish
                         issues, docs)
 
 
-def publish_lines(t: Target, m: dict, on: str | None, facts: PublishFacts) -> list[str]:
+def publish_lines(t: Target, task: Path, m: dict, on: str | None, facts: PublishFacts) -> list[str]:
     """Judge the facts: the publish check's PASS, FAIL, WARN and INFO lines, in order. It reads nothing."""
     lines: list[str] = []
     texts = facts.texts
@@ -2769,7 +2742,7 @@ def publish_lines(t: Target, m: dict, on: str | None, facts: PublishFacts) -> li
     if not text_gate.answered(m):  # only Khalil approves PR text; Sol's APPROVE is not an answer
         say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
                     "`publish approve --question <file> --answer <his reply>`")
-    lines += facts.upstream
+    lines += upstream_lines(t, task, facts.upstream)
     direction_approved = None
     if isinstance(facts.permit, Failed):
         say("FAIL", facts.permit.error.removeprefix("FAIL "))
@@ -2893,7 +2866,7 @@ def publish_lines(t: Target, m: dict, on: str | None, facts: PublishFacts) -> li
 
 def publish_checks(hub: github.GitHub, t: Target, task: Path, m: dict, on: str | None) -> list[str]:
     """The publish check: fetch the facts, then judge them."""
-    return publish_lines(t, m, on, publish_facts(hub, t, task, m))
+    return publish_lines(t, task, m, on, publish_facts(hub, t, task, m))
 
 
 def wait_for_label(hub: github.GitHub, t: Target, url: str, seconds: int) -> bool:
@@ -3527,108 +3500,123 @@ def cmd_leads(a):
 def cmd_merged(a):
     repo = a.t.repo_for(a.repo).repo
     types = {kind.upper() for kind in a.type or []}
-    prs = [p for p in merged_prs(repo, a.days) if not types or pr_type(p["title"]) in types]
+    prs = [m for m in merged_prs(a.hub, repo, a.days) if not types or pr_type(m.pr.title) in types]
     print(f"# {len(prs)} PRs merged into {repo} in the last {a.days} days, newest first; tests and examples left out of the files")
-    for p in prs:
-        paths = [f["path"] for f in p.get("files") or [] if not f["path"].startswith((f"{a.t.code.tests}/", f"{a.t.code.examples}/"))]
-        print(f"#{p['number']} {p['mergedAt'][:10]} {p['author']['login']} {p['title']}")
+    for m in prs:
+        paths = [path for path in m.files if not path.startswith((f"{a.t.code.tests}/", f"{a.t.code.examples}/"))]
+        print(f"#{m.pr.number} {m.pr.merged[:10]} {m.pr.author} {m.pr.title}")
         if paths:
             print(f"  {', '.join(paths[:6])}{' ...' if len(paths) > 6 else ''}")
 
 
-def unclaimed_issues(t: Target, hours: float, now: dt.datetime) -> list[dict]:
-    """Kye's issues in target t's code repo, opened in the hours before now, that no PR, open or closed,
-    named by then."""
-    repo, maintainer = t.code.repo, t.maintainer
-    since = now - dt.timedelta(hours=hours)
-    stamp = since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    issues = gh("issue", "list", "--repo", repo, "--author", maintainer, "--state", "all", "--limit", "200",
-                "--search", f"created:>={stamp}", "--json", "number,title,url,createdAt,closedAt") or []
-    prs = gh("pr", "list", "--repo", repo, "--state", "all", "--limit", "500", "--search", f"created:>={stamp}",
-             "--json", "number,title,body,createdAt") or []
-    named = set().union(*(issue_refs(p) for p in prs if parse_ts(p["createdAt"]) <= now))
+@dataclass(frozen=True)
+class Named:
+    """An issue with the open PRs that name it."""
+
+    issue: github.Issue
+    prs: tuple[github.PR, ...] = ()
+
+
+def issue_refs(pr: github.PR) -> set[int]:
+    """The issue numbers a PR's title or body names, as #N or an /issues/N link."""
+    return {int(n) for n in re.findall(r"(?:#|/issues/)(\d+)\b", f"{pr.title} {pr.body}")}
+
+
+def unclaimed(issues: list[github.Issue], prs: list[github.PR], now: dt.datetime) -> list[github.Issue]:
+    """The issues that were open at `now` and that no PR opened by then names, oldest first. It reads nothing."""
+    named = set().union(*(issue_refs(p) for p in prs if parse_ts(p.created) <= now))
     out = []
-    for issue in sorted(issues, key=lambda i: i["number"]):
-        closed = parse_ts(issue.get("closedAt"))
-        if parse_ts(issue["createdAt"]) > now or (closed and closed <= now):
+    for issue in sorted(issues, key=lambda i: i.number):
+        closed = parse_ts(issue.closed)
+        if parse_ts(issue.created) > now or (closed and closed <= now):
             continue
-        if issue["number"] not in named:
+        if issue.number not in named:
             out.append(issue)
     return out
 
 
-def issue_refs(pr: dict) -> set[int]:
-    """The issue numbers a PR's title or body names, as #N or an /issues/N link."""
-    text = f"{pr['title']} {pr.get('body') or ''}"
-    return {int(n) for n in re.findall(r"(?:#|/issues/)(\d+)\b", text)}
+def unclaimed_issues(hub: github.GitHub, t: Target, hours: float, now: dt.datetime) -> list[github.Issue]:
+    """Kye's issues in target t's code repo, opened in the hours before now, that no PR, open or closed,
+    named by then."""
+    repo = t.code.repo
+    stamp = (now - dt.timedelta(hours=hours)).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return unclaimed(hub.lean_issues(repo, author=t.maintainer, state="all", since=stamp, limit=200),
+                     hub.pr_texts(repo, state="all", since=stamp, limit=500), now)
 
 
 REGULAR_DAYS = 5  # merges on this many days in the last 30 make a daily contributor; outsiders had 3 at most in Nov 2026
 
 
-def regulars(t: Target, days: int = 30, min_days: int = REGULAR_DAYS) -> set[str]:
+def daily_contributors(merges: list[github.PR], min_days: int = REGULAR_DAYS) -> set[str]:
+    """The authors with merges on min_days separate days among `merges`. It reads nothing."""
+    merge_days: dict[str, set[str]] = collections.defaultdict(set)
+    for p in merges:
+        merge_days[p.author].add(p.merged[:10])
+    return {a for a, d in merge_days.items() if len(d) >= min_days}
+
+
+def regulars(hub: github.GitHub, t: Target, days: int = 30, min_days: int = REGULAR_DAYS) -> set[str]:
     """The daily contributors to t's code repo: authors with merges on min_days separate days in the last N days,
     plus Kye and me."""
-    merge_days: dict[str, set[str]] = collections.defaultdict(set)
-    for p in merged_prs(t.code.repo, days, "author,mergedAt"):
-        merge_days[p["author"]["login"]].add(p["mergedAt"][:10])
-    return {a for a, d in merge_days.items() if len(d) >= min_days} | {t.maintainer, USER}
+    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    return daily_contributors(hub.merge_authors(t.code.repo, since), min_days) | {t.maintainer, USER}
 
 
-def outside_claims(t: Target, now: dt.datetime, min_age: float, team: set[str]) -> list[dict]:
-    """Open, unassigned issues whose only open PRs are outside contributors' and min_age days old or more.
+def outside_claimed(t: Target, issues: list[github.Issue], open_prs: list[github.PR], merged: list[github.PR],
+                    now: dt.datetime, min_age: float, team: set[str]) -> list[Named]:
+    """Of the open `issues`, the unassigned ones whose only open PRs are outside contributors' and min_age days
+    old or more, Kye's first. It reads nothing.
 
     Kye rarely merges those: of the 112 outside PRs that waited 7 days unmerged from 2026-09-07 to
     2026-11-26, 8 merged later. An issue that a merged PR names, or a daily contributor's open one, is left out.
     """
-    repo = t.code.repo
-    issues = gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "500",
-                "--json", "number,title,url,author,createdAt,assignees") or []
-    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
-             "--json", "number,title,body,author,createdAt,additions,deletions") or []
-    merged = set().union(*map(issue_refs, gh("pr", "list", "--repo", repo, "--state", "merged", "--limit", "5000",
-                                             "--json", "number,title,body") or []))
-    by_issue: dict[int, list[dict]] = collections.defaultdict(list)
-    for p in prs:
+    done = set().union(*map(issue_refs, merged))
+    by_issue: dict[int, list[github.PR]] = collections.defaultdict(list)
+    for p in open_prs:
         for n in issue_refs(p):
             by_issue[n].append(p)
     out = []
     for issue in issues:
-        live = by_issue.get(issue["number"], [])
-        if issue["assignees"] or not live or issue["number"] in merged:
+        live = by_issue.get(issue.number, [])
+        if issue.assignees or not live or issue.number in done:
             continue
-        if all(p["author"]["login"] not in team and now - parse_ts(p["createdAt"]) >= dt.timedelta(days=min_age)
-               for p in live):
-            out.append({**issue, "prs": live})
-    return sorted(out, key=lambda i: (i["author"]["login"] != t.maintainer, -i["number"]))
+        if all(p.author not in team and now - parse_ts(p.created) >= dt.timedelta(days=min_age) for p in live):
+            out.append(Named(issue, tuple(live)))
+    return sorted(out, key=lambda n: (n.issue.author != t.maintainer, -n.issue.number))
 
 
-def open_kye_issues(t: Target) -> list[dict]:
+def outside_claims(hub: github.GitHub, t: Target, now: dt.datetime, min_age: float, team: set[str]) -> list[Named]:
+    """Open, unassigned issues of t's code repo whose only open PRs are outside contributors' and min_age days
+    old or more."""
+    repo = t.code.repo
+    return outside_claimed(t, hub.lean_issues(repo, state="open", limit=500), hub.pr_texts(repo, state="open", limit=1000),
+                           hub.pr_texts(repo, state="merged", limit=5000), now, min_age, team)
+
+
+def open_kye_issues(hub: github.GitHub, t: Target) -> list[Named]:
     """The maintainer's open, unassigned issues in a target's code repo, newest first, each with the open PRs naming it.
 
     Picks takes API leads from these first (spec #43, section 5). A PR naming an issue doesn't drop it,
     since the smaller PR tends to win; the lead weighs it.
     """
     repo = t.code.repo
-    issues = gh("issue", "list", "--repo", repo, "--author", t.maintainer, "--state", "open", "--limit", "200",
-                "--json", "number,title,url,createdAt,labels,assignees") or []
-    prs = gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "500",
-             "--json", "number,title,body,author,createdAt,additions,deletions") or []
-    out = [{**i, "prs": [p for p in prs if i["number"] in issue_refs(p)]} for i in issues if not i["assignees"]]
-    return sorted(out, key=lambda i: -i["number"])
+    issues = hub.lean_issues(repo, author=t.maintainer, state="open", limit=200)
+    prs = hub.pr_texts(repo, state="open", limit=500)
+    out = [Named(i, tuple(p for p in prs if i.number in issue_refs(p))) for i in issues if not i.assignees]
+    return sorted(out, key=lambda n: -n.issue.number)
 
 
 def cmd_kye_open(a):
     now = now_utc()
-    found = open_kye_issues(a.t)
+    found = open_kye_issues(a.hub, a.t)
     print(f"# {len(found)} open, unassigned issues by {a.t.maintainer} in {a.t.code.repo}, newest first")
-    for i in found:
-        labels = ", ".join(lab["name"] for lab in i["labels"])
-        print(f"#{i['number']} {(now - parse_ts(i['createdAt'])).days} days old  {i['title']}"
-              f"{f'  [{labels}]' if labels else ''}  <{i['url']}>")
-        for p in i["prs"]:
-            print(f"  named by #{p['number']} by {p['author']['login']}, opened {p['createdAt'][:10]} "
-                  f"(+{p['additions']}/-{p['deletions']})")
+    for n in found:
+        i, labels = n.issue, ", ".join(n.issue.labels)
+        print(f"#{i.number} {(now - parse_ts(i.created)).days} days old  {i.title}"
+              f"{f'  [{labels}]' if labels else ''}  <{i.url}>")
+        for p in n.prs:
+            print(f"  named by #{p.number} by {p.author}, opened {p.created[:10]} "
+                  f"(+{p.additions}/-{p.deletions})")
 
 
 def cmd_slots(a):
@@ -3649,26 +3637,27 @@ def cmd_kye_issues(a):
     now = parse_ts(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
         now = now.astimezone()
-    found = [(t.code.repo, i) for t in TARGETS.values() for i in unclaimed_issues(t, a.hours, now)]
+    found = [(t.code.repo, i) for t in TARGETS.values() for i in unclaimed_issues(a.hub, t, a.hours, now)]
     print(f"# {len(found)} of Kye's issues from the last {a.hours:g} hours that no PR names yet, "
           f"in {', '.join(t.code.repo for t in TARGETS.values())}")
     for repo, i in found:
-        age = (now - parse_ts(i["createdAt"])).total_seconds() / 3600
-        print(f"{repo}#{i['number']} {age:.1f} h old  {i['title']}  <{i['url']}>")
+        age = (now - parse_ts(i.created)).total_seconds() / 3600
+        print(f"{repo}#{i.number} {age:.1f} h old  {i.title}  <{i.url}>")
 
 
 def cmd_outside_claims(a):
     now = dt.datetime.now(dt.timezone.utc)
-    team = regulars(a.t)
-    found = outside_claims(a.t, now, a.days, team)
+    team = regulars(a.hub, a.t)
+    found = outside_claims(a.hub, a.t, now, a.days, team)
     print(f"# {len(found)} open issues whose only open PRs are outside contributors' and {a.days:g}+ days old, Kye's first")
     print(f"# Daily contributors: {', '.join(sorted(team))}")
-    for i in found:
-        print(f"#{i['number']} {(now - parse_ts(i['createdAt'])).days} days old, by {i['author']['login']}  "
-              f"{i['title']}  <{i['url']}>")
-        for p in i["prs"]:
-            print(f"  #{p['number']} by {p['author']['login']}, {(now - parse_ts(p['createdAt'])).days} days old "
-                  f"(+{p['additions']}/-{p['deletions']})")
+    for n in found:
+        i = n.issue
+        print(f"#{i.number} {(now - parse_ts(i.created)).days} days old, by {i.author}  "
+              f"{i.title}  <{i.url}>")
+        for p in n.prs:
+            print(f"  #{p.number} by {p.author}, {(now - parse_ts(p.created)).days} days old "
+                  f"(+{p.additions}/-{p.deletions})")
 
 
 def cmd_competition(a):
@@ -3677,7 +3666,7 @@ def cmd_competition(a):
     if not rows:
         print("none")
         return
-    team = regulars(a.t)
+    team = regulars(a.hub, a.t)
     for r in rows:
         same = {True: "removes the same lines", False: "doesn't remove these lines", None: "diff unread"}
         tail = f", {same[r['removes_same']]}" if "removes_same" in r else ""
@@ -3859,12 +3848,10 @@ def skills_clone_checks(home: Path) -> list[tuple[str, str]]:
     return out
 
 
-def gh_version_check() -> tuple[str, str]:
-    """gh's version, with a warning when it predates 2.97.0's escape-sequence fixes."""
-    try:
-        out = gh("--version", json_out=False)
-    except GhError as e:
-        return "FAIL", f"gh --version: {e}"
+def gh_version_check(out: str | Failed) -> tuple[str, str]:
+    """gh's version, from what gh --version printed, with a warning when it predates 2.97.0's escape-sequence fixes."""
+    if isinstance(out, Failed):
+        return "FAIL", f"gh --version: {out.error}"
     m = re.search(r"gh version (\d+)\.(\d+)\.(\d+)", out or "")
     if not m:
         return "WARN", f"gh version unknown: {(out or '').strip()[:80]!r}"
@@ -3875,6 +3862,39 @@ def gh_version_check() -> tuple[str, str]:
                     f"ci still reads job logs, without {ESCAPE_FLAG}. Update gh.")
 
 
+LOW_RATE_LIMIT = 200  # doctor warns when a budget has this many calls left or fewer
+
+
+@dataclass(frozen=True)
+class GhFacts:
+    """What doctor asks of gh: what gh --version printed, the signed-in account, and the calls left in each of
+    GitHub's budgets, None when the account couldn't be read and they were never asked for."""
+
+    version: str | Failed
+    login: str | Failed
+    limits: dict[str, int] | Failed | None = None
+
+
+def gh_facts(hub: github.GitHub) -> GhFacts:
+    """Fetch doctor's facts about gh."""
+    version, login = fetched(hub.version), fetched(hub.login)
+    return GhFacts(version, login, None if isinstance(login, Failed) else fetched(hub.rate_limits))
+
+
+def gh_lines(facts: GhFacts) -> list[tuple[str, str]]:
+    """Doctor's verdicts on gh, each a status and its text. It reads nothing."""
+    lines = [gh_version_check(facts.version)]
+    if isinstance(facts.login, Failed):
+        return [*lines, ("FAIL", f"gh: {facts.login.error}")]
+    lines.append(("PASS" if facts.login == USER else "FAIL", f"gh logged in as {facts.login}"))
+    if isinstance(facts.limits, Failed):
+        return [*lines, ("FAIL", f"gh: {facts.limits.error}")]
+    for name in ("core", "graphql"):
+        left = facts.limits[name]
+        lines.append(("PASS" if left > LOW_RATE_LIMIT else "WARN", f"gh {name} rate limit: {left} left"))
+    return lines
+
+
 def cmd_doctor(a):
     fails = 0
 
@@ -3883,16 +3903,8 @@ def cmd_doctor(a):
         fails += status == "FAIL"
         print(f"{status} {text}")
 
-    say(*gh_version_check())
-    try:
-        login = gh("api", "user", "--jq", ".login", json_out=False).strip()
-        say("PASS" if login == USER else "FAIL", f"gh logged in as {login}")
-        limits = gh("api", "rate_limit")["resources"]
-        for name in ("core", "graphql"):
-            left = limits[name]["remaining"]
-            say("PASS" if left > 200 else "WARN", f"gh {name} rate limit: {left} left")
-    except GhError as e:
-        say("FAIL", f"gh: {e}")
+    for status, text in gh_lines(gh_facts(a.hub)):
+        say(status, text)
     for t in TARGETS.values():  # every target, whichever one the command names
         for side in t.repos:
             repo, clone = side.repo, side.clone()
@@ -4035,15 +4047,15 @@ def cmd_rules(a):
                          "is a PR: run `swarms.py rules --update` in a worktree of the skills repo, commit the lock "
                          "there and open a PR")
     if a.days is not None:
-        print("\n".join(lock_waits(SKILLS_DIR.parent, dt.date.today() - dt.timedelta(days=a.days)))
+        print("\n".join(lock_waits(a.hub, SKILLS_DIR.parent, dt.date.today() - dt.timedelta(days=a.days)))
               or f"no guidance change reached the lock in the last {a.days} days")
         return 0
     lock = read_lock(path)
     for name in [a.t.name] if a.target_given else list(TARGETS):
-        lines, heads = rules_report(name, lock)
-        print("\n".join(lines), flush=True)
+        found = rules_facts(a.hub, name, lock)
+        print("\n".join(rules_lines(name, found)), flush=True)
         if a.update:
-            lock[name] = heads
+            lock[name] = {w.repo: w.head for w in found}
     if a.update:
         path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"moved the lock in {path} to the heads above; open a PR to the skills repo with it")

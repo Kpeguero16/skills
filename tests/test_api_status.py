@@ -1,5 +1,5 @@
 """The status, ledger and doctor commands cover every target. Offline: the status and the ledger read a
-github.Memory, and gh is faked for doctor, which hasn't moved to one."""
+github.Memory, and so does doctor."""
 from __future__ import annotations
 
 import dataclasses
@@ -152,9 +152,17 @@ class Mix(unittest.TestCase):
 
 
 class Doctor(unittest.TestCase):
+    def hub(self, **stated):
+        return github.Memory(**{"version": "gh version 2.108.0 (2026-12-16)\n", "login": swarms.USER,
+                                "limits": {"core": 999, "graphql": 999}, **stated})
+
+    def doctor(self, hub, env, skills):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(swarms, "SKILLS_DIR", skills), redirect_stdout(out):
+            code = swarms.main(["doctor", "--target", "framework"], hub=hub)
+        return code, out.getvalue().splitlines()
+
     def test_doctor_checks_every_targets_clones(self):
-        fake = lambda *args, **kwargs: {"resources": {"core": {"remaining": 999}, "graphql": {"remaining": 999}}} \
-            if args[:2] == ("api", "rate_limit") else swarms.USER
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             subprocess.run(["git", "init", "-q", str(t / "docs")], check=True)  # the API docs clone's only remote is
@@ -162,26 +170,45 @@ class Doctor(unittest.TestCase):
                             "https://github.com/The-Swarm-Corporation/swarms-api-docs.git"], check=True)
             env = {"SWARMS_TASKS": tmp, "SWARMS_REPO": str(t / "no"), "SWARMS_DOCS_REPO": str(t / "no"),
                    "SWARMS_API_REPO": str(t / "no"), "SWARMS_API_DOCS_REPO": str(t / "docs")}
-            out = io.StringIO()
-            with mock.patch.dict(os.environ, env), mock.patch.object(swarms, "gh", fake), \
-                    mock.patch.object(swarms, "SKILLS_DIR", t / "skills"), redirect_stdout(out):
-                swarms.main(["doctor", "--target", "framework"])
-        lines = out.getvalue().splitlines()
+            _, lines = self.doctor(self.hub(), env, t / "skills")
+        self.assertEqual(lines[:4], ["PASS gh 2.108.0", f"PASS gh logged in as {swarms.USER}",
+                                     "PASS gh core rate limit: 999 left", "PASS gh graphql rate limit: 999 left"])
         self.assertIn(f"FAIL {API}: no clone at {t / 'no'} (set SWARMS_API_REPO)", lines)
         self.assertIn(f"PASS The-Swarm-Corporation/swarms-api-docs: clone {t / 'docs'}, remotes "
                       "origin=https://github.com/The-Swarm-Corporation/swarms-api-docs.git", lines)
 
     def test_doctor_fails_a_missing_docs_clone_of_every_target(self):
-        fake = lambda *args, **kwargs: {"resources": {"core": {"remaining": 999}, "graphql": {"remaining": 999}}} \
-            if args[:2] == ("api", "rate_limit") else swarms.USER
         with tempfile.TemporaryDirectory() as tmp:
             no = str(Path(tmp) / "no")
             env = {"SWARMS_TASKS": tmp, "SWARMS_REPO": no, "SWARMS_DOCS_REPO": no, "SWARMS_API_REPO": no,
                    "SWARMS_API_DOCS_REPO": no}
-            out = io.StringIO()
-            with mock.patch.dict(os.environ, env), mock.patch.object(swarms, "gh", fake), \
-                    mock.patch.object(swarms, "SKILLS_DIR", Path(tmp) / "skills"), redirect_stdout(out):
-                swarms.main(["doctor", "--target", "framework"])
-        lines = out.getvalue().splitlines()
+            _, lines = self.doctor(self.hub(), env, Path(tmp) / "skills")
         self.assertIn(f"FAIL The-Swarm-Corporation/swarms-framework-docs: no clone at {no} (set SWARMS_DOCS_REPO)", lines)
         self.assertIn(f"FAIL The-Swarm-Corporation/swarms-api-docs: no clone at {no} (set SWARMS_API_DOCS_REPO)", lines)
+
+    def test_doctor_reports_gh_and_goes_on_to_the_clones_when_gh_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            no = str(Path(tmp) / "no")
+            env = {"SWARMS_TASKS": tmp, "SWARMS_REPO": no, "SWARMS_DOCS_REPO": no, "SWARMS_API_REPO": no,
+                   "SWARMS_API_DOCS_REPO": no}
+            hub = self.hub(version="gh version 2.96.0 (2026-07-02)\n", login="someone", limits={"core": 200, "graphql": 201})
+            hub.fail("version", None, "gh --version: not found")
+            hub.fail("login", None, "gh api user --jq .login: HTTP 401", times=1)
+            code, down = self.doctor(hub, env, Path(tmp) / "skills")
+            _, lines = self.doctor(hub, env, Path(tmp) / "skills")
+        # gh's version failed on its own line, and a login that fails ends gh's lines: the limits weren't asked for
+        self.assertEqual((code, down[:3]), (1, ["FAIL gh --version: gh --version: not found",
+                                               "FAIL gh: gh api user --jq .login: HTTP 401", f"FAIL {API}: no clone at {no} (set SWARMS_API_REPO)"]))
+        self.assertEqual(lines[0][:17], "WARN gh 2.96.0 is")
+        self.assertEqual(lines[1:4], ["FAIL gh logged in as someone", "WARN gh core rate limit: 200 left",
+                                      "PASS gh graphql rate limit: 201 left"])
+
+    def test_doctor_says_so_when_the_rate_limits_cant_be_read(self):
+        facts = swarms.gh_facts(self.hub())
+        self.assertEqual(facts, swarms.GhFacts("gh version 2.108.0 (2026-12-16)\n", swarms.USER, {"core": 999, "graphql": 999}))
+        down = github.Memory(version="gh version 2.108.0\n")  # no login and no limits stated
+        down.fail("login", None, "HTTP 401")
+        self.assertEqual(swarms.gh_facts(down), swarms.GhFacts("gh version 2.108.0\n", swarms.Failed("HTTP 401"), None))
+        failed = dataclasses.replace(facts, limits=swarms.Failed("gh api rate_limit: HTTP 502"))
+        self.assertEqual(swarms.gh_lines(failed)[1:], [("PASS", f"gh logged in as {swarms.USER}"),
+                                                       ("FAIL", "gh: gh api rate_limit: HTTP 502")])
