@@ -440,11 +440,11 @@ class Machines(unittest.TestCase):
                          [("api pick", "api"), ("fw pick", "framework")])
 
     def test_ledger_sync_reads_github_and_pushes_this_machines_file_with_target_and_stamp(self):
-        pr = {"number": 5, "title": "[FIX][a][Fix it]", "state": "OPEN", "createdAt": "2026-12-01T10:00:00Z",
-              "mergedAt": None, "closedAt": None, "additions": 2, "deletions": 1, "reviewDecision": "", "body": ""}
-        fake = lambda *args, **kw: [pr] if "--author" in args and SWARMS in args else []  # noqa: E731
-        with self.on("mac"), mock.patch.object(swarms, "gh", fake), mock.patch("sys.stdout", io.StringIO()) as out:
-            self.assertEqual(swarms.main(["ledger", "sync", "--since", "2026-12-01"]), 0)
+        hub = swarms.github.Memory(prs=[swarms.github.PR(
+            repo=SWARMS, number=5, title="[FIX][a][Fix it]", author=swarms.USER, created="2026-12-01T10:00:00Z",
+            additions=2, deletions=1)])
+        with self.on("mac"), mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(swarms.main(["ledger", "sync", "--since", "2026-12-01"], hub=hub), 0)
         self.assertEqual(out.getvalue().strip(), f"{self.base / 'mac' / 'ledger' / 'mac.tsv'}: 1 rows added, 0 updated")
         row, = self.pushed()
         self.assertEqual((row["pr"], row["type"], row["lines"], row["state"], row["target"], bool(row["updated"])),

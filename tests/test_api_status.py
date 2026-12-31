@@ -1,5 +1,5 @@
-"""The status, ledger and doctor commands cover every target. Offline: the status reads a github.Memory, and gh
-is faked for the ledger and doctor, which haven't moved to one."""
+"""The status, ledger and doctor commands cover every target. Offline: the status and the ledger read a
+github.Memory, and gh is faked for doctor, which hasn't moved to one."""
 from __future__ import annotations
 
 import dataclasses
@@ -122,21 +122,17 @@ class ApiStatus(unittest.TestCase):
 
 class ApiLedger(unittest.TestCase):
     def test_sync_records_api_merges_closes_and_kyes_reason(self):
-        def pr(n, state, merged=None, closed=None):
-            return {"number": n, "title": f"[BUGF][a][Fix {n}]", "state": state, "createdAt": "2026-12-01T10:00:00Z",
-                    "mergedAt": merged, "closedAt": closed, "additions": 2, "deletions": 1, "reviewDecision": "", "body": ""}
+        def pr(n, state, **when):
+            return github.PR(repo=API, number=n, title=f"[BUGF][a][Fix {n}]", state=state, author=swarms.USER,
+                             created="2026-12-01T10:00:00Z", additions=2, deletions=1, **when)
 
-        def fake(*args, **kwargs):
-            if args[:2] == ("pr", "view"):
-                return {"comments": [{"author": {"login": "kyegomez"}, "createdAt": NOW, "body": "billing does this"}]}
-            if "--author" in args and API in args:
-                return [pr(1, "MERGED", merged="2026-12-01T12:00:00Z"), pr(2, "CLOSED", closed="2026-12-02T12:00:00Z")]
-            return []
-
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(swarms, "gh", fake), redirect_stdout(io.StringIO()):
+        said = github.Activity(comments=(github.Comment("kyegomez", NOW, "billing does this"),))
+        hub = github.Memory(prs=[pr(1, "MERGED", merged="2026-12-01T12:00:00Z"), pr(2, "CLOSED", closed="2026-12-02T12:00:00Z")],
+                            activities={(API, 1): said, (API, 2): said})
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
             path = Path(tmp) / "outcomes.tsv"
             swarms.ledger.add_pick(swarms.TARGETS["framework"], "x", pr="kyegomez/swarms#5", listed="2026-12-01", file=path)
-            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path)]), 0)
+            self.assertEqual(swarms.main(["ledger", "sync", "--ledger", str(path)], hub=hub), 0)
             rows = {r["pr"]: r for r in swarms.ledger.rows(path)}
         self.assertEqual([(rows[f"{API}#{n}"]["state"], rows[f"{API}#{n}"]["hours"], rows[f"{API}#{n}"]["reason"])
                           for n in (1, 2)], [("merged", "2.0", ""), ("closed", "", "billing does this")])
