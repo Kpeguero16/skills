@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from _load import ROOT, swarms
+from _repos import MainClone, git
 
 FW = swarms.TARGETS["framework"]
 # What the compare call returns for the one commit a fixture's branch holds.
@@ -99,9 +100,16 @@ class Titles(unittest.TestCase):
         self.assertEqual(swarms.copy_findings(added, base, prs), [
             "_require_unique is added in swarms/structs/a.py, and the base already defines it in swarms/structs/b.py",
             "run is added in swarms/structs/a.py, and my open PR #7 adds it in swarms/structs/c.py"])
-        grep = "up/master:swarms/structs/b.py:    def _require_unique(self) -> None:\nup/master:swarms/x.md:def run("
-        with mock.patch.object(swarms, "git", lambda *args, **kwargs: grep if args[1] == "grep" else ""):
-            self.assertEqual(swarms.defs_on_base(FW, Path("."), "up/master", ["run"]), {"_require_unique": {"swarms/structs/b.py"}})
+        with tempfile.TemporaryDirectory() as tmp:
+            c = MainClone(Path(tmp), FW.code.repo, "master", {
+                "swarms/structs/b.py": "class B:\n    def _require_unique(self) -> None:\n        pass\n",
+                "swarms/x.md": "def run(\n", "tests/test_b.py": "def run():\n    pass\n"})
+            git(c.path, "fetch", "-q", "upstream")
+            self.assertEqual(swarms.defs_on_base(FW, c.path, "upstream/master", ["_require_unique", "run"]),
+                             {"_require_unique": {"swarms/structs/b.py"}})  # only Python under the source folder
+            with self.assertRaises(SystemExit) as stop:
+                swarms.defs_on_base(FW, c.path, "upstream/gone", ["run"])
+            self.assertIn("FAIL git rev-parse --verify upstream/gone^{commit} in", str(stop.exception))
 
 
 class Style(unittest.TestCase):
@@ -981,9 +989,8 @@ class PublishFlow(unittest.TestCase):
     def test_checks_fail_a_pr_that_adds_a_copy(self):
         self.approve()
         diff = "diff --git a/swarms/a.py b/swarms/a.py\n@@ -0,0 +1 @@\n+def _helper():\n"
-        grep = "upstream/master:swarms/b.py:def _helper():"
-        with mock.patch.object(swarms, "git", lambda *args, **kwargs: grep if args[1] == "grep" else ""), \
-                mock.patch.object(swarms, "upstream_remote", lambda clone, repo: "upstream"):
+        c = MainClone(Path(self.tmp.name), FW.code.repo, "master", {"swarms/b.py": "def _helper():\n    pass\n"})
+        with mock.patch.dict(os.environ, {FW.code.clone_env: str(c.path)}):
             fails = [line for line in self.checks(diff=diff) if line.startswith("FAIL")]
         self.assertTrue(any("_helper is added in swarms/a.py, and the base already defines it in swarms/b.py" in f for f in fails), fails)
 
@@ -1133,28 +1140,29 @@ class Environment(unittest.TestCase):
 
     def test_checkout_runs_only_fetch_and_worktree_in_the_main_clone(self):
         """AGENTS.md: other sessions share the main clones, so only fetch and worktree run there."""
-        calls = []
+        calls, real = [], swarms.git
 
-        def fake_git(path, *args, check=True):
-            calls.append((Path(path), args))
-            return {"merge-base": "b" * 40, "rev-parse": "c" * 40}.get(args[0], "")
+        def watched(where, *args, **kwargs):  # the real git, with each call noted
+            calls.append((Path(where), args))
+            return real(where, *args, **kwargs)
 
         with tempfile.TemporaryDirectory() as tmp:
-            clone, run = Path(tmp) / "clone", Path(tmp) / "run"
+            c = MainClone(Path(tmp).resolve(), FW.code.repo, "master")
+            forked_at = git(c.up, "rev-parse", "master")
+            head = c.pr(12)
+            tip = c.advance()
+            run = Path(tmp).resolve() / "run"
             run.mkdir()
-            (run / "swarms-12.json").write_text('{"baseRefName": "master", "headRefOid": "' + "a" * 40 + '"}',
+            (run / "swarms-12.json").write_text(json.dumps({"baseRefName": "master", "headRefOid": head}),
                                                 encoding="utf-8")
-            os.environ["SWARMS_REPO"] = str(clone)
-            try:
-                with mock.patch.object(swarms, "git", fake_git), \
-                        mock.patch.object(swarms, "upstream_remote", lambda c, r: "upstream"):
-                    made = swarms.checkout(run, [(FW.code.repo, "pr:12"), (FW.code.repo, "master")])
-            finally:
-                del os.environ["SWARMS_REPO"]
-        in_clone = {args[0] for path, args in calls if path == clone}
+            with mock.patch.dict(os.environ, {"SWARMS_REPO": str(c.path)}), mock.patch.object(swarms, "git", watched):
+                made = swarms.checkout(run, [(FW.code.repo, "pr:12"), (FW.code.repo, "master")])
+            in_clone = {args[0] for path, args in calls if path == c.path}
+            self.assertEqual(git(c.path, "status", "--porcelain"), "")
+            self.assertEqual(git(c.path, "symbolic-ref", "--short", "HEAD"), "master")
         self.assertEqual(in_clone, {"fetch", "worktree"})
-        self.assertEqual([m["head_sha"] for m in made], ["a" * 40, "c" * 40])
-        self.assertEqual(made[0]["base_sha"], "b" * 40)
+        self.assertEqual([m["head_sha"] for m in made], [head, tip])
+        self.assertEqual(made[0]["base_sha"], forked_at)
 
     def test_snapshot_replaces_an_old_one_and_clones_with_long_paths_on(self):
         """On Windows git's pack files are read-only, and a fresh clone doesn't inherit the main clone's core.longpaths."""

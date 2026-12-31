@@ -126,15 +126,17 @@ class Targets(dict):
             for side in t.repos:
                 if any(repo_of(url) == f"{FORK_OWNER}/{side.short}".lower() for url in urls):
                     return t, side
-        top = _git(where, "rev-parse", "--show-toplevel")
+        top = probe(where, "rev-parse", "--show-toplevel")
         for t in self.values() if top else ():
             if t.code.marker and (Path(top) / t.code.marker).exists():
                 return t, t.code
         return None, None
 
 
-def _git(where: Path, *args: str) -> str:
-    """git's output in `where`, or "" when it fails or `where` isn't in a git tree."""
+def probe(where: Path, *args: str) -> str:
+    """git's output in `where`, or "" when it fails, takes longer than 10 seconds or `where` isn't in a git
+    tree. The quiet way to ask git a question, for the hooks and the installer as well as this file: it never
+    raises and never retries. A swarms.py command runs git through gitrun.py instead."""
     try:
         p = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=10)
@@ -147,7 +149,7 @@ def remotes(where: Path) -> list[tuple[str, str]]:
     """(name, URL) for the fetch and push URL of every remote of the git tree holding `where`, as git resolves
     them, each pair once."""
     pairs = []
-    for line in _git(where, "remote", "-v").splitlines():  # "<name>\t<url> (fetch)"; a local path may hold spaces
+    for line in probe(where, "remote", "-v").splitlines():  # "<name>\t<url> (fetch)"; a local path may hold spaces
         name, _, url = line.partition("\t")
         pairs.append((name, re.sub(r" \((fetch|push)\)( \[[^]]*\])?$", "", url)))  # a partial clone adds " [blob:none]"
     return list(dict.fromkeys(p for p in pairs if p[1]))

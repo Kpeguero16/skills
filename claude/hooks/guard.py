@@ -67,20 +67,20 @@ class NoTargets(dict):
 
 
 def load_targets():
-    """Every Target, the function that lists a tree's remotes, and an error when either can't be loaded.
-    A broken clone never blocks every command: the guard falls back to checking git stash only."""
+    """Every Target, the functions that list a tree's remotes and ask git a quiet question, and an error when they
+    can't be loaded. A broken clone never blocks every command: the guard falls back to checking git stash only."""
     try:
         if str(SCRIPTS) not in sys.path:
             sys.path.insert(0, str(SCRIPTS))
         import target
-        return target.load(), target.remotes, ""
+        return target.load(), target.remotes, target.probe, ""
     except Exception as e:
-        return NoTargets(), (lambda where: []), (
+        return NoTargets(), (lambda where: []), (lambda where, *args: ""), (
             f"guard.py can't read the targets ({type(e).__name__}: {e}), so it checks only git stash. It reads "
             f"swarms/profiles/ through {SCRIPTS / 'target.py'}; install the hooks as links to the skills clone, not copies.")
 
 
-TARGETS, remotes, PROFILE_ERROR = load_targets()
+TARGETS, remotes, probe, PROFILE_ERROR = load_targets()
 MAKES_COMMITS = {"commit", "rebase", "cherry-pick", "merge", "am", "revert", "pull", "push"}
 CHANGES_FILES = {"apply", "rm", "mv"}  # git that edits the tree without a commit
 WORK_TOOLS = {"Edit", "Write", "NotebookEdit"}
@@ -238,14 +238,6 @@ def git_parts(words: list[str], cwd: Path) -> tuple[Path, str, list[str]]:
     return cwd, (words[i] if i < len(words) else ""), words[i + 1:]
 
 
-def run_git(cwd: Path, *args: str) -> str:
-    try:
-        p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return p.stdout.strip() if p.returncode == 0 else ""
-
-
 def any_repo(spelling: str) -> bool:
     """Whether a URL, remote, path or OWNER/REPO names a code or docs repo of any target."""
     return TARGETS.owning(spelling)[0] is not None
@@ -257,7 +249,7 @@ def has_target_remote(cwd: Path) -> bool:
 
 def is_main_clone(cwd: Path) -> bool:
     """A target clone's main working tree, as opposed to a linked worktree."""
-    dirs = run_git(cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").splitlines()
+    dirs = probe(cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").splitlines()
     return len(dirs) == 2 and Path(dirs[0]) == Path(dirs[1]) and has_target_remote(cwd)
 
 
@@ -343,12 +335,12 @@ def push_refs(where: Path, rest: list[str]) -> tuple[str, list[tuple[str, str]],
     args = [a for i, a in enumerate(rest) if not a.startswith("-") and (i == 0 or rest[i - 1] not in PUSH_VALUE_FLAGS)]
     remote = args[0] if args else ""
     specs = args[1:]
-    current = run_git(where, "symbolic-ref", "--short", "-q", "HEAD")
+    current = probe(where, "symbolic-ref", "--short", "-q", "HEAD")
     if not specs:  # the current branch's push destination, as `remote/branch`
-        push_remote, _, dest = run_git(where, "rev-parse", "--abbrev-ref", "@{push}").partition("/")
+        push_remote, _, dest = probe(where, "rev-parse", "--abbrev-ref", "@{push}").partition("/")
         remote = remote or push_remote or "origin"
         specs = [f"HEAD:{dest if dest and push_remote == remote else current}"]
-    url = remote if re.search(r"[/:]", remote) else run_git(where, "remote", "get-url", "--push", remote)
+    url = remote if re.search(r"[/:]", remote) else probe(where, "remote", "get-url", "--push", remote)
     delete, refs = any(a in ("--delete", "-d") for a in rest), []
     for spec in specs:
         source, colon, dest = spec.lstrip("+").partition(":")
@@ -381,7 +373,7 @@ def is_push(words: list[str], cwd: Path) -> bool:
 
 def push_gate(cwd: Path, name: str) -> str:
     """Run test-budget and style on a target worktree's commits; return the failures, or ''."""
-    top = run_git(cwd, "rev-parse", "--show-toplevel") or str(cwd)
+    top = probe(cwd, "rev-parse", "--show-toplevel") or str(cwd)
     failed = []
     for check in ("test-budget", "style"):
         p = subprocess.run([sys.executable, str(SWARMS_TOOLS), check, "--tree", top, "--target", name],
@@ -403,7 +395,7 @@ def model_gate(where: Path, t: target.Target, rest: list[str], event: dict) -> s
     from target import repo_of
     if any(a in ("--all", "--mirror", "--branches") for a in rest):
         return "Push one named branch, so the check of its commits' models sees what goes out."
-    top = Path(run_git(where, "rev-parse", "--show-toplevel") or where)
+    top = Path(probe(where, "rev-parse", "--show-toplevel") or where)
     url, refs, _ = push_refs(where, rest)
     sent = [(source, dest) for source, dest in refs if source]
     if not sent:
@@ -482,7 +474,7 @@ def in_tree(raw: str, where: Path, tree: Path) -> bool:
 @functools.lru_cache(maxsize=None)
 def shared_git_dir(where: Path) -> str:
     """The .git folder a clone and its worktrees share, or "" outside a git tree."""
-    return run_git(where, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return probe(where, "rev-parse", "--path-format=absolute", "--git-common-dir")
 
 
 def changes_tree(words: list[str], where: Path, tree: Path, command: str) -> bool:
@@ -585,7 +577,7 @@ def python_problem(words: list[str], exe: str, command: str, assigned: dict[str,
     if Path(script).name == "swarms.py" or what in ("$T", "${T}"):
         return False
     path = local_path(cwd, script)
-    top = run_git(path.parent, "rev-parse", "--show-toplevel")
+    top = probe(path.parent, "rev-parse", "--show-toplevel")
     if top and code_tree(path.parent) is tree:
         return True  # a script of the tree's own, such as api/api.py, runs its code even without importing it
     try:  # a script elsewhere that can be read and doesn't import the package is fine

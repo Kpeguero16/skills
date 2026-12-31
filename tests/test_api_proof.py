@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from _load import swarms
+from _repos import MainClone, git
 
 API = swarms.TARGETS["api"]
 
@@ -98,33 +100,36 @@ class ApiRun(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("tests add 22 non-blank lines; the budget is 21", out)
 
+    def checkout_pr_7(self, c: MainClone, head: str) -> dict:
+        run = self.tmp / "run"
+        run.mkdir()
+        (run / "swarms-api-7.json").write_text(json.dumps({"baseRefName": "main", "headRefOid": head}))
+        with mock.patch.dict(os.environ, {API.code.clone_env: str(c.path)}):
+            return swarms.checkout(run, [(API.code.repo, "pr:7")])[0]
+
     def test_checkout_makes_head_and_base_trees_for_an_api_pr(self):
-        calls = []
-
-        def fake_git(path, *args, check=True):
-            calls.append(args)
-            return "b" * 40 if args[0] == "merge-base" else ""
-
-        (self.tmp / "swarms-api-7.json").write_text('{"baseRefName": "main", "headRefOid": "' + "a" * 40 + '"}')
-        with mock.patch.object(swarms, "git", fake_git), mock.patch.object(swarms, "upstream_remote", lambda c, r: "up"):
-            made = swarms.checkout(self.tmp, [(API.code.repo, "pr:7")])
-        self.assertIn("+refs/heads/main:refs/remotes/up/main", calls[0])
-        self.assertEqual((Path(made[0]["head"]).name, Path(made[0]["base"]).name), ("wt-swarms-api-7", "base-swarms-api-7"))
+        c = MainClone(self.tmp, API.code.repo, "main")
+        forked_at = git(c.up, "rev-parse", "main")
+        head = c.pr(7)
+        tip = c.advance()  # main moved on after the PR branched
+        made = self.checkout_pr_7(c, head)
+        self.assertEqual(git(c.path, "rev-parse", "upstream/main"), tip)
+        self.assertEqual((Path(made["head"]).name, Path(made["base"]).name), ("wt-swarms-api-7", "base-swarms-api-7"))
+        self.assertEqual((git(made["head"], "rev-parse", "HEAD"), git(made["base"], "rev-parse", "HEAD")),
+                         (head, forked_at))
+        self.assertEqual(made["base_sha"], forked_at)
 
     def test_checkout_bases_a_merged_pr_on_the_main_it_merged_into(self):
         """A merged PR's head is in main, so its merge base with main is the head itself."""
-        answers = {"merge-base": ["a" * 40, "b" * 40], "rev-list": ["m" * 40 + "\n" + "n" * 40]}
-        calls = []
-
-        def fake_git(path, *args, check=True):
-            calls.append(args)
-            return answers[args[0]].pop(0) if args[0] in answers else ""
-
-        (self.tmp / "swarms-api-7.json").write_text('{"baseRefName": "main", "headRefOid": "' + "a" * 40 + '"}')
-        with mock.patch.object(swarms, "git", fake_git), mock.patch.object(swarms, "upstream_remote", lambda c, r: "up"):
-            made = swarms.checkout(self.tmp, [(API.code.repo, "pr:7")])
-        self.assertEqual(made[0]["base_sha"], "b" * 40)
-        self.assertIn(("merge-base", "HEAD", "m" * 40 + "^1"), calls)
+        c = MainClone(self.tmp, API.code.repo, "main")
+        head = c.pr(7)
+        before_merge = c.advance()
+        c.advance(head)  # the merge commit
+        c.advance()
+        made = self.checkout_pr_7(c, head)
+        self.assertEqual(made["base_sha"], git(c.path, "merge-base", head, before_merge))
+        self.assertNotEqual(made["base_sha"], head)
+        self.assertEqual(git(made["base"], "rev-parse", "HEAD"), made["base_sha"])
 
 if __name__ == "__main__":
     unittest.main()
