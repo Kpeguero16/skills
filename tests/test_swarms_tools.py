@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import hashlib
 import importlib.util
@@ -20,9 +21,10 @@ from _load import ROOT, swarms
 from _repos import MainClone, git
 
 FW = swarms.TARGETS["framework"]
-# What the compare call returns for the one commit a fixture's branch holds.
-COMMITS = [{"sha": "a" * 40, "parents": [{}],
-            "commit": {"message": "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"}}]
+ME = "Kpeguero16"
+github = swarms.github
+# The one commit a fixture's branch holds.
+COMMIT = github.Commit("a" * 40, "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
 
 
 class Dates(unittest.TestCase):
@@ -509,41 +511,6 @@ class Publish(unittest.TestCase):
 
 
 
-class FakeGh:
-    """Answers the gh calls publish makes, and records them."""
-
-    def __init__(self, labeled_after_edit: bool = True, fail_create: str = "", fail_edits: int = 0):
-        self.calls: list[tuple] = []
-        self.fail_create, self.fail_edits = fail_create, fail_edits
-        self.next_number = 100
-        self.edited: set[str] = set()
-        self.labeled_after_edit = labeled_after_edit
-
-    def __call__(self, *args, json_out=True, **kwargs):
-        args = tuple(map(str, args))
-        self.calls.append(args)
-        if args[:2] == ("pr", "create"):
-            repo = args[args.index("--repo") + 1]
-            if repo == self.fail_create:
-                raise swarms.GhError("HTTP 502")
-            self.next_number += 1
-            return f"https://github.com/{repo}/pull/{self.next_number}\n"
-        if args[:2] == ("pr", "edit"):
-            if self.fail_edits:
-                self.fail_edits -= 1
-                raise swarms.GhError("HTTP 502")
-            self.edited.add(args[2])
-            return ""
-        if args[:2] == ("pr", "view"):
-            on = args[2] in self.edited and self.labeled_after_edit
-            return {"labels": [{"name": FW.ai_label}] if on else []}
-        if args[:2] == ("api", "user"):
-            return "Kpeguero16\n"
-        if args[:2] == ("pr", "list"):  # no PR exists yet, so post opens every one
-            return []
-        raise AssertionError(f"unexpected gh call {args}")
-
-
 class Labels(unittest.TestCase):
     def test_the_body_starts_with_every_label(self):
         paths = ["swarms/structs/a.py", "swarms/prompts/b.py", "swarms/structs/c.py", "swarms/cli.py", "tests/t.py"]
@@ -588,16 +555,27 @@ class PublishFlow(unittest.TestCase):
             ],
         }
         (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
-        self.saved = (swarms.gh, os.environ.get("SWARMS_TASKS"))
-        os.environ["SWARMS_TASKS"] = str(Path(self.tmp.name) / "tasks")
+        self.addCleanup(self.tmp.cleanup)
+        for patch in (mock.patch.dict(os.environ, {"SWARMS_TASKS": str(Path(self.tmp.name) / "tasks")}),
+                      mock.patch.object(swarms, "gh", side_effect=AssertionError("the publish path must not call swarms.gh")),
+                      # the rules watch hasn't moved: each upstream head is where the approval saw it
+                      mock.patch.object(swarms, "branch_head", return_value="d" * 40)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
-    def tearDown(self):
-        swarms.gh = self.saved[0]
-        if self.saved[1] is None:
-            os.environ.pop("SWARMS_TASKS", None)
-        else:
-            os.environ["SWARMS_TASKS"] = self.saved[1]
-        self.tmp.cleanup()
+    def hub(self, labeler=True, files=(), diff="", commits=(COMMIT,), prs=(), base=FW.code.base):
+        """GitHub as the fixture needs it: both branches pushed and one commit ahead, issue #1 open, and a
+        labeler that adds the AI label when a body is edited."""
+        ahead = github.Comparison(ahead=1, merge_base="c" * 40, commits=tuple(commits), files=tuple(files), patch=diff)
+        return github.Memory(
+            login=ME, next_number=101, prs=prs, labeler={FW.code.repo: FW.ai_label} if labeler else None,
+            heads={(f"{ME}/swarms", "feat/x-arun"): "a" * 40, (f"{ME}/swarms-framework-docs", "docs/x-arun"): "b" * 40},
+            comparisons={(FW.code.repo, base, f"{ME}:{'a' * 40}"): ahead,
+                         (FW.docs.repo, FW.docs.base, f"{ME}:{'b' * 40}"): ahead},
+            issues=[github.Issue(repo=FW.code.repo, number=1)])
+
+    def main(self, *argv, hub=None):
+        return swarms.main(list(map(str, argv)), hub=hub or self.hub())
 
     def approve(self, skip=""):
         """Ask the text gate question with every title and body in it, and approve with Khalil's answer."""
@@ -605,30 +583,31 @@ class PublishFlow(unittest.TestCase):
         question = "\n\n".join((self.task / n).read_text(encoding="utf-8") for n in names if n != skip)
         question += "".join(f"\nrules framework {r}: lock {'d' * 12} -> master {'d' * 40}, no change" for r in (FW.code.repo, FW.docs.repo))
         (Path(self.tmp.name) / "question.md").write_text(question, encoding="utf-8")
-        swarms.main(["publish", "approve", str(self.task), "--question", str(Path(self.tmp.name) / "question.md"),
-                     "--answer", "Approve and post now"])
+        self.main("publish", "approve", self.task, "--question", Path(self.tmp.name) / "question.md",
+                  "--answer", "Approve and post now")
 
-    def post(self, fake):
-        import contextlib
-        import io
-        swarms.gh = fake
+    def post(self, hub):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = swarms.publish_post(FW, self.task, swarms.load_manifest(self.task, FW)[0], label_wait=0)
+            code = swarms.publish_post(hub, FW, self.task, swarms.load_manifest(self.task, FW)[0], label_wait=0)
         return code, out.getvalue()
 
     def test_posts_in_order_fills_links_relabels_and_records(self):
-        fake = FakeGh()
-        code, out = self.post(fake)
+        hub = self.hub()
+        code, out = self.post(hub)
         self.assertEqual(code, 0, out)
-        creates = [c for c in fake.calls if c[:2] == ("pr", "create")]
-        self.assertEqual([c[c.index("--repo") + 1] for c in creates], [FW.code.repo, FW.docs.repo])
-        self.assertIn("[DOCS][X.arun][Document it (tracks swarms #101)]", creates[1])
+        self.assertEqual([(pr.repo, pr.title) for pr in hub.opened],
+                         [(FW.code.repo, "[FEAT][X.arun][Add an awaitable entry point]"),
+                          (FW.docs.repo, "[DOCS][X.arun][Document it (tracks swarms #101)]")])
+        self.assertEqual(hub.opened[1].body.splitlines()[0],
+                         "Tracks https://github.com/kyegomez/swarms/pull/101 for kyegomez/swarms#1.")
         # The framework body named the docs PR, which didn't exist yet, so it gets one edit with the link.
         # That edit changes the wording, which re-runs the labeler, so no relabel edit follows.
         framework = "https://github.com/kyegomez/swarms/pull/101"
-        edits = [c for c in fake.calls if c[:2] == ("pr", "edit")]
-        self.assertEqual([c[2] for c in edits], [framework])
+        self.assertEqual(hub.edits, [(FW.code.repo, 101, "gh-pr-edit")])
+        self.assertIn("Docs: https://github.com/The-Swarm-Corporation/swarms-framework-docs/pull/102\n",
+                      hub.pr(framework).body)
+        self.assertEqual(hub.labeled, [])  # the Framework takes its labels from the body's first line
         self.assertIn("LINKED framework", out)
         self.assertIn("LABEL [framework] not set: no permission to label kyegomez/swarms", out)
         self.assertNotIn("LABEL [docs] not set", out)
@@ -642,37 +621,45 @@ class PublishFlow(unittest.TestCase):
         self.manifest["prs"] = self.manifest["prs"][:1]
         (self.task / "pr_body.md").write_text("Closes #1.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
-        fake = FakeGh()
-        code, out = self.post(fake)
+        hub = self.hub()
+        code, out = self.post(hub)
         self.assertEqual(code, 0, out)
-        self.assertEqual(len([c for c in fake.calls if c[:2] == ("pr", "edit")]), 1)
+        self.assertEqual(hub.edits, [(FW.code.repo, 101, "gh-pr-edit")])
+        self.assertIn("Docs PR: (linked in a moment)", hub.pr(FW.code.repo, 101).body)  # the relabel body's wording
         self.assertIn("LABEL [framework] ai-generated present after the wording edit", out)
 
     def test_label_still_missing_is_reported(self):
         self.manifest["prs"] = self.manifest["prs"][:1]
         (self.task / "pr_body.md").write_text("Closes #1.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
-        code, out = self.post(FakeGh(labeled_after_edit=False))
+        code, out = self.post(self.hub(labeler=False))
         self.assertEqual(code, 0, out)
         self.assertIn("still missing after the wording edit", out)
 
     def test_security_pr_never_gets_the_public_channel(self):
         self.manifest["security"] = True
         (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
-        code, out = self.post(FakeGh())
+        code, out = self.post(self.hub())
         self.assertEqual(code, 0)
         self.assertIn("DISCORD #management or product channel only", out)
 
     def test_partial_create_still_records_the_ledger_row(self):
-        code, out = self.post(FakeGh(fail_create=FW.docs.repo))
+        hub = self.hub()
+        hub.fail("open_pr", FW.docs.repo, "HTTP 502")
+        code, out = self.post(hub)
         self.assertEqual(code, 3, out)
-        self.assertIn("RESULT PARTIAL: [docs] gh pr create failed", out)
+        self.assertIn("RESULT PARTIAL: [docs] gh pr create failed (HTTP 502); already posted: "
+                      "https://github.com/kyegomez/swarms/pull/101; not posted: docs.", out)
         self.assertIn("not posted: docs", out)
         self.assertEqual(swarms.ledger.rows()[0]["pr"], "kyegomez/swarms#101")
 
     def test_failed_link_fill_is_partial_and_names_the_fix(self):
-        code, out = self.post(FakeGh(fail_edits=99))
+        hub = self.hub()
+        hub.fail("edit_body", FW.code.repo, "HTTP 502", times=99)
+        code, out = self.post(hub)
         self.assertEqual(code, 3, out)
+        self.assertIn("WARN [framework] could not fill the links: HTTP 502", out)
+        self.assertIn("WARN [framework] relabel edit failed: HTTP 502", out)
         saved = self.task / "framework.linked.md"
         self.assertIn(f"RESULT PARTIAL: posted", out)
         self.assertIn(f"gh pr edit https://github.com/kyegomez/swarms/pull/101 --body-file {saved}", out)
@@ -681,35 +668,15 @@ class PublishFlow(unittest.TestCase):
         self.assertEqual(swarms.ledger.rows()[0]["pr"], "kyegomez/swarms#101")
 
     def test_a_relabel_edit_that_lands_finishes_a_failed_link_fill(self):
-        fake = FakeGh(fail_edits=1)  # the link fill fails; the relabel edit, with links filled, lands
-        code, out = self.post(fake)
+        hub = self.hub()
+        hub.fail("edit_body", FW.code.repo, "HTTP 502")  # the link fill fails; the relabel edit, with links filled, lands
+        code, out = self.post(hub)
         self.assertEqual(code, 0, out)
         self.assertIn("LINKED framework the wording edit filled the links", out)
         self.assertIn("RESULT posted", out)
 
-    def checks(self, on=None, files=(), diff="", commits=None):
-        fake = FakeGh()
-        shas = {"feat/x-arun": "a" * 40, "docs/x-arun": "b" * 40}
-
-        def answer(*args, json_out=True, **kwargs):
-            args = tuple(map(str, args))
-            if args[0] == "api" and "/commits/" in args[-1]:  # upstream heads, as the approval recorded them
-                return "d" * 40 + "\n"
-            if args[0] == "api" and "/git/ref/heads/" in args[1]:
-                return shas[args[1].split("/git/ref/heads/")[1]] + "\n"
-            if args[0] == "api" and "/compare/" in args[1] and not json_out:
-                return diff
-            if args[0] == "api" and "/compare/" in args[1]:
-                return {"ahead_by": 1, "behind_by": 0, "commits": commits or COMMITS, "files": list(files),
-                        "merge_base_commit": {"sha": "c" * 40}}
-            if args[:2] == ("pr", "list"):
-                return []
-            if args[0] == "api" and "/issues/" in args[1]:
-                return {"state": "open"}
-            return fake(*args, json_out=json_out, **kwargs)
-
-        swarms.gh = answer
-        return swarms.publish_checks(FW, self.task, swarms.load_manifest(self.task, FW)[0], on)
+    def checks(self, on=None, **github_now):
+        return swarms.publish_checks(self.hub(**github_now), FW, self.task, swarms.load_manifest(self.task, FW)[0], on)
 
     def test_a_folder_marked_legacy_posts_only_its_manifests_prs(self):
         self.approve()
@@ -727,12 +694,12 @@ class PublishFlow(unittest.TestCase):
     def test_legacy_pr_thread_never_opens_a_companion(self):
         self.approve()
         (self.task / "item.json").unlink()
-        swarms.gh = lambda *args, **kwargs: {"state": "OPEN", "author": {"login": "Kpeguero16"}}
-        swarms.main(["council", "legacy", str(self.task), "42", "--target", "framework"])
-        self.checks()
-        with mock.patch.object(swarms, "gh", wraps=swarms.gh) as fake:
-            self.assertEqual(swarms.main(["publish", "post", str(self.task), "--target", "framework"]), 1)
-            self.assertFalse(any(c.args[:2] == ("pr", "create") for c in fake.call_args_list))
+        hub = self.hub(prs=[github.PR(repo=FW.code.repo, number=42, author=ME)])
+        self.main("council", "legacy", self.task, "42", "--target", "framework", hub=hub)
+        self.assertIn("FAIL legacy covers only the existing PR", self.checks())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.main("publish", "post", self.task, "--target", "framework", hub=hub), 1)
+        self.assertEqual(hub.opened, [])
 
     def test_missing_issue_and_wrong_framework_docs(self):
         self.approve()
@@ -763,20 +730,22 @@ class PublishFlow(unittest.TestCase):
         (self.task / "spec.md").write_text("new direction")
         with self.assertRaisesRegex(SystemExit, "proof"):
             self.approve()
-        self.assertEqual(swarms.main(["publish", "post", str(self.task)]), 1)
+        hub = self.hub()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.main("publish", "post", self.task, hub=hub), 1)
+        self.assertEqual(hub.opened, [])
 
     def test_checks_pass_on_approved_text(self):
         self.approve()
         lines = self.checks()
         self.assertFalse([line for line in lines if line.startswith("FAIL")], lines)
-        fails = [line for line in self.checks(files=[{"filename": "swarms/tools/x.py"}]) if line.startswith("FAIL")]
+        fails = [line for line in self.checks(files=["swarms/tools/x.py"]) if line.startswith("FAIL")]
         self.assertTrue(any("must start with 'Labels: enhancement, tools, ai-generated'" in f for f in fails), fails)
 
     def test_checks_catch_a_refused_model_in_a_commit_and_in_a_body(self):
         self.approve()
-        sonnet = {**COMMITS[0], "commit": {"message": COMMITS[0]["commit"]["message"].replace("Opus", "Sonnet")}}
-        with mock.patch.dict(globals(), COMMITS=[sonnet]):  # as #4261: the body says only Opus
-            fails = [line for line in self.checks() if line.startswith("FAIL")]
+        sonnet = github.Commit(COMMIT.sha, COMMIT.message.replace("Opus", "Sonnet"))  # as #4261: the body says only Opus
+        fails = [line for line in self.checks(commits=[sonnet]) if line.startswith("FAIL")]
         self.assertIn("FAIL [framework] commit aaaaaaaa credits Claude Sonnet 5.5, which isn't an accepted model", fails)
         self.assertTrue(any("pr_body.md leaves out Claude Sonnet 5.5" in f for f in fails), fails)
         self.assertTrue(any("Never remove or change a credit" in f for f in fails), fails)
@@ -798,7 +767,7 @@ class PublishFlow(unittest.TestCase):
         self.approve()
         self.manifest["prs"][0]["base"] = "release"
         (self.task / "publish.json").write_text(__import__("json").dumps(self.manifest), encoding="utf-8")
-        fails = [line for line in self.checks() if line.startswith("FAIL")]
+        fails = [line for line in self.checks(base="release") if line.startswith("FAIL")]
         self.assertTrue(any("approved text changed or missing: publish.json" in f for f in fails), fails)
 
     def test_checks_catch_a_relabel_body_without_disclosure(self):
@@ -821,14 +790,14 @@ class PublishFlow(unittest.TestCase):
                         encoding="utf-8")
         approve = ["publish", "approve", str(self.task), "--question", str(question), "--answer", "Approve"]
         with self.assertRaises(SystemExit) as stop:
-            swarms.main([*approve, "--target", "api"])
+            self.main(*approve, "--target", "api")
         self.assertIn("is for the framework target, but --target says api", str(stop.exception))
         api = Path(self.tmp.name) / "api"
         subprocess.run(["git", "init", "-q", str(api)], check=True)
         subprocess.run(["git", "-C", str(api), "remote", "add", "upstream",
                         "https://github.com/The-Swarm-Corporation/Swarms-API.git"], check=True)
         with mock.patch.object(swarms.Path, "cwd", return_value=api), self.assertRaises(SystemExit) as stop:
-            swarms.main(approve)  # run from an API worktree, publish.json's framework still wins
+            self.main(*approve)  # run from an API worktree, publish.json's framework still wins
         self.assertIn("swarms.py rules --target framework", str(stop.exception))
 
     def test_approval_needs_khalils_answer_to_a_question_that_shows_the_exact_text(self):
@@ -852,7 +821,8 @@ class PublishFlow(unittest.TestCase):
         self.approve()
         diff = "diff --git a/swarms/a.py b/swarms/a.py\n@@ -0,0 +1 @@\n+def _helper():\n"
         c = MainClone(Path(self.tmp.name), FW.code.repo, "master", {"swarms/b.py": "def _helper():\n    pass\n"})
-        with mock.patch.dict(os.environ, {FW.code.clone_env: str(c.path)}):
+        with mock.patch.dict(os.environ, {FW.code.clone_env: str(c.path)}), \
+                mock.patch.object(swarms, "defs_in_open_prs", return_value={}):  # the copies check hasn't moved
             fails = [line for line in self.checks(diff=diff) if line.startswith("FAIL")]
         self.assertTrue(any("_helper is added in swarms/a.py, and the base already defines it in swarms/b.py" in f for f in fails), fails)
 
@@ -864,8 +834,7 @@ class PublishFlow(unittest.TestCase):
                                    (new, "2026-12-23T20:30:00Z", "PASS"), (old, "2026-12-23T20:04:00Z", None)):
             with self.subTest(date=date, status=status):
                 (self.task / "item.json").write_text(json.dumps(item), encoding="utf-8")
-                commit = dict(COMMITS[0], commit=dict(COMMITS[0]["commit"], author={"date": date}))
-                lines = self.checks(commits=[commit])
+                lines = self.checks(commits=[dataclasses.replace(COMMIT, written=date)])
                 found = [line for line in lines if "the council approved the spec" in line]
                 self.assertEqual([line.split()[0] for line in found], [status] * 2 if status else [], found)
                 self.assertEqual(any(line.startswith("FAIL") for line in lines), status == "FAIL", lines)
@@ -874,38 +843,189 @@ class PublishFlow(unittest.TestCase):
         fails = [line for line in self.checks() if line.startswith("FAIL")]
         self.assertTrue(any("no approved.sha256" in f for f in fails), fails)
 
-    def test_every_pr_needs_an_open_issue_that_the_docs_pr_names(self):
-        swarms.gh = lambda *args, **kwargs: {"state": "closed"}
-        (self.task / "pr_body.md").write_text("Fixes the bug, as `Closes #1` would say.\n", encoding="utf-8")
-        (self.task / "docs_body.md").write_text("Tracks {{framework.url}}.\n", encoding="utf-8")
-        self.assertEqual(swarms.issue_checks(FW, self.task, self.manifest), [
-            "FAIL [framework] pr_body.md closes no issue: write Closes #N, or Part of #N for one PR of a split",
-            "FAIL #1 is not an open issue", "FAIL [docs] docs_body.md doesn't name kyegomez/swarms#1"])
-        (self.task / "pr_body.md").write_text("Closes #2.\n", encoding="utf-8")
-        self.assertEqual(swarms.issue_checks(FW, self.task, self.manifest), ["FAIL the Swarms bodies close different issues: #1, #2"])
-        self.assertEqual(swarms.issue_checks(FW, self.task, {**self.manifest, "security": True}), [])
-
     def test_issue_open_checks_the_draft_and_skips_one_already_open(self):
-        calls, mine = [], []
-        swarms.gh = lambda *args, **kwargs: calls.append(args) or (mine if args[1] == "list" else "https://x/issues/7\n")
+        hub = self.hub()
         draft = self.task / "1-x.issue.md"
         draft.write_text("# [BUG][X.run][Drops img]\n\nSee <the input>.\n", encoding="utf-8")
         from _load import approved_item
         approved_item(self.task, mode="new", draft=draft)
-        self.assertEqual(swarms.main(["open-issue", str(draft)]), 1)
-        draft.write_text("# [BUG][X.run][Drops img]\n\nIt needs a 🤖 Generated with line.\n", encoding="utf-8")
-        approved_item(self.task, mode="new", draft=draft)
-        self.assertEqual(swarms.main(["open-issue", str(draft)]), 1)
-        self.assertEqual(calls, [])
-        draft.write_text("# [BUG][X.run][Drops img]\n\nIt drops img.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
-        approved_item(self.task, mode="new", draft=draft)
-        self.assertEqual(swarms.main(["open-issue", str(draft)]), 0)
-        self.assertEqual(calls[-1][:6], ("issue", "create", "--repo", FW.code.repo, "--title", "[BUG][X.run][Drops img]"))
-        approved_item(self.task, mode="new", draft=draft)
-        mine.append({"title": "[BUG][X.run][Drops img]", "url": "x/issues/7",
-                     "body": draft.read_text(encoding="utf-8").partition("\n")[2].strip()})
-        swarms.main(["open-issue", str(draft)])
-        self.assertEqual([c[1] for c in calls], ["list", "create", "list"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.main("open-issue", draft, hub=hub), 1)
+            draft.write_text("# [BUG][X.run][Drops img]\n\nIt needs a 🤖 Generated with line.\n", encoding="utf-8")
+            approved_item(self.task, mode="new", draft=draft)
+            self.assertEqual(self.main("open-issue", draft, hub=hub), 1)
+            self.assertEqual(hub.opened_issues, [])
+            body = "It drops img.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n"
+            draft.write_text("# [BUG][X.run][Drops img]\n\n" + body, encoding="utf-8")
+            approved_item(self.task, mode="new", draft=draft)
+            self.assertEqual(self.main("open-issue", draft, hub=hub), 0)
+            opened, = hub.opened_issues
+            self.assertEqual((opened.repo, opened.title, opened.body), (FW.code.repo, "[BUG][X.run][Drops img]", body))
+            self.assertEqual(json.loads((self.task / "item.json").read_text(encoding="utf-8"))["number"], opened.number)
+            approved_item(self.task, mode="new", draft=draft)  # a retry after a dropped connection finds it open
+            self.assertEqual(self.main("open-issue", draft, hub=hub), 0)
+        self.assertEqual(hub.opened_issues, [opened])
+        self.assertEqual(out.getvalue().splitlines()[-2:], [f"OPENED {opened.url}", f"EXISTS {opened.url}"])
+
+    def test_the_label_wait_looks_every_twenty_seconds_until_its_time_is_up(self):
+        hub = self.hub()
+        opened = hub.open_pr(FW.code.repo, base="master", head=f"{ME}:feat/x-arun", title="t", body="b")
+        now, waits = [0], []
+
+        def wait(seconds):
+            waits.append(seconds)
+            now[0] += seconds
+            if len(waits) == 3:
+                hub.add_labels(FW.code.repo, opened.number, (FW.ai_label,))
+
+        with mock.patch.object(github, "sleep", wait), mock.patch.object(github, "clock", lambda: now[0]):
+            self.assertFalse(swarms.wait_for_label(hub, FW, opened.url, 30))  # looked at 0, 20 and 40 seconds
+            self.assertEqual(waits, [20, 20])
+            hub.fail("pr", opened.url, "HTTP 502")  # a look that fails is one more look that found nothing
+            self.assertTrue(swarms.wait_for_label(hub, FW, opened.url, 30))
+            self.assertEqual(waits, [20, 20, 20])
+
+
+def loaded(*prs, **fields):
+    """A manifest as text_gate.load leaves it, for the Framework."""
+    return {**fields, "prs": [{"base": "master" if pr["repo"] == FW.code.repo else "main", "label": False, "labels": [],
+                               "drift": "fail", "sha": "a" * 40, **pr} for pr in prs]}
+
+
+class PublishJudge(unittest.TestCase):
+    """The judging half of the publish check, on facts written out here. Nothing is fetched and nothing is faked."""
+
+    BODY = "Labels: bug, ai-generated\n\nCloses #1.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n"
+    CODE = {"id": "framework", "repo": FW.code.repo, "head": f"{ME}:fix", "title": "t.txt", "body": "b.md"}
+    DOCS = {"id": "docs", "repo": FW.docs.repo, "head": f"{ME}:docs", "title": "dt.txt", "body": "db.md"}
+    AHEAD = github.Comparison(ahead=1, merge_base="c" * 40, commits=(COMMIT,), files=("swarms/a.py",))
+
+    def lines(self, entry=None, m=None, on=None, **facts):
+        m = m or loaded(self.CODE, approval={"answer": "Approve"})
+        entry = entry or swarms.EntryFacts(live="a" * 40, compared=self.AHEAD, copies=[])
+        facts = {"today": dt.date(2026, 12, 31), "now": dt.datetime(2026, 12, 31, tzinfo=dt.timezone.utc), "login": ME,
+                 "texts": {"t.txt": "[FIX][a][b]\n", "b.md": self.BODY}, "entries": {"framework": entry},
+                 "permit": swarms.council.Permit(False, 1, None), "issues": swarms.IssueFacts(github.Issue(repo=FW.code.repo, number=1)),
+                 "text_approved": dt.datetime(2026, 12, 30, tzinfo=dt.timezone.utc), **facts}
+        return swarms.publish_lines(FW, m, on, swarms.PublishFacts(**facts))
+
+    def test_facts_with_nothing_wrong_judge_to_these_lines_in_this_order(self):
+        self.assertEqual(self.lines(upstream=("PASS kyegomez/swarms guidance unchanged since the approval",)), [
+            "PASS gh logged in as Kpeguero16",
+            "PASS approved text and publish.json unchanged",
+            "PASS kyegomez/swarms guidance unchanged since the approval",
+            "PASS #1 is an open issue",
+            "PASS [framework] Kpeguero16/swarms:fix is at aaaaaaaa, expected aaaaaaaa",
+            "PASS [framework] no PR yet for fix",
+            "INFO [framework] ahead 1, behind 0 of master",
+            "PASS [framework] every commit credits only accepted models, and the body names each one",
+            "PASS [framework] no new function repeats one on master or in another of my open PRs"])
+
+    def test_each_fact_that_could_not_be_fetched_prints_its_own_line(self):
+        failed = swarms.Failed
+        lines = self.lines(login=failed("gh api user --jq .login: HTTP 401"), issues=swarms.IssueFacts(failed("HTTP 502")),
+                           entry=swarms.EntryFacts(live=failed("gh api repos/x: Not Found (HTTP 404)"), posted=failed("HTTP 502"),
+                                                   compared=failed("HTTP 500")))
+        self.assertEqual([line for line in lines if not line.startswith("PASS")], [
+            "FAIL gh auth: gh api user --jq .login: HTTP 401",
+            "FAIL could not read issue #1: HTTP 502",
+            "FAIL [framework] Kpeguero16/swarms:fix is at missing , expected aaaaaaaa",
+            "FAIL [framework] could not list PRs for fix: HTTP 502",
+            "FAIL [framework] compare failed: HTTP 500"])
+        lines = self.lines(entry=swarms.EntryFacts(live="a" * 40, compared=dataclasses.replace(self.AHEAD, behind=2),
+                                                   copies=failed("FAIL git fetch: offline"), since=failed("HTTP 502")))
+        self.assertEqual([line for line in lines if line.startswith("FAIL")], [
+            "FAIL [framework] the copies check could not run: FAIL git fetch: offline",
+            "FAIL [framework] compare failed: HTTP 502"])
+        # a refusal from the Council record, or a code PR body that couldn't be read, stands in for the issue lines
+        self.assertIn("FAIL proof missing approval on abc", self.lines(permit=failed("FAIL proof missing approval on abc"), issues=None))
+        lines = self.lines(issues=failed("gh pr view 12 --repo ...: HTTP 502"))
+        self.assertIn("FAIL gh pr view 12 --repo ...: HTTP 502", lines)
+        self.assertFalse(any("#1" in line for line in lines), lines)
+
+    def test_the_wrong_login_day_head_and_commit_count_fail(self):
+        m = loaded({**self.CODE, "commits": 2}, approval={"answer": "Approve"})
+        fails = [line for line in self.lines(m=m, on="2026-12-30", login="someone", changed=("b.md",),
+                                             entry=swarms.EntryFacts(live="b" * 40, compared=self.AHEAD, copies=[]))
+                 if line.startswith("FAIL")]
+        self.assertEqual(fails, [
+            "FAIL today is 2026-12-31, but this publish is for 2026-12-30; a missed T3 run moves to next week",
+            "FAIL gh logged in as someone",
+            "FAIL approved text changed or missing: b.md",
+            "FAIL [framework] Kpeguero16/swarms:fix is at bbbbbbbb, expected aaaaaaaa",
+            "FAIL [framework] expected 2 commit(s) ahead of master, found 1"])
+        unread = dataclasses.replace(self.AHEAD, ahead=300)  # GitHub lists 250 commits of a comparison at most
+        self.assertIn("FAIL [framework] only 1 of 300 commits could be read, so their models aren't checked",
+                      self.lines(entry=swarms.EntryFacts(live="a" * 40, compared=unread, copies=[])))
+
+    def test_a_base_that_moved_under_the_prs_files_fails_or_warns_by_the_entrys_drift(self):
+        behind = dataclasses.replace(self.AHEAD, behind=3)
+
+        def drift(files, **entry):
+            m = loaded({**self.CODE, **entry}, approval={"answer": "Approve"})
+            found = swarms.EntryFacts(live="a" * 40, compared=behind, copies=[], since=github.Comparison(files=files))
+            return [line for line in self.lines(found, m) if "branch point" in line]
+
+        self.assertEqual(drift(("swarms/a.py", "swarms/z.py")),
+                         ["FAIL [framework] master changed swarms/a.py since the branch point; rebase first"])
+        self.assertEqual(drift(("swarms/a.py",), drift="warn"),
+                         ["WARN [framework] master changed swarms/a.py since the branch point; rebase first"])
+        self.assertEqual(drift(("swarms/z.py",)),
+                         ["PASS [framework] nothing on master touched this PR's files since the branch point"])
+
+    def test_a_copy_and_a_posted_pr_from_another_head_fail(self):
+        posted = github.PR(url="https://github.com/kyegomez/swarms/pull/9", sha="b" * 40, base="master")
+        fails = [line for line in self.lines(swarms.EntryFacts(live="a" * 40, posted=posted, compared=self.AHEAD,
+                                                               copies=["_helper is added to 2 files: a.py, b.py"]))
+                 if line.startswith("FAIL")]
+        self.assertEqual(fails, ["FAIL [framework] PR already exists: https://github.com/kyegomez/swarms/pull/9",
+                                 f"FAIL [framework] _helper is added to 2 files: a.py, b.py; {swarms.COPY_ADVICE}"])
+
+    def test_a_rival_pr_blocks_when_it_removes_the_same_lines_or_came_after_the_approval(self):
+        def rival(number, **fields):
+            return {"number": number, "author": "other", "state": "OPEN", "terms": ["arun"], "url": f"u/{number}",
+                    "createdAt": "2026-12-29T00:00:00Z", **fields}
+
+        def judged(rivals, **comp):
+            m = loaded({**self.CODE, "competition": {"terms": ["arun"], **comp}}, approval={"answer": "Approve"})
+            found = swarms.EntryFacts(live="a" * 40, compared=self.AHEAD, copies=[], rivals=rivals)
+            return [line for line in self.lines(found, m) if "#" in line and "issue" not in line or "compet" in line]
+
+        self.assertEqual(judged([rival(5), rival(6, author=ME.lower())]), [
+            "INFO [framework] #5 by other mentions arun but doesn't compete", "PASS [framework] no competing PR"])
+        self.assertEqual(judged([rival(7, createdAt="2026-12-30T12:00:00Z"), rival(8, createdAt="2026-12-30T12:00:00Z", state="CLOSED")]), [
+            "INFO [framework] #8 by other mentions arun but doesn't compete",
+            "FAIL [framework] #7 by other (open): it was opened after you approved, so nobody has judged it u/7"])
+        self.assertEqual(judged([rival(9, removes_same=True), rival(10, removes_same=None), rival(11, removes_same=False)], removed="x"), [
+            "INFO [framework] #11 by other mentions arun but doesn't compete",
+            "FAIL [framework] #9 by other (open): it removes the same lines u/9",
+            "FAIL [framework] #10 by other (open): its diff could not be read u/10"])
+        self.assertEqual(judged(swarms.Failed("HTTP 502")), ["FAIL [framework] competition check failed: HTTP 502"])
+
+    def test_a_base_count_compares_the_file_on_the_base_with_what_the_entry_expects(self):
+        checks = [{"path": "swarms/a.py", "needle": "def run", "count": 2}, {"path": "swarms/gone.py", "needle": "x", "count": 1}]
+        m = loaded({**self.CODE, "base_counts": checks}, approval={"answer": "Approve"})
+        found = swarms.EntryFacts(live="a" * 40, compared=self.AHEAD, copies=[],
+                                  base_texts={"swarms/a.py": "def run(): pass\ndef run_all(): pass\n", "swarms/gone.py": None})
+        self.assertEqual(self.lines(found, m)[-2:], ["PASS [framework] swarms/a.py has 2 of 'def run' on master, expected 2",
+                                                     "FAIL [framework] swarms/gone.py has 0 of 'x' on master, expected 1"])
+
+    def test_every_pr_needs_an_open_issue_that_the_docs_pr_names(self):
+        m = loaded(self.CODE, self.DOCS)
+        texts = {"b.md": "Fixes the bug, as `Closes #1` would say.\n", "db.md": "Tracks {{framework.url}}.\n"}
+        closed = swarms.IssueFacts(github.Issue(repo=FW.code.repo, number=1, state="CLOSED"))
+        self.assertEqual(swarms.issue_lines(FW, m, texts, 1, closed), [
+            "FAIL [framework] b.md closes no issue: write Closes #N, or Part of #N for one PR of a split",
+            "FAIL #1 is not an open issue", "FAIL [docs] db.md doesn't name kyegomez/swarms#1"])
+        a_pr = swarms.IssueFacts(github.Issue(repo=FW.code.repo, number=1, is_pr=True))  # a PR's number is no issue
+        named = {"b.md": "Closes #1.\n", "db.md": "For kyegomez/swarms#1 and kyegomez/swarms#2.\n"}
+        self.assertEqual(swarms.issue_lines(FW, m, named, 1, a_pr), [
+            "FAIL #1 is not an open issue", "FAIL [docs] db.md names another issue alongside kyegomez/swarms#1"])
+        self.assertEqual(swarms.issue_lines(FW, m, {**named, "db.md": "For kyegomez/swarms#1.\n"}, 1,
+                                            swarms.IssueFacts(github.Issue(repo=FW.code.repo, number=1))), ["PASS #1 is an open issue"])
+        self.assertEqual(swarms.issue_lines(FW, m, {**texts, "b.md": "Closes #2.\n"}, 1),
+                         ["FAIL code PR must name recorded issue #1", "FAIL the Swarms bodies close different issues: #1, #2"])
+        self.assertEqual(swarms.issue_lines(FW, {**m, "security": True}, texts), [])
 
 
 class Scans(unittest.TestCase):

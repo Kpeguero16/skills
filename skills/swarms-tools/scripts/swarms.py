@@ -27,6 +27,7 @@ import tempfile
 import time
 import tokenize
 import urllib.parse
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,18 +45,20 @@ sys.path.insert(0, str(SCRIPT_DIR))
 try:
     import target
     import council
+    import github
     import ledger
     import tasks_root
     import text_gate
     from gitrun import Stale, git
     TARGETS = target.load()
 except ImportError as e:
-    raise SystemExit(f"FAIL swarms.py can't import target.py, council.py, text_gate.py, gitrun.py, tasks_root.py or "
+    raise SystemExit(f"FAIL swarms.py can't import target.py, council.py, github.py, text_gate.py, gitrun.py, tasks_root.py or "
                      f"ledger.py from {SCRIPT_DIR} ({e}); "
                      "it reads swarms/profiles/ of the skills clone. Install the skills as links to the clone, not copies.")
 except target.ProfileError as e:
     raise SystemExit(f"FAIL {e}")
 import models  # noqa: E402
+from github import GhError  # noqa: E402
 from target import Repo, Target  # noqa: E402
 
 DEFAULT_TARGET = target.DEFAULT
@@ -93,18 +96,9 @@ def venv_python(t: Target) -> Path:
 # ---------------------------------------------------------------- gh
 
 
-class GhError(RuntimeError):
-    pass
-
-
-# Failures worth one more try. Nov 4's status run died on a connection reset, and a
-# Mac out of local ports says "can't assign requested address".
-TRANSIENT = re.compile(
-    r"can't assign requested address|connection reset|unexpected EOF|i/o timeout|"
-    r"TLS handshake timeout|HTTP 50[234]|timed out|temporarily unavailable|"
-    r"stream error|GOAWAY|connection refused",
-    re.I,
-)
+# The publish path reaches GitHub through github.py, as the `hub` main() passes down. gh(), gh_pages() and
+# raw_file() below serve the commands that haven't moved there yet.
+TRANSIENT = github.TRANSIENT
 
 
 def gh(*args, json_out: bool = True, timeout: int = 120, tries: int = 3, input: str | None = None):
@@ -2176,8 +2170,6 @@ REF = re.compile(r"\{\{(\w+)\.(url|number)\}\}")
 # Kye asked on 2026-11-20 for an issue behind every PR, so people can see what's being worked on.
 # A disclosure line that names the model ends with "(<model name>, <model id>)".
 MODEL_ID = re.compile(r"\([^(),]+,\s*[a-z0-9][a-z0-9._-]*\)\s*$")
-# Repo permissions that may set labels on an issue or a PR.
-LABELERS = ("triage", "push", "maintain", "admin")
 
 
 def disclosure_problem(t: Target, text: str, line_start: bool = False) -> str:
@@ -2313,12 +2305,17 @@ def labels_at_create_problem(t: Target, title: str, labels: list[str]) -> str:
     return ""
 
 
-def body_edit_args(repo: str, url: str, body_file: Path) -> list[str]:
-    """The gh arguments that replace a posted PR's body, the way the repo's target allows."""
+def body_edit_how(repo: str) -> str:
+    """The way the repo's target allows a posted PR's body to be replaced: its profile's `body_edit`."""
     owner = TARGETS.owning(repo)[0]
-    if owner and owner.body_edit == "gh-api-patch":  # gh pr edit fails there
-        return ["api", "-X", "PATCH", f"repos/{repo}/pulls/{url.rstrip('/').split('/')[-1]}", "-F", f"body=@{body_file}"]
-    return ["pr", "edit", url, "--body-file", str(body_file)]
+    return owner.body_edit if owner else "gh-pr-edit"
+
+
+def body_edit_command(repo: str, url: str, body_file: Path) -> str:
+    """The gh command that replaces a posted PR's body from a file, for a line that says how to finish by hand."""
+    if body_edit_how(repo) == github.API_PATCH:  # gh pr edit fails there
+        return f"gh api -X PATCH repos/{repo}/pulls/{url.rstrip('/').split('/')[-1]} -F body=@{body_file}"
+    return f"gh pr edit {url} --body-file {body_file}"
 
 
 def load_manifest(task: Path, t: Target, typed: bool = False) -> tuple[dict, Target]:
@@ -2390,10 +2387,60 @@ def sections_problem(t: Target, body: str) -> str:
             f"{', '.join(off)}") if off else ""
 
 
-def docs_line_checks(t: Target, m: dict, pr: dict, name: str, body: str, security: bool = False) -> list[str]:
+# The publish check is two halves. The first fetches: it reads GitHub, the task folder and the clock, and keeps
+# what it found as frozen facts. The second judges: it turns those facts into PASS and FAIL lines and reads
+# nothing. A fetch that GitHub refused is a fact too, a Failed, so the judge still prints its line.
+
+
+@dataclass(frozen=True)
+class Failed:
+    """A fact that couldn't be fetched: the error's text, for the line that reports it."""
+
+    error: str
+
+
+def fetched(fetch, *args, **kwargs):
+    """What a fetch returns, or a Failed with the error's text when GitHub refuses it."""
+    try:
+        return fetch(*args, **kwargs)
+    except GhError as e:
+        return Failed(str(e))
+
+
+def manifest_texts(task: Path, m: dict) -> dict[str, str]:
+    """The text of every title and body file the manifest names, "" for one that's missing."""
+    return {name: (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
+            for pr in m["prs"] for name in text_gate.texts(pr)}
+
+
+def docs_pr_link(t: Target, body: str, security: bool) -> str | None:
+    """The docs PR a code body's `Docs:` line links by URL, which the check looks up on GitHub. None for a
+    security fix, whose line is never judged as a link."""
+    value = docs_line(body)
+    if value is None or (security and t.security_docs):
+        return None
+    return value if re.fullmatch(rf"https://github\.com/{re.escape(t.docs.repo)}/pull/\d+", value, re.I) else None
+
+
+def docs_facts(hub: github.GitHub, t: Target, m: dict, texts: dict[str, str]) -> dict[str, str | Failed]:
+    """The state of each docs PR that a code body links by URL, under a linked docs rule."""
+    states: dict[str, str | Failed] = {}
+    for pr in m["prs"] if t.docs_linked else []:
+        if pr["repo"] == t.code.repo:
+            security = marks_security(texts[pr["title"]], pr["labels"])
+            for name in text_gate.texts(pr)[1:]:
+                url = docs_pr_link(t, texts[name], security)
+                if url and url not in states:
+                    states[url] = fetched(lambda: hub.pr(url).state)
+    return states
+
+
+def docs_line_checks(t: Target, m: dict, pr: dict, name: str, body: str, security: bool = False,
+                     states: dict[str, str | Failed] | None = None) -> list[str]:
     """PASS and FAIL lines for a code PR body's `Docs:` line under a linked docs rule: it links a docs PR that
     publish.json holds or that exists, or says none is needed, which a public API change never gets. A security
-    fix, by its title or labels, gets no docs PR, and its line says what the profile's `security_docs_line` gives."""
+    fix, by its title or labels, gets no docs PR, and its line says what the profile's `security_docs_line` gives.
+    `states` is what docs_facts found."""
     tag, value = f"[{pr['id']}] {name}", docs_line(body)
     docs_prs = [p for p in m["prs"] if p["repo"] == t.docs.repo]
     if security and t.security_docs:
@@ -2416,14 +2463,12 @@ def docs_line_checks(t: Target, m: dict, pr: dict, name: str, body: str, securit
                     f'set "public_api": false on [{pr["id"]}] in publish.json']
         return [f"PASS {tag} Docs: no update needed, and publish.json says the change isn't public"]
     ref = re.fullmatch(r"\{\{(\w+)\.url\}\}", value)
-    url = re.fullmatch(rf"https://github\.com/{re.escape(t.docs.repo)}/pull/\d+", value, re.I)
     if ref and any(p["id"] == ref.group(1) for p in docs_prs):
         return [f"PASS {tag} Docs: links the docs PR [{ref.group(1)}]"]
-    if url:
-        try:
-            state = gh("pr", "view", value, "--json", "state")["state"]
-        except GhError as e:
-            return [f"FAIL {tag} Docs: link {value} could not be read: {e}"]
+    if docs_pr_link(t, body, security):
+        state = (states or {})[value]
+        if isinstance(state, Failed):
+            return [f"FAIL {tag} Docs: link {value} could not be read: {state.error}"]
         return [f"PASS {tag} Docs: links {value}, which is open" if state == "OPEN" else
                 f"FAIL {tag} Docs: link {value} is {state.lower()}; a docs PR merges after its API PR, "
                 "so a linked one is open and never closed without merging"]
@@ -2431,33 +2476,30 @@ def docs_line_checks(t: Target, m: dict, pr: dict, name: str, body: str, securit
             "publish.json, or `checked, no update needed`"]
 
 
-def docs_checks(t: Target, task: Path, m: dict) -> list[str]:
-    """What a linked docs rule asks of the PRs in a task folder: each code body follows the PR template and has its
-    `Docs:` line, and each docs PR opens by naming the code PR it documents."""
+def docs_lines(t: Target, m: dict, texts: dict[str, str], states: dict[str, str | Failed] | None = None) -> list[str]:
+    """What a linked docs rule asks of a manifest's PRs: each code body follows the PR template and has its
+    `Docs:` line, and each docs PR opens by naming the code PR it documents. `texts` is manifest_texts' and
+    `states` docs_facts'."""
     if not t.docs_linked:
         return []
     lines = []
-
-    def read(name: str) -> str:
-        return (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
-
     code_ids = sorted(p["id"] for p in m["prs"] if p["repo"] == t.code.repo)
-    security = any(marks_security(read(p["title"]), p["labels"]) for p in m["prs"] if p["repo"] == t.code.repo)
+    security = any(marks_security(texts[p["title"]], p["labels"]) for p in m["prs"] if p["repo"] == t.code.repo)
     if m.get("security") and t.security_docs and not security:
         lines.append(f"FAIL publish.json marks a security fix, but no {t.code.label} title or label does; give it a "
                      "`[SECURITY]` title, which takes the security label, so reviewers see why it has no docs PR")
     for pr in m["prs"]:
         if pr["repo"] == t.code.repo:
             for name in text_gate.texts(pr)[1:]:
-                problem = sections_problem(t, read(name))
+                problem = sections_problem(t, texts[name])
                 lines.append(f"FAIL [{pr['id']}] {name} {problem}" if problem
                              else f"PASS [{pr['id']}] {name} follows the PR template")
-                lines += docs_line_checks(t, m, pr, name, read(name), marks_security(read(pr["title"]), pr["labels"]))
+                lines += docs_line_checks(t, m, pr, name, texts[name], marks_security(texts[pr["title"]], pr["labels"]), states)
         elif pr["repo"] == t.docs.repo and security and t.security_docs:
             lines.append(f"FAIL [{pr['id']}] a security fix gets no {t.docs.repo} PR, even for a status code, an error "
                          "body or a limit a client can see; take this PR out of publish.json")
         elif pr["repo"] == t.docs.repo:
-            first = next((line for line in read(pr["body"]).splitlines() if line.strip()), "")
+            first = next((line for line in texts[pr["body"]].splitlines() if line.strip()), "")
             found = re.match(rf"Docs for {re.escape(t.code.repo)}#(\d+|\{{\{{(\w+)\.number\}}\}})\. Merge after it\.", first)
             ok = found and (found.group(2) is None or found.group(2) in code_ids)
             lines.append(f"PASS [{pr['id']}] {pr['body']} opens by naming the PR it documents" if ok else
@@ -2466,52 +2508,82 @@ def docs_checks(t: Target, task: Path, m: dict) -> list[str]:
     return lines
 
 
-def issue_checks(t: Target, task: Path, m: dict, recorded: int | None = None) -> list[str]:
+@dataclass(frozen=True)
+class IssueFacts:
+    """What GitHub holds for the issue check: the one issue the code PR bodies close, None when they close
+    none or several, and the body of each posted code PR that a docs PR names, by its number as written."""
+
+    issue: github.Issue | Failed | None = None
+    code_bodies: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+def named_code_pr(t: Target, docs_body: str) -> str | None:
+    """The number of the posted code PR a docs PR's body opens by naming."""
+    match = re.match(rf"Docs for {re.escape(t.code.repo)}#(\d+)\.", docs_body.lstrip())
+    return match[1] if match else None
+
+
+def closed_issues(t: Target, m: dict, texts: dict[str, str], recorded: int | None) -> set[int]:
+    """The issues the code PR bodies link, with the recorded one."""
+    numbers = {recorded} if recorded else set()
+    for pr in (p for p in m["prs"] if p["repo"] == t.code.repo):
+        for name in text_gate.texts(pr)[1:]:
+            body = strip_code(texts[name])
+            if issue_ref(t, body):
+                numbers.update(map(int, issue_pattern(t).findall(body)))
+    return numbers
+
+
+def issue_facts(hub: github.GitHub, t: Target, m: dict, texts: dict[str, str], recorded: int | None = None) -> IssueFacts:
+    """Fetch what issue_lines judges. A code PR body that can't be read raises GhError; an issue that can't
+    is a Failed."""
+    if m.get("security") and not recorded:
+        return IssueFacts()
+    bodies = {}
+    if recorded and t.docs_linked:
+        for pr in (p for p in m["prs"] if p["repo"] == t.docs.repo):
+            number = named_code_pr(t, texts[pr["body"]])
+            if number:
+                bodies[number] = hub.pr(t.code.repo, number).body
+    numbers = closed_issues(t, m, texts, recorded)
+    return IssueFacts(fetched(hub.issue, t.code.repo, min(numbers)) if len(numbers) == 1 else None, bodies)
+
+
+def issue_lines(t: Target, m: dict, texts: dict[str, str], recorded: int | None = None,
+                found: IssueFacts = IssueFacts()) -> list[str]:
     """Each code PR closes an open issue, and each docs PR names it. A security fix needs one only when its record names one."""
     if m.get("security") and not recorded:
         return []
-    lines, numbers = [], set()
-
-    def read(name: str) -> str:
-        return (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
-
+    lines = []
     code = t.code.repo
     for pr in (p for p in m["prs"] if p["repo"] == code):
         for name in text_gate.texts(pr)[1:]:
-            body = strip_code(read(name))
-            found = issue_ref(t, body)
             where = f" in its first {t.issue_link_lines} lines" if t.issue_link_lines else ""
-            if found:
-                numbers.update(map(int, issue_pattern(t).findall(body)))
-            else:
+            if not issue_ref(t, strip_code(texts[name])):
                 lines.append(f"FAIL [{pr['id']}] {name} closes no issue{where}: write Closes #N, "
                              "or Part of #N for one PR of a split")
+    numbers = closed_issues(t, m, texts, recorded)
     if recorded:
         if numbers - {recorded}:
             lines.append(f"FAIL code PR must name recorded issue #{recorded}")
-        numbers.add(recorded)
         if t.docs_linked:
             for pr in m["prs"]:
-                if pr["repo"] != t.docs.repo:
-                    continue
-                match = re.match(rf"Docs for {re.escape(code)}#(\d+)\.", read(pr["body"]).lstrip())
-                if match:
-                    body = gh("pr", "view", match[1], "--repo", code, "--json", "body").get("body") or ""
-                    body = strip_code(body)
+                number = named_code_pr(t, texts[pr["body"]]) if pr["repo"] == t.docs.repo else None
+                if number:
+                    body = strip_code(found.code_bodies[number])
                     if not issue_ref(t, body) or set(issue_pattern(t).findall(body)) != {str(recorded)}:
-                        lines.append(f"FAIL code PR #{match[1]} must name recorded issue #{recorded}")
+                        lines.append(f"FAIL code PR #{number} must name recorded issue #{recorded}")
     if len(numbers) > 1:
         return lines + [f"FAIL the {t.code.label} bodies close different issues: {', '.join(f'#{n}' for n in sorted(numbers))}"]
     for number in numbers:
-        try:
-            issue = gh("api", f"repos/{code}/issues/{number}")
-            ok = issue["state"] == "open" and "pull_request" not in issue
+        if isinstance(found.issue, Failed):
+            lines.append(f"FAIL could not read issue #{number}: {found.issue.error}")
+        else:
+            ok = found.issue.state == "OPEN" and not found.issue.is_pr
             lines.append(f"PASS #{number} is an open issue" if ok else f"FAIL #{number} is not an open issue")
-        except GhError as e:
-            lines.append(f"FAIL could not read issue #{number}: {e}")
         for pr in (p for p in m["prs"] if p["repo"] != code and not t.docs_linked):  # a linked one names its code PR
             for name in text_gate.texts(pr)[1:]:
-                refs = re.findall(rf"(?<![\w.-]){re.escape(code)}(?:#|/issues/)(\d+)\b", read(name), re.I)
+                refs = re.findall(rf"(?<![\w.-]){re.escape(code)}(?:#|/issues/)(\d+)\b", texts[name], re.I)
                 if str(number) not in refs:
                     lines.append(f"FAIL [{pr['id']}] {name} doesn't name {code}#{number}")
                 elif set(refs) != {str(number)}:
@@ -2546,61 +2618,154 @@ def upstream_checks(t: Target, task: Path, m: dict) -> list[str]:
     return lines
 
 
-def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
+@dataclass(frozen=True)
+class EntryFacts:
+    """What GitHub and the clone hold for one entry of publish.json.
+
+    `live` is the SHA its fork branch is at, `posted` the PR already opened from that branch, `compared` its
+    head against its base, and `since` what the base gained after the branch point, None when it gained
+    nothing. `copies` is the copies check's lines for a code PR, `rivals` competition's rows when the entry
+    names terms, and `base_texts` the text on the base of each file a base_counts check names. After a
+    `compared` that failed, `copies` and `since` were never fetched.
+    """
+
+    live: str | Failed
+    posted: github.PR | None | Failed = None
+    compared: github.Comparison | Failed = github.Comparison()
+    copies: list[str] | Failed | None = None
+    since: github.Comparison | Failed | None = None
+    rivals: list[dict] | Failed | None = None
+    base_texts: dict[str, str | None] = dataclasses.field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PublishFacts:
+    """Everything the publish check judges, fetched once.
+
+    `texts` is manifest_texts', `text_approved` when Khalil's approval was hashed, `changed` the approved files
+    that differ since, `upstream` the rules watch's lines, `permit` the Council record's answer, `issues` the
+    issue check's facts (None under a legacy mark or a permit that failed), `docs` docs_facts' and `entries`
+    an EntryFacts per PR id.
+    """
+
+    today: dt.date
+    now: dt.datetime
+    login: str | Failed
+    texts: dict[str, str]
+    permit: council.Permit | Failed
+    entries: dict[str, EntryFacts]
+    text_approved: dt.datetime | None = None
+    changed: tuple[str, ...] = ()
+    upstream: tuple[str, ...] = ()
+    issues: IssueFacts | Failed | None = None
+    docs: dict[str, str | Failed] = dataclasses.field(default_factory=dict)
+
+
+def entry_facts(hub: github.GitHub, t: Target, pr: dict) -> EntryFacts:
+    """Fetch one entry's facts. The copies check and competition still reach GitHub their own way."""
+    repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
+    head = f"{owner}:{pr['sha']}"
+    live = fetched(hub.head, f"{owner}/{repo.split('/')[1]}", branch)
+    posted = fetched(posted_pr, hub, pr)
+    compared = fetched(hub.compare, repo, pr["base"], head)
+    copies = since = rivals = None
+    if not isinstance(compared, Failed):
+        if repo == t.code.repo:
+            try:
+                copies = []
+                patch = hub.compare(repo, pr["base"], head, patch=True).patch
+                if added_defs(t, patch):  # only then does it need the clone
+                    clone = t.code.clone()
+                    remote = upstream_remote(clone, repo)
+                    copies = copies_for(t, patch, clone, f"{remote}/{pr['base']}", set(pr.get("copies_allow") or []),
+                                        fetch=(remote, pr["base"]))
+            except (SystemExit, GhError) as e:
+                copies = Failed(str(e))
+        if compared.behind:
+            since = fetched(hub.compare, repo, compared.merge_base, pr["base"])
+    comp = pr.get("competition") or {}
+    if comp.get("terms"):
+        rivals = fetched(competition, repo, comp["terms"], comp.get("removed"), set(comp.get("allow") or []))
+    base_texts = {check["path"]: hub.file(repo, check["path"], pr["base"]) for check in pr.get("base_counts") or []}
+    return EntryFacts(live, posted, compared, copies, since, rivals, base_texts)
+
+
+def publish_facts(hub: github.GitHub, t: Target, task: Path, m: dict) -> PublishFacts:
+    """Fetch everything the publish check judges. This is the check's only I/O."""
+    texts = manifest_texts(task, m)
+    login = fetched(hub.login)
+    text_approved = text_gate.approved_at(task)
+    changed = tuple(text_gate.changes(task, m)) if text_approved else ()
+    upstream = tuple(upstream_checks(t, task, m))
+    issues = None
+    try:
+        permit = direction_permit(hub, t, task, m)
+    except (SystemExit, GhError) as e:
+        permit = Failed(str(e))
+    else:
+        if not permit.legacy:
+            issues = fetched(issue_facts, hub, t, m, texts, permit.number)
+    docs = docs_facts(hub, t, m, texts)
+    entries = {pr["id"]: entry_facts(hub, t, pr) for pr in m["prs"]}
+    return PublishFacts(dt.date.today(), now_utc(), login, texts, permit, entries, text_approved, changed, upstream,
+                        issues, docs)
+
+
+def publish_lines(t: Target, m: dict, on: str | None, facts: PublishFacts) -> list[str]:
+    """Judge the facts: the publish check's PASS, FAIL, WARN and INFO lines, in order. It reads nothing."""
     lines: list[str] = []
+    texts = facts.texts
 
     def say(status: str, text: str):
         lines.append(f"{status} {text}")
 
-    if on and dt.date.today().isoformat() != on:
-        say("FAIL", f"today is {dt.date.today()}, but this publish is for {on}; a missed T3 run moves to next week")
+    if on and facts.today.isoformat() != on:
+        say("FAIL", f"today is {facts.today}, but this publish is for {on}; a missed T3 run moves to next week")
     owners = {pr["head"].split(":")[0] for pr in m["prs"]}
-    try:
-        login = gh("api", "user", "--jq", ".login", json_out=False).strip()
-        say("PASS" if login in owners else "FAIL", f"gh logged in as {login}")
-    except GhError as e:
-        say("FAIL", f"gh auth: {e}")
-    text_approved = text_gate.approved_at(task)
-    approved_at = text_approved or now_utc()
+    if isinstance(facts.login, Failed):
+        say("FAIL", f"gh auth: {facts.login.error}")
+    else:
+        say("PASS" if facts.login in owners else "FAIL", f"gh logged in as {facts.login}")
+    approved_at = facts.text_approved or facts.now
     ids = {pr["id"] for pr in m["prs"]}
     order = [pr["id"] for pr in m["prs"]]
     for i, pr in enumerate(m["prs"]):
-        title = (task / pr["title"]).read_text(encoding="utf-8") if (task / pr["title"]).exists() else ""
-        later = sorted({ref for ref, _ in REF.findall(title)} & set(order[i:]))
+        later = sorted({ref for ref, _ in REF.findall(texts[pr["title"]])} & set(order[i:]))
         if later:
             say("FAIL", f"[{pr['id']}] {pr['title']} names {', '.join(later)}, which posts after it; "
                         "titles aren't edited after posting, so reorder publish.json")
     for pr in m["prs"]:
         for name in text_gate.texts(pr):
-            text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
-            unknown = sorted({ref for ref, _ in REF.findall(text)} - ids)
+            unknown = sorted({ref for ref, _ in REF.findall(texts[name])} - ids)
             if unknown:
                 say("FAIL", f"[{pr['id']}] {name} names unknown PR ids: {', '.join(unknown)}")
-    if not text_approved:
+    if not facts.text_approved:
         say("FAIL", "no approved.sha256: run `publish approve` after Khalil approves the text")
     else:
-        bad = text_gate.changes(task, m)
+        bad = facts.changed
         say("FAIL" if bad else "PASS", f"approved text changed or missing: {', '.join(bad)}" if bad else "approved text and publish.json unchanged")
     if not text_gate.answered(m):  # only Khalil approves PR text; Sol's APPROVE is not an answer
         say("FAIL", "no record of Khalil's answer at the text gate; ask him, then run "
                     "`publish approve --question <file> --answer <his reply>`")
-    lines += upstream_checks(t, task, m)
+    lines += facts.upstream
     direction_approved = None
-    try:
-        permit = direction_permit(t, task, m)
-        direction_approved = permit.approved_at
-        if not permit.legacy:
-            lines += issue_checks(t, task, m, permit.number)
-    except (SystemExit, GhError) as e:
-        say("FAIL", str(e).removeprefix("FAIL "))
-    lines += docs_checks(t, task, m)
+    if isinstance(facts.permit, Failed):
+        say("FAIL", facts.permit.error.removeprefix("FAIL "))
+    else:
+        direction_approved = facts.permit.approved_at
+        if isinstance(facts.issues, Failed):
+            say("FAIL", facts.issues.error.removeprefix("FAIL "))
+        elif not facts.permit.legacy:
+            lines += issue_lines(t, m, texts, facts.permit.number, facts.issues)
+    lines += docs_lines(t, m, texts, facts.docs)
     for pr in m["prs"]:
         repo, (owner, branch) = pr["repo"], pr["head"].split(":", 1)
         fork = f"{owner}/{repo.split('/')[1]}"
         tag = f"[{pr['id']}]"
-        title = (task / pr["title"]).read_text(encoding="utf-8") if (task / pr["title"]).exists() else ""
+        found = facts.entries[pr["id"]]
+        title = texts[pr["title"]]
         for name in text_gate.texts(pr):
-            text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
+            text = texts[name]
             holes = sorted(set(PLACEHOLDER.findall(text)))
             if holes:
                 say("FAIL", f"{tag} {name} still has placeholders: {' '.join(holes)}")
@@ -2618,37 +2783,33 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             say("FAIL" if problem else "PASS", f"{tag} labels {problem or ', '.join(pr['labels'])}")
         elif pr["labels"]:
             say("FAIL", f"{tag} has labels to set at create, but {repo} takes them another way; remove them")
-        try:
-            live = gh("api", f"repos/{fork}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
-        except GhError as e:
-            live = f"missing ({str(e)[:80]})"
+        live = f"missing ({found.live.error[:80]})" if isinstance(found.live, Failed) else found.live
         say("PASS" if live == pr["sha"] else "FAIL", f"{tag} {fork}:{branch} is at {live[:8]}, expected {pr['sha'][:8]}")
-        try:
-            existing = posted_pr(pr)
-            if not existing:
-                say("PASS", f"{tag} no PR yet for {branch}")
-            elif resumable(pr, existing):
-                say("PASS", f"{tag} already posted from the approved head as {existing['url']}; post resumes after it")
-            else:
-                say("FAIL", f"{tag} PR already exists: {existing['url']}")
-        except GhError as e:
-            say("FAIL", f"{tag} could not list PRs for {branch}: {e}")
-        try:
-            cmp = gh("api", f"repos/{repo}/compare/{pr['base']}...{owner}:{pr['sha']}")
-            say("INFO", f"{tag} ahead {cmp['ahead_by']}, behind {cmp['behind_by']} of {pr['base']}")
-            commits = [(c["sha"], c["commit"]["message"], len(c["parents"])) for c in cmp.get("commits") or []]
-            early = council.early_commits(direction_approved, cmp.get("commits") or [])
+        if isinstance(found.posted, Failed):
+            say("FAIL", f"{tag} could not list PRs for {branch}: {found.posted.error}")
+        elif not found.posted:
+            say("PASS", f"{tag} no PR yet for {branch}")
+        elif resumable(pr, found.posted):
+            say("PASS", f"{tag} already posted from the approved head as {found.posted.url}; post resumes after it")
+        else:
+            say("FAIL", f"{tag} PR already exists: {found.posted.url}")
+        cmp = found.compared
+        if isinstance(cmp, Failed):
+            say("FAIL", f"{tag} compare failed: {cmp.error}")
+        else:
+            say("INFO", f"{tag} ahead {cmp.ahead}, behind {cmp.behind} of {pr['base']}")
+            commits = [(c.sha, c.message, c.parents) for c in cmp.commits]
+            early = council.early_commits(direction_approved, cmp.commits)
             if early:
                 say("FAIL", f"{tag} {', '.join(sha[:8] for sha in early)} written before the council approved the spec at "
                             f"{direction_approved}; tell Khalil, then redo the change from the approved spec in a new commit")
             elif direction_approved:
                 say("PASS", f"{tag} every commit was written after the council approved the spec")
             refused = models.commit_problems(commits, t.models)
-            if len(commits) != cmp["ahead_by"]:
-                refused.append(f"only {len(commits)} of {cmp['ahead_by']} commits could be read, so their models aren't checked")
+            if len(commits) != cmp.ahead:
+                refused.append(f"only {len(commits)} of {cmp.ahead} commits could be read, so their models aren't checked")
             for name in text_gate.texts(pr)[1:]:  # what the body itself names is disclosure_problem's, above
-                text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
-                refused += [f"{name} {p}" for p in models.body_problems(text, t.disclosure, commits, t.models) if "leaves out" in p]
+                refused += [f"{name} {p}" for p in models.body_problems(texts[name], t.disclosure, commits, t.models) if "leaves out" in p]
             for p in refused:
                 say("FAIL", f"{tag} {p}")
             if any(p.startswith("commit ") for p in refused):
@@ -2656,47 +2817,36 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
             if not refused:
                 say("PASS", f"{tag} every commit credits only accepted models, and the body names each one")
             if repo == t.code.repo and t.label_mode == "body-line":
-                paths = [f["filename"] for f in cmp.get("files") or []]
                 for name in text_gate.texts(pr):
-                    text = (task / name).read_text(encoding="utf-8") if (task / name).exists() else ""
-                    problem = labels_problem(t, title, text, paths) if name != pr["title"] else ""
+                    problem = labels_problem(t, title, texts[name], list(cmp.files)) if name != pr["title"] else ""
                     if problem:
                         say("FAIL", f"{tag} {name} {problem}")
-            if pr.get("commits") and cmp["ahead_by"] != pr["commits"]:
-                say("FAIL", f"{tag} expected {pr['commits']} commit(s) ahead of {pr['base']}, found {cmp['ahead_by']}")
+            if pr.get("commits") and cmp.ahead != pr["commits"]:
+                say("FAIL", f"{tag} expected {pr['commits']} commit(s) ahead of {pr['base']}, found {cmp.ahead}")
             if repo == t.code.repo:
-                copies, broken = [], ""
-                try:
-                    patch = gh("api", f"repos/{repo}/compare/{pr['base']}...{owner}:{pr['sha']}", "-H",
-                               "Accept: application/vnd.github.diff", json_out=False)
-                    if added_defs(t, patch):  # only then does it need the clone
-                        clone = t.code.clone()
-                        remote = upstream_remote(clone, repo)
-                        copies = copies_for(t, patch, clone, f"{remote}/{pr['base']}", set(pr.get("copies_allow") or []),
-                                            fetch=(remote, pr["base"]))
-                except (SystemExit, GhError) as e:
-                    broken = str(e)
+                broken = found.copies.error if isinstance(found.copies, Failed) else ""
+                copies = [] if isinstance(found.copies, Failed) else found.copies
+                if isinstance(found.copies, Failed):
                     say("FAIL", f"{tag} the copies check could not run: {broken}")
                 for line in copies:
                     say("FAIL", f"{tag} {line}; {COPY_ADVICE}")
                 if not copies and not broken:
                     say("PASS", f"{tag} no new function repeats one on {pr['base']} or in another of my open PRs")
-            mine = {f["filename"] for f in cmp.get("files") or []}
-            if cmp["behind_by"]:
-                since = gh("api", f"repos/{repo}/compare/{cmp['merge_base_commit']['sha']}...{pr['base']}")
-                touched = sorted(mine & {f["filename"] for f in since.get("files") or []})
+            if isinstance(found.since, Failed):
+                say("FAIL", f"{tag} compare failed: {found.since.error}")
+            elif cmp.behind:
+                touched = sorted(set(cmp.files) & set(found.since.files))
                 if touched:
                     level = "FAIL" if pr["drift"] == "fail" else "WARN"
                     say(level, f"{tag} {pr['base']} changed {', '.join(touched)} since the branch point; rebase first")
                 else:
                     say("PASS", f"{tag} nothing on {pr['base']} touched this PR's files since the branch point")
-        except GhError as e:
-            say("FAIL", f"{tag} compare failed: {e}")
         comp = pr.get("competition") or {}
         if comp.get("terms"):
-            try:
-                rows = [r for r in competition(repo, comp["terms"], comp.get("removed"), set(comp.get("allow") or []))
-                        if r["author"].lower() != owner.lower()]
+            if isinstance(found.rivals, Failed):
+                say("FAIL", f"{tag} competition check failed: {found.rivals.error}")
+            else:
+                rows = [r for r in found.rivals if r["author"].lower() != owner.lower()]
                 blocking = []
                 for r in rows:
                     if comp.get("removed") and r.get("removes_same") is None:
@@ -2711,81 +2861,59 @@ def publish_checks(t: Target, task: Path, m: dict, on: str | None) -> list[str]:
                     say("FAIL", f"{tag} #{r['number']} by {r['author']} ({r['state'].lower()}): {why} {r['url']}")
                 if not blocking:
                     say("PASS", f"{tag} no competing PR")
-            except GhError as e:
-                say("FAIL", f"{tag} competition check failed: {e}")
         for check in pr.get("base_counts") or []:
-            text = raw_file(repo, check["path"], pr["base"])
+            text = found.base_texts[check["path"]]
             have = text.count(check["needle"]) if text is not None else 0
             ok = have == check["count"]
             say("PASS" if ok else "FAIL", f"{tag} {check['path']} has {have} of '{check['needle']}' on {pr['base']}, expected {check['count']}")
     return lines
 
 
-def wait_for_label(t: Target, url: str, seconds: int) -> bool:
-    deadline = time.monotonic() + seconds
+def publish_checks(hub: github.GitHub, t: Target, task: Path, m: dict, on: str | None) -> list[str]:
+    """The publish check: fetch the facts, then judge them."""
+    return publish_lines(t, m, on, publish_facts(hub, t, task, m))
+
+
+def wait_for_label(hub: github.GitHub, t: Target, url: str, seconds: int) -> bool:
+    """Whether the labeler's AI label shows up on a PR within `seconds`, looking every 20."""
+    deadline = github.clock() + seconds
     while True:
         try:
-            labels = gh("pr", "view", url, "--json", "labels")["labels"]
-            if any(label["name"] == t.ai_label for label in labels):
+            if t.ai_label in hub.pr(url).labels:
                 return True
         except GhError:
             pass
-        if time.monotonic() >= deadline:
+        if github.clock() >= deadline:
             return False
-        time.sleep(20)
+        github.sleep(20)
 
 
-def posted_pr(pr: dict) -> dict | None:
+def posted_pr(hub: github.GitHub, pr: dict) -> github.PR | None:
     """The PR already opened from this entry's fork branch, if any.
 
     Args:
+        hub: GitHub.
         pr: One entry of publish.json.
 
     Returns:
-        Its number, url, state, head SHA and base branch, or None.
+        The PR, or None.
     """
     owner, branch = pr["head"].split(":", 1)
-    for found in gh("pr", "list", "--repo", pr["repo"], "--state", "all", "--head", branch, "--json",
-                    "number,url,headRepositoryOwner,headRefOid,baseRefName,state") or []:
-        if found["headRepositoryOwner"]["login"].lower() == owner.lower():
+    for found in hub.prs(pr["repo"], state="all", head=branch):
+        if found.head_owner.lower() == owner.lower():
             return found
     return None
 
 
-def resumable(pr: dict, found: dict) -> bool:
+def resumable(pr: dict, found: github.PR) -> bool:
     """Whether an existing PR is this entry, posted from its approved SHA by a post that stopped partway."""
-    return (found.get("state"), found.get("headRefOid"), found.get("baseRefName")) == ("OPEN", pr["sha"], pr["base"])
+    return (found.state, found.sha, found.base) == ("OPEN", pr["sha"], pr["base"])
 
 
-def add_labels(pr: dict, number: int | str) -> None:
-    """Set the entry's labels over REST. gh pr create --label uses updatePullRequest, which Swarms-API refuses (#1263)."""
-    if not pr["labels"]:
-        return
-    try:
-        gh("api", "-X", "POST", f"repos/{pr['repo']}/issues/{number}/labels",
-           *[arg for label in pr["labels"] for arg in ("-f", f"labels[]={label}")])
-    except GhError:
-        pass  # check_labels prints the WARN line with the command to add them
-
-
-def create_pr(pr: dict, title: str, body_file: Path) -> str:
-    try:
-        url = gh("pr", "create", "--repo", pr["repo"], "--base", pr["base"], "--head", pr["head"],
-                 "--title", title, "--body-file", body_file, json_out=False, tries=1).strip().splitlines()[-1]
-    except GhError as e:
-        if "rate limit" not in str(e).lower():
-            raise
-        # GraphQL is used up; REST has its own budget.
-        url = gh("api", f"repos/{pr['repo']}/pulls", "-f", f"title={title}", "-f", f"head={pr['head']}",
-                 "-f", f"base={pr['base']}", "-F", f"body=@{body_file}", tries=1)["html_url"]
-    add_labels(pr, url.rstrip("/").split("/")[-1])
-    return url
-
-
-def check_labels(pr: dict, number: int) -> str:
+def check_labels(hub: github.GitHub, pr: dict, number: int) -> str:
     """The LABEL or WARN line for the labels a PR was meant to get at create."""
     try:
-        have = {label["name"] for label in gh("api", f"repos/{pr['repo']}/issues/{number}")["labels"]}
+        have = set(hub.labels(pr["repo"], number))
     except GhError as e:
         return f"WARN [{pr['id']}] could not read its labels: {e}"
     missing = [label for label in pr["labels"] if label not in have]
@@ -2796,9 +2924,12 @@ def check_labels(pr: dict, number: int) -> str:
     return f"LABEL [{pr['id']}] {', '.join(pr['labels'])} set"
 
 
-def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
+def publish_post(hub: github.GitHub, t: Target, task: Path, m: dict, label_wait: int) -> int:
     posted: dict[str, dict] = {}
-    scratch = Path(tempfile.mkdtemp(prefix="swarms-publish-"))
+
+    def edit_body(pr: dict, body: str) -> None:
+        hub.edit_body(pr["repo"], posted[pr["id"]]["number"], body, how=body_edit_how(pr["repo"]))
+
     for pr in m["prs"]:
         title = render((task / pr["title"]).read_text(encoding="utf-8").strip(), posted)
         if "(linked in a moment)" in title:  # publish check refuses this order; kept as a guard
@@ -2806,21 +2937,24 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
                 record_post(m, posted)
             print(f"RESULT PARTIAL: [{pr['id']}] title refers to a PR posted after it; reorder publish.json")
             return 3
-        found = posted_pr(pr)
+        found = posted_pr(hub, pr)
         if found and resumable(pr, found):  # opened by an earlier post that stopped partway
-            posted[pr["id"]] = {"url": found["url"], "number": found["number"], "title": title}
-            print(f"RESUMED {pr['id']} {found['url']}", flush=True)
+            posted[pr["id"]] = {"url": found.url, "number": found.number, "title": title}
+            print(f"RESUMED {pr['id']} {found.url}", flush=True)
             if pr["labels"]:
-                add_labels(pr, found["number"])
-                print(check_labels(pr, found["number"]), flush=True)
+                try:
+                    hub.add_labels(pr["repo"], found.number, pr["labels"])
+                except GhError:
+                    pass  # check_labels prints the WARN line with the command to add them
+                print(check_labels(hub, pr, found.number), flush=True)
             continue
         if council.legacy_pr(task):
             print("FAIL existing legacy PR cannot open a new PR")
             return 1
-        body_file = scratch / f"{pr['id']}.md"
-        body_file.write_text(render((task / pr["body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
         try:
-            url = create_pr(pr, title, body_file)
+            opened = hub.open_pr(pr["repo"], base=pr["base"], head=pr["head"], title=title,
+                                 body=render((task / pr["body"]).read_text(encoding="utf-8"), posted),
+                                 labels=tuple(pr["labels"]))
         except GhError as e:
             done = ", ".join(p["url"] for p in posted.values()) or "nothing"
             left = ", ".join(p["id"] for p in m["prs"] if p["id"] not in posted)
@@ -2829,10 +2963,10 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
             print(f"RESULT PARTIAL: [{pr['id']}] gh pr create failed ({e}); already posted: {done}; "
                   f"not posted: {left}. Fix the error, then rerun publish post: it resumes after the PRs already posted.")
             return 3
-        posted[pr["id"]] = {"url": url, "number": int(url.rstrip("/").split("/")[-1]), "title": title}
-        print(f"OPENED {pr['id']} {url}", flush=True)
+        posted[pr["id"]] = {"url": opened.url, "number": opened.number, "title": title}
+        print(f"OPENED {pr['id']} {opened.url}", flush=True)
         if pr["labels"]:
-            print(check_labels(pr, posted[pr["id"]]["number"]), flush=True)
+            print(check_labels(hub, pr, opened.number), flush=True)
         elif pr["repo"] == t.code.repo and t.label_mode == "body-line":  # Kye's #4343: the report says so
             print(f"LABEL [{pr['id']}] not set: no permission to label {pr['repo']}, so the body opens with its "
                   "Labels: line", flush=True)
@@ -2841,36 +2975,31 @@ def publish_post(t: Target, task: Path, m: dict, label_wait: int) -> int:
     for pr in m["prs"]:
         template = (task / pr["body"]).read_text(encoding="utf-8")
         if any(ref not in posted or list(posted).index(ref) > list(posted).index(pr["id"]) for ref, _ in REF.findall(template)):
-            body_file = scratch / f"{pr['id']}.final.md"
-            body_file.write_text(render(template, posted), encoding="utf-8")
             try:
-                gh(*body_edit_args(pr["repo"], posted[pr["id"]]["url"], body_file), json_out=False)
+                edit_body(pr, render(template, posted))
                 print(f"LINKED {pr['id']} body now names the other PRs")
             except GhError as e:
                 keep = task / f"{pr['id']}.linked.md"
-                keep.write_text(body_file.read_text(encoding="utf-8"), encoding="utf-8")
+                keep.write_text(render(template, posted), encoding="utf-8")
                 print(f"WARN [{pr['id']}] could not fill the links: {e}")
-                unfinished[pr["id"]] = "gh " + " ".join(body_edit_args(pr["repo"], posted[pr["id"]]["url"], keep))
+                unfinished[pr["id"]] = body_edit_command(pr["repo"], posted[pr["id"]]["url"], keep)
     for pr in m["prs"]:
         if not pr["label"]:
             continue
         url = posted[pr["id"]]["url"]
-        if wait_for_label(t, url, label_wait):
+        if wait_for_label(hub, t, url, label_wait):
             print(f"LABEL [{pr['id']}] {t.ai_label} present")
         elif pr.get("relabel_body"):
-            body_file = scratch / f"{pr['id']}.relabel.md"
-            body_file.write_text(render((task / pr["relabel_body"]).read_text(encoding="utf-8"), posted), encoding="utf-8")
             try:
-                gh(*body_edit_args(pr["repo"], url, body_file), json_out=False)
+                edit_body(pr, render((task / pr["relabel_body"]).read_text(encoding="utf-8"), posted))
                 if unfinished.pop(pr["id"], None):
                     print(f"LINKED {pr['id']} the wording edit filled the links")
-                got = wait_for_label(t, url, label_wait)
+                got = wait_for_label(hub, t, url, label_wait)
                 print(f"LABEL [{pr['id']}] {t.ai_label} {'present after the wording edit' if got else 'still missing after the wording edit'}")
             except GhError as e:
                 print(f"WARN [{pr['id']}] relabel edit failed: {e}")
         else:
             print(f"WARN [{pr['id']}] {t.ai_label} missing and no relabel_body to re-run the labeler")
-    shutil.rmtree(scratch, ignore_errors=True)
     record_post(m, posted)
     urls = " ".join(p["url"] for p in posted.values())
     if unfinished:
@@ -3770,8 +3899,8 @@ def run_council(a):
         if not number.isdigit():
             raise SystemExit("FAIL give PR number")
         repo = a.t.repo_for(a.repo).repo
-        pr = gh("pr", "view", number, "--repo", repo, "--json", "state,author")
-        if pr["state"] != "OPEN" or pr["author"]["login"] != USER:
+        pr = a.hub.pr(repo, number)
+        if pr.state != "OPEN" or pr.author != USER:
             raise SystemExit("FAIL expected my open PR")
         council.mark_legacy(task, a.t.name, [dict(repo=repo, number=int(number))])
         print(f"Marked {task} legacy")
@@ -3797,12 +3926,13 @@ def run_council(a):
         print(council.check(task, a.push, a.changes, typed))
 
 
-def direction_permit(t, task, m):
+def direction_permit(hub, t, task, m):
     """The Council record's answer to whether the item may publish this manifest's PRs. A mark for an existing PR
     is judged against what GitHub holds for it, fetched here."""
     want, pr = council.legacy_pr(task), m["prs"][0]
-    found = posted_pr(pr) if want and len(m["prs"]) == 1 and pr["repo"] == want["repo"] else None
-    return council.may_publish(task, t.name, text_gate.destinations(m), bool(m.get("security")), found)
+    found = posted_pr(hub, pr) if want and len(m["prs"]) == 1 and pr["repo"] == want["repo"] else None
+    return council.may_publish(task, t.name, text_gate.destinations(m), bool(m.get("security")),
+                               found and {"number": found.number, "state": found.state})
 
 
 def cmd_publish(a):
@@ -3817,7 +3947,7 @@ def cmd_publish(a):
             if not branch:
                 continue
             fork = f"{USER}/{repo.split('/')[1]}"
-            sha = gh("api", f"repos/{fork}/git/ref/heads/{branch}", "--jq", ".object.sha", json_out=False).strip()
+            sha = a.hub.head(fork, branch)
             code = repo == t.code.repo
             prs.append({"id": t.name if code else "docs", "repo": repo, "head": f"{USER}:{branch}", "sha": sha,
                         "title": "pr_title.txt" if code else "docs_title.txt",
@@ -3833,12 +3963,12 @@ def cmd_publish(a):
     with tasks_root.access(task):
         m, t = load_manifest(task, a.t, a.target_given)
     if a.action == "approve":
-        direction_permit(t, task, m)
+        direction_permit(a.hub, t, task, m)
         question = Path(a.question).read_text(encoding="utf-8") if a.question and Path(a.question).is_file() else ""
         seen = dict(RULES_LINE.findall(question))  # the upstream heads whose guidance the question showed
         print("\n".join(text_gate.approve(task, t, question, a.answer, seen)))
         return 0
-    lines = publish_checks(t, task, m, a.on)
+    lines = publish_checks(a.hub, t, task, m, a.on)
     print("\n".join(lines), flush=True)
     if any(line.startswith("FAIL") for line in lines):
         print("RESULT checks failed, nothing posted")
@@ -3846,7 +3976,7 @@ def cmd_publish(a):
     if a.action == "check":
         print("RESULT checks passed, nothing posted (check only)")
         return 0
-    return publish_post(t, task, m, a.label_wait)
+    return publish_post(a.hub, t, task, m, a.label_wait)
 
 
 def cmd_rules(a):
@@ -3878,7 +4008,7 @@ def draft_problems(t: Target, text: str) -> list[str]:
                         holes and f"still has placeholders: {' '.join(holes)}") if p]
 
 
-def open_draft(t: Target, text: str, repo: str, labels: list[str]) -> tuple[list[str], str]:
+def open_draft(hub: github.GitHub, t: Target, text: str, repo: str, labels: list[str]) -> tuple[list[str], str]:
     """Check an issue draft and open it on `repo`, unless I have an open issue with its title there.
     Returns (problems, "OPENED <url>" or "EXISTS <url>"); with problems, nothing is opened."""
     # A draft holds the title on its first line, after an optional "# ", then the body.
@@ -3888,26 +4018,18 @@ def open_draft(t: Target, text: str, repo: str, labels: list[str]) -> tuple[list
         + draft_problems(t, text) + [p for p in [auto_close_problem(t.side(repo), text)] if p]
     if labels and fails == []:
         # Without triage rights gh may drop a label without a word, so refuse rather than open it unlabeled.
-        if not can_label(repo):
+        if not hub.can_label(repo):
             fails.append(f"asks for {', '.join(labels)}, but you can't set labels on {repo} (no triage rights); "
                          "ask a maintainer to add them, or open it without --label and say so")
     if fails:
         return fails, ""
-    mine = gh("issue", "list", "--repo", repo, "--author", USER, "--state", "open", "--limit", "300",
-              "--json", "title,url,body") or []
-    same = next((i for i in mine if i["title"].strip() == title), None)
+    mine = hub.issues(repo, author=USER, state="open", limit=300)
+    same = next((i for i in mine if i.title.strip() == title), None)
     if same:  # a retry after a dropped connection, say
-        if (same.get("body") or "").replace("\r\n", "\n").rstrip("\n") != body.rstrip("\n"):
+        if same.body.replace("\r\n", "\n").rstrip("\n") != body.rstrip("\n"):
             return ["open issue with same title has a different body"], ""
-        return [], f"EXISTS {same['url']}"
-    out = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-",
-             *(arg for label in labels for arg in ("--label", label)), input=body, json_out=False, tries=1)
-    return [], f"OPENED {out.strip().splitlines()[-1]}"
-
-
-def can_label(repo: str) -> bool:
-    rights = gh("api", f"repos/{repo}").get("permissions") or {}
-    return any(rights.get(p) for p in LABELERS)
+        return [], f"EXISTS {same.url}"
+    return [], f"OPENED {hub.open_issue(repo, title=title, body=body, labels=tuple(labels)).url}"
 
 
 class IssueRejected(Exception):
@@ -3928,7 +4050,7 @@ def cmd_open_issue(a):
 def open_task_issue(a, task, draft):
     t = recorded_target(council.target_name(task), a.t, a.target_given, task / "item.json")
     text, revision = council.issue_to_open(task, a.repo, draft)
-    fails, done = open_draft(t, text, t.repo_for(a.repo).repo, a.label or [])
+    fails, done = open_draft(a.hub, t, text, t.repo_for(a.repo).repo, a.label or [])
     if fails:
         raise IssueRejected("\n".join(f"FAIL {a.draft} {f}" for f in fails))
     council.record_issue(task, int(done.rstrip("/").rsplit("/", 1)[1]), revision)
@@ -4302,7 +4424,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv=None) -> int:
+def main(argv=None, hub: github.GitHub | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # a cp1252 Windows console can't print the robot in a FAIL line
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
@@ -4313,6 +4435,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"FAIL unknown target {a.target!r}; the known targets are {', '.join(TARGETS)}")
     a.t = TARGETS[a.target] if a.target_given else (
         TARGETS.of_tree(Path(tree) if tree else Path.cwd())[0] or TARGETS[DEFAULT_TARGET])
+    a.hub = hub or github.Gh()  # GitHub, passed down beside the Target; a test gives its own
     if hasattr(a, "base") and a.command in ("test-budget", "copies", "style"):
         a.base = a.base or f"upstream/{a.t.code.base}"
     if getattr(a, "cmd", None) and a.cmd[:1] == ["--"]:

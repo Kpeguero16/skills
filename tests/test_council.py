@@ -14,6 +14,8 @@ from _load import ROOT, swarms
 from _repos import TasksRemote, git
 
 council = swarms.council
+github = swarms.github
+ME, CODE = "Kpeguero16", "kyegomez/swarms"
 SEATS = dict(proof="sol", kye="opus", minimalist="hydrogen", portfolio="sonnet")
 
 
@@ -450,20 +452,21 @@ class Council(Record):
         self.assertEqual(self.ask(council.may_publish, "framework", []).number, 9)
 
     def test_commits_written_before_direction_passed_are_early(self):
-        commits = [dict(sha=sha, commit=dict(author=dict(date=date)))
+        commits = [github.Commit(sha, written=date)
                    for sha, date in (("a", "2026-12-23T20:04:00Z"), ("b", "2026-12-23T20:12:00Z"), ("c", "2026-12-23T20:30:00Z"))]
         self.assertEqual(council.early_commits("2026-12-23T20:12:00+00:00", commits), ["a"])
         self.assertEqual(council.early_commits(None, commits), [])  # a record from before the time was kept
 
 
 class CouncilCli(Record):
-    """The commands that reach the record, with gh faked."""
+    """The commands that reach the record, with GitHub held in memory."""
 
     def setUp(self):
         super().setUp()
-        fake = patch.object(swarms, "gh")
-        self.gh = fake.start()
-        self.addCleanup(fake.stop)
+        wire = patch.object(swarms, "gh", side_effect=AssertionError("the publish path must not call swarms.gh"))
+        wire.start()
+        self.addCleanup(wire.stop)
+        self.hub = github.Memory(login=ME)
         nowhere = tempfile.TemporaryDirectory()  # a Tasks root that doesn't hold the task folder
         self.addCleanup(nowhere.cleanup)
         env = patch.dict(os.environ, {"SWARMS_TASKS": str(Path(nowhere.name) / "tasks")})
@@ -473,7 +476,7 @@ class CouncilCli(Record):
     def cli(self, *args, fail=None):
         with redirect_stdout(io.StringIO()) as out:
             try:
-                status = swarms.main(list(map(str, args)) + ["--target", "framework"])
+                status = swarms.main(list(map(str, args)) + ["--target", "framework"], hub=self.hub)
             except SystemExit as e:
                 print(e)
                 status = 1
@@ -488,6 +491,11 @@ class CouncilCli(Record):
     def council(self, action, *args, **kwargs):
         return self.cli("council", action, self.task, *args, **kwargs)
 
+    def with_my_issue(self, body):
+        """GitHub with my open issue #9 under the draft's title."""
+        return github.Memory(login=ME, issues=[github.Issue(
+            repo=CODE, number=9, url=f"https://github.com/{CODE}/issues/9", author=ME, title="[BUG][X][Fails]", body=body)])
+
     def test_issue_wording_and_adoption(self):
         self.draft.write_text("[BUG][X][Fails]\nBroken\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         self.approve()
@@ -496,29 +504,30 @@ class CouncilCli(Record):
         self.draft.write_text(self.draft.read_text(encoding="utf-8").replace("Broken", "Fails"), encoding="utf-8")
         self.check()
         self.cli("open-issue", self.draft, fail="approval")
-        self.gh.assert_not_called()
         self.decision("issue")
-        issue = dict(title="[BUG][X][Fails]", body="Different", url="https://github.com/kyegomez/swarms/issues/9")
-        self.gh.return_value = [issue]
+        self.hub = self.with_my_issue("Different")
         self.cli("open-issue", self.draft, fail="body")
-        issue["body"] = self.draft.read_text(encoding="utf-8").partition("\n")[2]
-        self.assertIn("EXISTS", self.cli("open-issue", self.draft))
+        self.hub = self.with_my_issue(self.draft.read_text(encoding="utf-8").partition("\n")[2])
+        self.assertEqual(self.cli("open-issue", self.draft), "EXISTS https://github.com/kyegomez/swarms/issues/9")
         self.spec.write_text("Issue: #9\nFix lookup")
         self.check(push=True)
         self.cli("open-issue", self.draft, fail="new issue")
-        self.assertTrue(all(call.args[1] == "list" for call in self.gh.call_args_list))
+        self.assertEqual(self.hub.opened_issues, [])  # every refusal and the adoption opened nothing
 
     def test_pr_thread_legacy_requires_open_owned_pr_and_empty_record(self):
         sdk = self.task / "sdk"
         sdk.mkdir()
         (sdk / "agent_armor_verdict.py").touch()
-        self.gh.return_value = dict(state="OPEN", author={"login": "Kpeguero16"})
+        def with_pr(state, author):
+            return github.Memory(login=ME, prs=[github.PR(repo=CODE, number=11, state=state, author=author)])
+
+        self.hub = with_pr("OPEN", ME)
         self.council("legacy", 11, fail="already")
         (self.task / "item.json").unlink()
-        for state, login in (("CLOSED", "Kpeguero16"), ("OPEN", "another")):
-            self.gh.return_value = dict(state=state, author={"login": login})
+        for state, login in (("CLOSED", ME), ("MERGED", ME), ("OPEN", "another")):
+            self.hub = with_pr(state, login)
             self.council("legacy", 11, fail="my open PR")
-        self.gh.return_value = dict(state="OPEN", author={"login": "Kpeguero16"})
+        self.hub = with_pr("OPEN", ME)
         self.council("legacy", 11)
         self.council("init", "--source", "lead", "--owner", "astra", "--issue", "8")  # a rework replaces the mark
         self.check(fail="proof")
@@ -527,25 +536,27 @@ class CouncilCli(Record):
         for mode in ("security", "4"):
             self.init(issue=mode)
             self.cli("open-issue", self.draft, fail="new issue")
-        self.gh.assert_not_called()
+        self.assertEqual(self.hub.opened_issues, [])
 
     def test_a_security_pr_passes_with_an_exemption_or_an_issue_that_was_already_public(self):
         body = self.task / "pr_body.md"
         pr = dict(id="framework", repo="kyegomez/swarms", head="Kpeguero16:fix", base="master",
                   title="pr_title.txt", body="pr_body.md", relabel_body=None)
         t = swarms.TARGETS["framework"]
-        self.gh.return_value = {"state": "open"}
+        open_issue = swarms.IssueFacts(github.Issue(repo=CODE, number=7))
         for issue, security in (("security", True), ("7", True), ("7", False)):
             with self.subTest(issue=issue, security=security):
                 self.init(issue=issue)
                 self.approve()
                 m = dict(security=security, prs=[pr])
-                recorded = swarms.direction_permit(t, self.task, m).number
+                recorded = swarms.direction_permit(self.hub, t, self.task, m).number
                 body.write_text("Closes #8\n")
-                fails = [line for line in swarms.issue_checks(t, self.task, m, recorded) if line.startswith("FAIL")]
+                fails = [line for line in swarms.issue_lines(t, m, swarms.manifest_texts(self.task, m), recorded, open_issue)
+                         if line.startswith("FAIL")]
                 self.assertEqual(bool(fails), issue == "7", fails)
                 body.write_text("Closes #7\n")
-                self.assertFalse([line for line in swarms.issue_checks(t, self.task, m, recorded) if line.startswith("FAIL")])
+                self.assertFalse([line for line in swarms.issue_lines(t, m, swarms.manifest_texts(self.task, m), recorded, open_issue)
+                                  if line.startswith("FAIL")])
 
     def test_every_action_reaches_the_record(self):
         self.council("init", "--source", "lead", "--owner", "astra", "--issue", "new", fail="already exists")
@@ -633,11 +644,10 @@ class CouncilSync(CouncilCli):
         self.draft.write_text("[BUG][X][Fails]\nBroken\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code) (Claude Opus 5.5)\n", encoding="utf-8")
         self.approve()
         self.decision("issue")
-        issue = dict(title="[BUG][X][Fails]", body="Different", url="https://github.com/kyegomez/swarms/issues/9")
-        self.gh.return_value = [issue]
+        self.hub = self.with_my_issue("Different")
         self.cli("open-issue", self.draft, fail="body")
         self.assertNotIn("Record issue for lookup", self.remote.subjects())
-        issue["body"] = self.draft.read_text(encoding="utf-8").partition("\n")[2]
+        self.hub = self.with_my_issue(self.draft.read_text(encoding="utf-8").partition("\n")[2])
         self.assertIn("EXISTS", self.cli("open-issue", self.draft))
         self.assertEqual(self.remote.subjects()[0], "Record issue for lookup")
         self.assertEqual(json.loads(git(self.remote.bare, "show", "main:lookup/item.json"))["number"], 9)
