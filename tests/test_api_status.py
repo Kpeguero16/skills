@@ -39,6 +39,24 @@ class ApiStatus(unittest.TestCase):
         self.assertEqual((facts["target"], facts["hint"], facts["signals"], facts["ready"]),
                          ("api", "wait", ["Docs: checked, no update needed"], True))
 
+    def test_status_asks_again_when_mergeability_is_unknown(self):
+        urls = [f"https://github.com/{API}/pull/{n}" for n in (7, 8)]
+        asked = []
+
+        def facts(url):
+            asked.append(url)
+            settled = url == urls[0] and asked.count(url) == 2
+            return {"url": url, "repo": API, "number": int(url[-1]), "mergeable": "CONFLICTING" if settled else "UNKNOWN",
+                    "hint": "rebase" if settled else "wait"}
+
+        def search(*filters, **kwargs):
+            return [{"url": u} for u in urls] if filters == ("--author=@me", "--state=open") else []
+
+        with mock.patch.object(swarms, "search_prs", search), mock.patch.object(swarms, "pr_facts", facts):
+            data = swarms.collect_status()
+        self.assertEqual([(p["number"], p["hint"], p["whose"]) for p in data["prs"]], [(7, "rebase", "mine"), (8, "wait", "mine")])
+        self.assertEqual(data["errors"], [f"GitHub hasn't worked out whether these conflict: {API}#8"])
+
     def test_a_docs_line_is_a_signal_and_a_docs_pr_follows_its_api_pr(self):
         docs = "The-Swarm-Corporation/swarms-api-docs"
         state = body = None

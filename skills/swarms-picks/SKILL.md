@@ -24,7 +24,7 @@ Find work likely to merge today on both targets, the framework (`kyegomez/swarms
 
 ## 2. What's in flight
 
-Leave out anything these cover: my open PRs on both code repos (in the status report, or `gh pr list --repo <code repo> --author Kpeguero16 --state open`), branches on my forks (`gh api --paginate repos/Kpeguero16/<swarms or Swarms-API>/branches --jq '.[].name'`), and the folder names in `<tasks>/`. Ledger rows listed in the last 7 days with no PR are items I passed on. List one again only if it's still among the best. A folder in `<tasks>/` with a `DROPPED.md` is an item an owner thread dropped, and its ledger row says `dropped` with the reason. Don't list it again unless that reason is gone. `ledger add` fails on a lead whose issue number or slug matches a dropped row, even under a new lead name.
+Leave out anything these cover: my open PRs on both code repos (under `prs` in today's `<tasks>/pr-status/<date>.json`, since the report names only the ones that need me, or `gh pr list --repo <code repo> --author Kpeguero16 --state open`), branches on my forks (`gh api --paginate repos/Kpeguero16/<swarms or Swarms-API>/branches --jq '.[].name'`), and the folder names in `<tasks>/`. Ledger rows listed in the last 7 days with no PR are items I passed on. List one again only if it's still among the best. A folder in `<tasks>/` with a `DROPPED.md` is an item an owner thread dropped, and its ledger row says `dropped` with the reason. Don't list it again unless that reason is gone. `ledger add` fails on a lead whose issue number or slug matches a dropped row, even under a new lead name.
 
 ## 3. Sources
 
@@ -112,7 +112,7 @@ Master <short SHA>, API main <short SHA>. Merged: <n> yesterday, <n> today. Open
 Mix: <each target's slots from `slots`, such as "api 5, framework 5">, then its `INFO` lines, or "All slots full".
 
 ## Your open PRs that need action
-One line each with a link and the action, from the status report, or "None".
+One line each with a link and the action, from the status report's Needs you section, or "None". Leave out the ones under Rebases, which the status run does itself.
 
 ## Shortlist
 Each lead in the format above, numbered from 1.
