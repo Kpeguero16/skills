@@ -18,7 +18,7 @@ The Mac clones are in `~/Documents/Programming/`, one folder per repo. `swarms-t
 - Work in a T3 worktree or a detached worktree in a temp folder. `swarms-tools` makes and removes them.
 - Local base branches are often behind. Start from `git fetch upstream <base>` and `upstream/<base>`.
 - Push from a T3 worktree with `git push origin HEAD:refs/heads/<branch>`, in its own call after the commit or rebase, and don't rename the worktree's branch. T3 has replaced worktrees after a rename.
-- The tasks root, a clone of my private `Kpeguero16/swarms-tasks` (`SWARMS_TASKS`), holds the daily reports, leads, item specs, PR texts, evidence and the ledger. `swarms.py` pulls it before reading and pushes after writing.
+- The tasks root, a clone of my private `Kpeguero16/swarms-tasks` (`SWARMS_TASKS`), holds the daily reports, leads, item specs, PR texts, evidence and the ledger. `swarms.py` pulls it before reading and pushes after writing, except a council round, which it pushes when the round opens and closes.
 
 ## What merges
 

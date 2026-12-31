@@ -418,19 +418,40 @@ class Council(Record):
         self.init(issue="8")  # a rework replaces the mark
         self.check(fail="proof")
 
+    def test_each_ruling_is_named_alone_and_leaves_the_rounds_own_line_whole(self):
+        blocker = "CHANGES\nblocker broken `x`"
+        for n in (1, 2):
+            self.spec.write_text(f"Issue: new\nFix {n}")
+            for seat in SEATS:
+                self.save(self.dispatch(seat, n), "CHANGES\nshould fix `x`")
+        self.spec.write_text("Issue: new\nFix 3")
+        third = {seat: self.dispatch(seat, 3) for seat in SEATS}
+        self.save(third["proof"], blocker)
+        early = self.dispatch("proof", "ruling")  # sent before the round closed
+        self.assertEqual(council.opening_line(self.task), f"Council round 3 ruling opened for {self.task.name}: proof")
+        self.assertIsNone(self.save(third["kye"], blocker))
+        self.assertIsNone(self.save(third["minimalist"]))
+        self.assertEqual(self.save(third["portfolio"]),
+                         f"Council round 3 closed for {self.task.name}: 2 APPROVE, 2 CHANGES (proof, kye)")
+        late = self.dispatch("kye", "ruling")
+        self.assertEqual(council.opening_line(self.task), f"Council round 3 ruling opened for {self.task.name}: kye")
+        for header in (early, late):
+            self.assertEqual(self.save(header, "APPROVE\nnote resolved blocker broken `x`"),
+                             f"Council round 3 ruling closed for {self.task.name}: 1 APPROVE")
+
     def test_pending_seats_are_the_newest_revisions_open_dispatches(self):
         self.assertEqual(council.pending_seats(self.task), [])
         self.assertEqual(council.source(self.task), "lead")
         header = self.dispatch("proof")
         self.dispatch("kye")
-        self.assertEqual(council.pending_seats(self.task), [("proof", "sol"), ("kye", "opus")])
+        self.assertEqual([seat[:2] for seat in council.pending_seats(self.task)], [("proof", "sol"), ("kye", "opus")])
         self.save(header)
         self.retry("kye", "opus")
         self.retry("kye", "sonnet")
-        self.assertEqual(council.pending_seats(self.task), [("kye", "sonnet")])
+        self.assertEqual([seat[:2] for seat in council.pending_seats(self.task)], [("kye", "sonnet")])
         self.spec.write_text("a spec edit replaces the round")
         self.dispatch("minimalist", 2)
-        self.assertEqual(council.pending_seats(self.task), [("minimalist", "hydrogen")])
+        self.assertEqual([seat[:2] for seat in council.pending_seats(self.task)], [("minimalist", "hydrogen")])
 
     def test_an_issue_opens_only_from_the_approved_draft(self):
         self.ask(council.issue_to_open, "code", self.draft, fail="proof missing approval")
@@ -617,7 +638,11 @@ class CouncilSync(CouncilCli):
         self.assertTrue((self.task / "note.md").exists())  # pulled first
         self.assertEqual(self.remote.subjects()[0], "pc wrote lookup/note.md")  # and a read pushes nothing
         self.council("dispatch", "proof", 1, "sol")
-        self.assertEqual(self.remote.subjects()[0], "Council dispatch for lookup")
+        # The round isn't open yet, so this sends only what the pull above committed.
+        self.assertEqual(self.remote.subjects()[0], "Files written on mac")
+        self.assertNotIn("proof", git(self.remote.bare, "show", "main:lookup/item.json"))
+        self.council("retry", "proof", "sol")
+        self.assertEqual(self.remote.subjects()[0], "Council retry for lookup")
         self.assertIn("proof", git(self.remote.bare, "show", "main:lookup/item.json"))
         sent = self.remote.head()
         self.council("dispatch", "proof", 1, "sol", fail="pending")

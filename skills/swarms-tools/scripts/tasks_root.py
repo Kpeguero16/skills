@@ -1,9 +1,10 @@
 """The Tasks root: this machine's clone of the private repo REPO, and its sync with the other machines.
 
 A reader calls pull() first. A writer does its writing inside write(message), which holds the lock, pulls, and
-afterwards commits everything under the root and pushes. access(task, message) does one or the other for a task
-folder, and nothing for a folder outside the root. sync(message) sends what's already written. Each machine writes only its own files, so two machines'
-commits never touch the same lines and a rejected push is fixed by a rebase and another push.
+afterwards commits everything under the root and pushes. A write can also stay on disk for the next one to
+commit. access(task, message) does one or the other for a task folder, and nothing for a folder outside the root.
+sync(message) sends what's already written. Each machine writes only its own files, so two machines' commits never
+touch the same lines and a rejected push is fixed by a rebase and another push.
 
 A sync that can't go on raises SyncError. Git runs through gitrun.py.
 """
@@ -16,6 +17,7 @@ import random
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import target
@@ -178,19 +180,21 @@ def _require(root: Path) -> None:
 
 
 def pull(again: bool = False) -> None:
-    """Commit what's lying in the Tasks root, then rebase it on the remote. Once per process unless again."""
+    """Bring in the other machines' commits. Once per process unless again. Loose files are committed only when
+    there's something to rebase on, since a rebase needs a clean tree."""
     here = root().resolve()
     _require(here)
     if not _synced(here) or (here in _PULLED and not again):
         return
     with _lock(here):
-        _commit_all(here, f"Files written on {machine()}")
         fetched = git(here, "fetch", "-q", "origin", check=False)
         if fetched.returncode:
             print(f"WARN tasks: couldn't fetch, so {here} reads its last copy: {fetched.stderr.strip()}",
                   file=sys.stderr)
             return
-        _rebase_on_remote(here)
+        if git(here, "rev-list", "--count", "HEAD..@{u}", check=False).stdout.strip() not in ("", "0"):
+            _commit_all(here, f"Files written on {machine()}")
+            _rebase_on_remote(here)
     _PULLED.add(here)
 
 
@@ -219,8 +223,10 @@ def _push(root: Path, tries: int = 5) -> bool:
 
 
 @contextlib.contextmanager
-def write(message: str):
-    """Hold the lock and pull, yield the Tasks root, then commit everything under it and push."""
+def write(message: str | Callable[[], str | None]):
+    """Hold the lock and pull, yield the Tasks root, then commit everything under it and push. A callable message
+    is asked after the writing, and None from it leaves the files on disk for the next write to commit.
+    Commits an earlier push left behind are sent either way."""
     here = root()
     _require(here)
     here.mkdir(parents=True, exist_ok=True)
@@ -228,7 +234,9 @@ def write(message: str):
         pull(again=True)
         yield here
         if _synced(here):
-            _commit_all(here, message)
+            said = message() if callable(message) else message
+            if said:
+                _commit_all(here, said)
             _push(here)
 
 
@@ -244,7 +252,7 @@ def sync(message: str | None = None) -> None:
             pass
 
 
-def access(task: Path, message: str | None = None):
+def access(task: Path, message: str | Callable[[], str | None] | None = None):
     """A context for working in a task folder: a write when there's a commit message, else a pull first. A
     folder outside the Tasks root takes no part in the sync."""
     if Path(task).resolve().is_relative_to(root().resolve()):

@@ -40,6 +40,10 @@ def write(task, item):
     tmp.replace(task / "item.json")
 
 
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -105,7 +109,7 @@ def _dispatch(item, rev, seat, number, model):
     run = dict(seat=seat, round=n, requested=requested, ruling=ruling, model=model, revision=rev)
     header = f"{item['item']} {seat} {number} {model} {rev}"
     require(all(r["header"] != header for r in item["runs"]), "duplicate dispatch")
-    item["runs"].append(dict(run, header=header))
+    item["runs"].append(dict(run, header=header, at=now()))
     return header
 
 
@@ -134,7 +138,8 @@ def _retry(item, rev, seat, model, words=None, unavailable=None):
         require(model == expected, f"{seat} goes to {expected} next, ask Khalil before using another model")
     previous["failed"] = True
     header = f"{item['item']} {seat} retry-{count} {previous['round']} {model} {rev}"
-    item["runs"].append(dict(previous, failed=False, header=header, model=model, attempt=count, substitute=words))
+    item["runs"].append(dict(previous, failed=False, header=header, model=model, attempt=count, substitute=words,
+                             at=now()))
     if unavailable:
         previous["unavailable"] = unavailable
     return header
@@ -174,6 +179,7 @@ def _save(item, reply):
     run.update(reply=reply, verdict="CHANGES" if changes else "APPROVE", blocker="blocker" in levels)
     if triggers:
         run["triggers"] = triggers
+    return run
 
 
 def complete(votes):
@@ -191,6 +197,43 @@ def split(votes):
     return (round_finished(votes) and any(v["round"] >= 3 or v.get("requested") for v in votes.values())
             and not any(v["blocker"] for v in votes.values())
             and any(v["verdict"] == "CHANGES" for v in votes.values()))
+
+
+def _round_votes(item, run):
+    """The newest run of each seat that counts for this run's round. A ruling is for its one seat, and leaves the
+    round's own votes as they were."""
+    if run["ruling"]:
+        return {run["seat"]: run}
+    return {r["seat"]: r for r in item["runs"] if r["revision"] == run["revision"] and not r["ruling"]}
+
+
+def _round_line(item, run, state, seats):
+    name = f"round {run['round']}" + (" ruling" if run["ruling"] else "")
+    return f"Council {name} {state} for {item['item']}: {seats}"
+
+
+def _opening_line(item, run):
+    """The commit line when this dispatch was the last one its round was due, else None."""
+    votes = _round_votes(item, run)
+    due = [s for s, v in votes.items() if v["round"] == run["round"]]
+    # A seat still on an earlier round with open findings is due too.
+    waiting = len(votes) < len(MODELS) or any(s not in due and v.get("verdict") != "APPROVE" for s, v in votes.items())
+    if waiting and not run["ruling"]:
+        return None
+    return _round_line(item, run, "opened", ", ".join(due))
+
+
+def _closing_line(item, run):
+    """The commit line when this verdict was the last one its round was due, else None."""
+    votes = _round_votes(item, run)
+    if not run["ruling"] and not round_finished(votes):
+        return None
+    given = {s: v["verdict"] for s, v in votes.items() if v["round"] == run["round"]}
+    changes = [s for s, verdict in given.items() if verdict == "CHANGES"]
+    counts = [f"{len(given) - len(changes)} APPROVE"] if len(given) > len(changes) else []
+    if changes:
+        counts.append(f"{len(changes)} CHANGES ({', '.join(changes)})")
+    return _round_line(item, run, "closed", ", ".join(counts))
 
 
 def _answer(item, kind, rev):
@@ -242,7 +285,7 @@ def record_approval(task, item):
         _check(item, revision(task, item))
     except SystemExit:
         return
-    item["approved_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    item["approved_at"] = now()
 
 
 def early_commits(approved_at, commits):
@@ -366,10 +409,17 @@ def retry(task, seat, model, words=None, unavailable=None, changes=None, target=
 
 
 def save(task, reply, target=None):
-    """Save a seat's whole reply as its verdict."""
+    """Save a seat's whole reply as its verdict. Returns the commit line when it closes the round, else None."""
     item = _ordinary(task, target)
-    _save(item, reply)
+    run = _save(item, reply)
     _keep(task, item)
+    return _closing_line(item, run)
+
+
+def opening_line(task):
+    """The commit line when the newest dispatch opened its round, None while a seat due is still undispatched."""
+    item = load(task)
+    return _opening_line(item, item["runs"][-1])
 
 
 def decide(task, kind, result, question, answer, changes=None, target=None):
@@ -406,9 +456,11 @@ def source(task):
 
 
 def pending_seats(task):
-    """The (seat, model) of each dispatch on the newest revision that has no verdict and hasn't failed."""
+    """The (seat, model, time) of each dispatch on the newest revision that has no verdict and hasn't failed. The
+    time is in seconds, None for a dispatch from before it was kept."""
     runs = load(task).get("runs") or []
-    return [(r["seat"], r["model"]) for r in runs
+    return [(r["seat"], r["model"], dt.datetime.fromisoformat(r["at"]).timestamp() if r.get("at") else None)
+            for r in runs
             if r["revision"] == runs[-1]["revision"] and "reply" not in r and not r.get("failed")]
 
 
