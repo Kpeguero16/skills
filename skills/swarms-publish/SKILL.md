@@ -58,8 +58,8 @@ A title or body can name another PR in the folder: `{{framework.url}}`, `{{frame
 
 ## Steps
 
-1. Only after I approve the exact text in this thread: `python3 $T publish approve <task dir> --question <question file> --answer "<my reply, word for word>"`. It refuses a question that doesn't show every title and body in full, or that lacks the `rules` lines for the target's code and docs repos. It records the commits those lines name, stores my reply in `publish.json`, copies the question to `text-gate.md`, and records the hashes of the text, the question and `publish.json`, so any later edit fails the checks. `check` and `post` refuse a folder with no recorded reply, such as one approved before this rule: ask me, then approve again.
-2. `python3 $T publish check <task dir>`. If fixing a failure changes the text, show me the new text and approve again only after I do. When it fails because upstream guidance changed after my approval, or because the approval predates the rules watch, ask the text gate question again with the new `python3 $T rules --target <target>` output, and approve again only after I answer.
+1. Only after I approve the exact text in this thread: `python3 $T publish approve <task dir> --question <question file> --answer "<my reply, word for word>"`. It refuses a question that doesn't show every title and body in full, or that lacks the `rules` lines for the target's code and docs repos. It records the commits those lines name, stores my reply in `publish.json`, copies the question to `text-gate.md`, and records the hashes of the text, the question and `publish.json`, so any later edit fails the checks. `check` and `post` refuse a folder with no recorded reply: ask me, then approve again.
+2. `python3 $T publish check <task dir>`. If fixing a failure changes the text, show me the new text and approve again only after I do. When it fails because upstream guidance changed after my approval, or because the approval records no guidance commits, ask the text gate question again with the new `python3 $T rules --target <target>` output, and approve again only after I answer.
 3. Post now, or schedule it (below). Now: run `python3 $T publish post <task dir>` once, with a 10-minute timeout. It reruns the checks, opens the PRs with their labels, waits for the AI label and makes the relabel edit once if needed, records the ledger row, and prints the Discord lines. Body edits go through `gh pr edit` or `gh api -X PATCH`, as the profile's `body_edit` says.
 4. After `RESULT posted` or `RESULT PARTIAL`, call `link_pull_request` for each URL on an `OPENED` line, as your next call.
 5. Report the `FAIL`, `WARN` and `LABEL` lines, then end with the lines after `DISCORD`, exactly as printed.
@@ -68,10 +68,10 @@ A title or body can name another PR in the folder: `{{framework.url}}`, `{{frame
 
 ## Scheduling
 
-Ask me whether the Mac will be awake at that time. Then create a `fixed_time` task in the swarms project with `bindToCurrentThread: true`, and edit its prompt to include the task ID it returns:
+Ask me whether this machine will be awake at that time. Then create a `once` task, with `runAt` at that time, in the swarms project with `bindToCurrentThread: true` and this prompt:
 
 ```
-Read <absolute path to this SKILL.md> and follow it to post <task dir>, using --on <YYYY-MM-DD> with check and post. This is scheduled task <id>. Last step, even after a failure: pause this task with schedule_task, scheduledTaskId <id>, enabled false. If that call errors, retry it once and report the result.
+Read <absolute path to this SKILL.md> and follow it to post <task dir>, using --on <YYYY-MM-DD> with check and post. This is a one-off scheduled run.
 ```
 
 `--on` fails the checks on any other date.

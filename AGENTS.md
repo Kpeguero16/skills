@@ -4,7 +4,7 @@ This repo holds my agent skills, the `swarms-tools` CLI they share, the Claude C
 
 ## Where things go
 
-- `global/AGENTS.md` is how I work, loaded in every session on both machines. Keep it to those rules and the pointer to the house rules.
+- `global/AGENTS.md` is how I work, loaded in every session on every machine. Keep it to those rules and the pointer to the house rules.
 - `swarms/RULES.md` is the house rules, printed by `claude/hooks/session.py` in a Swarms repo. It stays under 10,000 characters and never repeats Kye's own `AGENTS.md` or `CLAUDE.md`.
 - `skills/<name>/` is one skill. A folder with its own `LICENSE` is someone else's. Change it only where `README.md` lists my edits.
 - `claude/` is the Claude Code settings fragment and its hooks.
