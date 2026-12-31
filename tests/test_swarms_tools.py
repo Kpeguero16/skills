@@ -213,14 +213,10 @@ class Lint(unittest.TestCase):
 
 
 class Checks(unittest.TestCase):
-    def test_rollup_normalizes_noise_and_reruns(self):
-        rollup = [
-            {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
-            {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"},
-            {"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": ""},
-            {"__typename": "StatusContext", "context": "Bounty guard", "state": "FAILURE"},
-        ]
-        self.assertEqual(swarms.check_results(rollup, FW.docs.repo), [
+    def test_check_results_name_noise_and_let_a_rerun_that_passed_win(self):
+        Check = github.Check
+        checks = [Check("test", "fail"), Check("test", "pass"), Check("lint", "pending"), Check("Bounty guard", "fail", context=True)]
+        self.assertEqual(swarms.check_results(checks, FW.docs.repo), [
             {"name": "Bounty guard", "result": "noise"},
             {"name": "lint", "result": "pending"},
             {"name": "test", "result": "pass"},
@@ -235,24 +231,27 @@ class Checks(unittest.TestCase):
         self.assertEqual(dict(swarms.removed_lines_by_file(diff)),
                          {"x.py": ["def helper_that_nobody_calls():", "return compute_the_value(1)"]})
 
-    def record(self, **fields):
-        """A PR as view() gives it: mergeable, clean, a few days old, with no activity."""
-        return {"number": 358, "body": "", "baseRefName": "main", "headRefOid": "a" * 40,
-                "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-04T00:00:00Z", "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN", "reviewDecision": "", "isDraft": False, "labels": [], "comments": [],
-                "reviews": [], "commits": [], "statusCheckRollup": [], "deletions": 0, **fields}
+    def seen(self, repo=FW.code.repo, body="", labels=(), **fields):
+        """PR #358 as status reads it: mergeable, clean, a few days old, with no activity."""
+        pr = {k: fields.pop(k) for k in ("title", "author", "deletions", "additions", "draft", "base") if k in fields}
+        return github.Activity(
+            pr=github.PR(**{**dict(repo=repo, number=358, url=f"https://github.com/{repo}/pull/358", body=body,
+                                   labels=tuple(labels), base="main", sha="a" * 40, created="2026-11-01T00:00:00Z",
+                                   updated="2026-11-04T00:00:00Z"), **pr}),
+            **{**dict(mergeable="MERGEABLE", merge_state="CLEAN"), **fields})
 
-    def row(self, repo=FW.code.repo, record=None, **facts):
-        """The status row judged from facts alone, three days after the record was last updated."""
-        record = {"body": "Docs: checked, no update needed\n", "labels": [{"name": FW.ai_label}], **(record or {})}
-        return swarms.status_row(swarms.StatusFacts(
-            f"https://github.com/{repo}/pull/358", self.record(**record), swarms.parse_ts("2026-11-05T00:00:00Z"), **facts))
+    def row(self, repo=FW.code.repo, **facts):
+        """The status row judged from facts alone, three days after the PR was last updated. What isn't a fact
+        of StatusFacts describes the PR."""
+        told = {k: facts.pop(k) for k in list(facts) if k not in ("inline", "compared", "since", "base_checks", "waits", "gone")}
+        seen = self.seen(repo, **{"body": "Docs: checked, no update needed\n", "labels": (FW.ai_label,), **told})
+        return swarms.status_row(swarms.StatusFacts(seen.pr.url, seen, swarms.parse_ts("2026-11-05T00:00:00Z"), **facts))
 
     def test_docs_pr_is_not_ready_while_its_framework_pr_is_open(self):
         url = f"https://github.com/{FW.docs.repo}/pull/358"
 
         def facts(body, state):  # #2606 is an issue, so GitHub has no PR of that number
-            hub = github.Memory(views={(FW.docs.repo, 358): self.record(body=body)},
+            hub = github.Memory(activities={(FW.docs.repo, 358): self.seen(FW.docs.repo, body)},
                                 prs=[github.PR(repo=FW.code.repo, number=3124, state=state)],
                                 comparisons={(FW.docs.repo, "main", "a" * 40): github.Comparison()})
             return swarms.pr_facts(hub, url)
@@ -265,26 +264,57 @@ class Checks(unittest.TestCase):
         self.assertEqual(found["waits_on"], [{"pr": "kyegomez/swarms#3124", "state": "OPEN"}])
         self.assertFalse(found["ready"])
 
-    def test_a_status_row_keeps_ghs_record_and_drops_the_activity_it_was_judged_from(self):
-        seen = self.record(author={"login": ME, "is_bot": False}, title="[FIX][a][b]")
-        row = self.row(record=seen)
-        self.assertEqual(list(row), [k for k in seen if k not in ("comments", "reviews", "commits", "body", "statusCheckRollup")] + [
-            "repo", "target", "checks", "ci", "activity_24h", "unanswered", "age_days", "idle_days", "has_ai_label",
-            "behind_by", "base_touched_files", "waits_on", "ready", "hint", "signals"])
-        self.assertEqual((row["author"], row["age_days"], row["idle_days"], row["behind_by"], row["hint"], row["ready"]),
-                         ({"login": ME, "is_bot": False}, 4.0, 1.0, 0, "wait", True))
-        self.assertEqual(seen["statusCheckRollup"], [])  # the facts it judged are left as they were
+    def test_a_status_row_is_the_status_files_format_under_the_names_it_has_always_had(self):
+        review = github.Review("kyegomez", "APPROVED", "2026-11-03T00:00:00Z", "ok")
+        row = self.row(title="[FIX][a][b]", author=ME, additions=5, deletions=2, changed_files=1, review_decision="APPROVED",
+                       reviews=(review,), latest_reviews=(review,), review_requests=("other",),
+                       checks=(github.Check("test", "pass"),), commits=(github.Push(ME, "2026-11-01T00:00:00Z", "Fix it"),))
+        self.assertEqual(json.dumps(row), json.dumps({
+            "additions": 5, "author": {"login": ME}, "baseRefName": "main", "changedFiles": 1, "closedAt": None,
+            "createdAt": "2026-11-01T00:00:00Z", "deletions": 2, "headRefName": "", "headRefOid": "a" * 40,
+            "headRepositoryOwner": {"login": ""}, "isDraft": False, "labels": [{"name": FW.ai_label}],
+            "latestReviews": [{"author": {"login": "kyegomez"}, "state": "APPROVED", "submittedAt": "2026-11-03T00:00:00Z", "body": "ok"}],
+            "mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE", "mergedAt": None, "number": 358,
+            "reviewDecision": "APPROVED", "reviewRequests": [{"login": "other"}], "state": "OPEN", "title": "[FIX][a][b]",
+            "updatedAt": "2026-11-04T00:00:00Z", "url": f"https://github.com/{FW.code.repo}/pull/358",
+            "repo": FW.code.repo, "target": "framework", "checks": [{"name": "test", "result": "pass"}],
+            "ci": {"failing_pr_caused": [], "failing_also_on_base": [], "pending": []}, "activity_24h": [], "unanswered": [],
+            "age_days": 4.0, "idle_days": 2.0, "has_ai_label": True, "behind_by": 0, "base_touched_files": [], "waits_on": [],
+            "ready": True, "hint": "wait", "signals": []}))  # in this order too: an approval asks nothing of me
+
+    def test_a_status_row_reads_conflicts_drafts_reviews_and_idle_days_off_the_pr(self):
+        verdict = lambda **told: (lambda row: (row["hint"], row["ready"], row["signals"]))(self.row(**told))
+        self.assertEqual(verdict(mergeable="CONFLICTING"), ("rebase", False, ["conflicts with the base branch"]))
+        self.assertEqual(verdict(merge_state="DIRTY"), ("rebase", False, ["conflicts with the base branch"]))
+        self.assertEqual(verdict(merge_state="BLOCKED"), ("wait", False, []))
+        self.assertEqual(verdict(review_decision="CHANGES_REQUESTED"), ("rework", False, ["changes requested"]))
+        self.assertEqual(verdict(review_decision="REVIEW_REQUIRED"), ("wait", False, []))
+        self.assertEqual(verdict(checks=(github.Check("test", "pending"),)), ("wait", False, ["checks pending: test"]))
+        self.assertEqual(verdict(labels=()), ("wait", True, [f"missing the {FW.ai_label} label"]))
+        old = swarms.status_row(swarms.StatusFacts("https://github.com/kyegomez/swarms/pull/358", self.seen(labels=(FW.ai_label,)),
+                                                   swarms.parse_ts("2026-11-08T00:00:00Z")))
+        self.assertEqual((old["hint"], old["signals"]), ("nudge", ["no human activity for 4.0 days"]))
+        draft = swarms.status_row(swarms.StatusFacts("https://github.com/kyegomez/swarms/pull/358", self.seen(labels=(FW.ai_label,), draft=True),
+                                                     swarms.parse_ts("2026-11-08T00:00:00Z")))
+        self.assertEqual((draft["hint"], draft["ready"]), ("wait", False))
 
     def test_a_status_row_tells_whose_word_is_last_and_which_failures_the_base_shares(self):
-        said = {"author": {"login": "kyegomez"}, "createdAt": "2026-11-04T12:00:00Z", "body": "why this way?"}
+        said = github.Comment("kyegomez", "2026-11-04T12:00:00Z", "why this way?")
         inline = (github.Comment("kyegomez", "2026-11-04T13:00:00Z", "and here"), github.Comment("coderabbitai[bot]", "2026-11-04T14:00:00Z", "nit"))
-        row = self.row(record={"comments": [said]}, inline=inline)
+        row = self.row(comments=(said,), inline=inline)
         self.assertEqual((row["hint"], [(u["kind"], u["who"]) for u in row["unanswered"]], row["ready"]),
                          ("rework", [("comment", "kyegomez"), ("inline comment", "kyegomez")], False))
-        mine = {"author": {"login": ME}, "createdAt": "2026-11-04T15:00:00Z", "body": "because"}
-        self.assertEqual(self.row(record={"comments": [said, mine]}, inline=inline)["unanswered"], [])
-        rollup = [{"name": name, "status": "COMPLETED", "conclusion": "FAILURE"} for name in ("lint", "test")]
-        row = self.row(record={"statusCheckRollup": rollup}, base_checks={"lint": "fail", "test": "pass"})
+        self.assertEqual([(a["kind"], a["who"], a["text"]) for a in row["activity_24h"]],
+                         [("comment", "kyegomez", "why this way?"), ("inline comment", "kyegomez", "and here")])
+        mine = github.Comment(ME, "2026-11-04T15:00:00Z", "because")
+        self.assertEqual(self.row(comments=(said, mine), inline=inline)["unanswered"], [])
+        pushed = github.Push(ME, "2026-11-04T15:00:00Z", "Answer the review")  # a commit of mine answers too
+        self.assertEqual(self.row(comments=(said,), commits=(pushed,))["unanswered"], [])
+        wordy = github.Review("kyegomez", "COMMENTED", "2026-11-04T16:00:00Z", "see above")
+        silent = github.Review("kyegomez", "APPROVED", "2026-11-04T17:00:00Z", "fine")
+        self.assertEqual([u["kind"] for u in self.row(reviews=(wordy, silent))["unanswered"]], ["review commented"])
+        failing = tuple(github.Check(name, "fail") for name in ("lint", "test"))
+        row = self.row(checks=failing, base_checks={"lint": "fail", "test": "pass"})
         self.assertEqual((row["ci"], row["hint"], row["signals"][-1]), (
             {"failing_pr_caused": ["test"], "failing_also_on_base": ["lint"], "pending": []}, "rework",
             "failing here but not on main: test"))
@@ -311,9 +341,8 @@ class Checks(unittest.TestCase):
     def test_status_reads_the_base_checks_and_the_removed_lines_only_for_a_pr_that_needs_them(self):
         url = f"https://github.com/{FW.code.repo}/pull/358"
         diff = "--- a/swarms/a.py\n+++ b/swarms/a.py\n@@ -1,3 +0,0 @@\n" + "".join(f"-    value_{n} = compute_the_thing({n})\n" for n in range(3))
-        seen = self.record(baseRefName="master", deletions=3, statusCheckRollup=[
-            {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE"}])
-        hub = github.Memory(views={(FW.code.repo, 358): seen}, diffs={(FW.code.repo, 358): diff},
+        seen = self.seen(base="master", deletions=3, checks=(github.Check("test", "fail"),))
+        hub = github.Memory(activities={(FW.code.repo, 358): seen}, diffs={(FW.code.repo, 358): diff},
                             files={(FW.code.repo, "swarms/a.py", "master"): "x = 1\n"},
                             comparisons={(FW.code.repo, "master", "a" * 40): github.Comparison(behind=1, merge_base="c" * 40, files=("swarms/a.py",)),
                                          (FW.code.repo, "c" * 40, "master"): github.Comparison(files=("swarms/a.py",))},
@@ -328,7 +357,7 @@ class Checks(unittest.TestCase):
         self.assertEqual(asked, [FW.code.repo])  # a status run answers for the repo itself, once
         hub.fail("commits", FW.code.repo, "HTTP 502")
         self.assertEqual(swarms.status_facts(hub, url).base_checks, {"__error__": "HTTP 502"})
-        quiet = github.Memory(views={(FW.code.repo, 358): self.record(baseRefName="master")},
+        quiet = github.Memory(activities={(FW.code.repo, 358): self.seen(base="master")},
                               comparisons={(FW.code.repo, "master", "a" * 40): github.Comparison()})
         facts = swarms.status_facts(quiet, url)  # nothing failing, nothing removed: no history, diff or second compare is read
         self.assertEqual((facts.base_checks, facts.gone, facts.since), (None, None, None))
@@ -347,7 +376,7 @@ class Checks(unittest.TestCase):
         repo, stamp = FW.code.repo, "2026-11-07T13:31:32.6984345Z "
         base_log = "\n".join([stamp + "\x1b[31mFAILED tests/a.py::test_old - boom\x1b[0m",
                               stamp + "swarms/p.py:4:8: F401 [*] `uuid` imported but unused"])
-        checks = (github.Check("test", job="11"), github.Check("lint", passed=True)) + (github.Check("build", running=True),) * running
+        checks = (github.Check("test", job="11"), github.Check("lint", "pass")) + (github.Check("build", "pending"),) * running
         return github.Memory(
             checks={(repo, 7): checks}, prs=[github.PR(repo=repo, number=7, sha="h" * 40)],
             comparisons={(repo, "master", "h" * 40): github.Comparison(merge_base="f" * 40)},
@@ -381,15 +410,15 @@ class Checks(unittest.TestCase):
     def test_ci_judges_a_check_with_no_job_a_noise_check_and_one_the_base_never_ran(self):
         Check = github.Check
         judged = lambda *checks, **facts: swarms.ci_lines(FW.docs.repo, swarms.CiFacts("main", checks, **facts))
-        self.assertEqual(judged(Check("netlify", context=True), Check("Bounty guard", context=True), Check("build", running=True)), (
+        self.assertEqual(judged(Check("netlify", context=True), Check("Bounty guard", context=True), Check("build", "pending")), (
             ["WARN netlify: failed, and it isn't a GitHub Actions job, so there is no log to compare",
              "INFO build: still running", "RESULT pending"], 1))  # Bounty guard is noise on the docs repo
         self.assertEqual(judged(Check("links", job="11"), logs={"11": "x"}, fork="f" * 40, bases={"f" * 40: {}}),
                          (["WARN links: failed, and it hasn't run on main lately", "RESULT unknown"], 1))
-        self.assertEqual(judged(Check("links", passed=True)), (["RESULT clean"], 0))
+        self.assertEqual(judged(Check("links", "pass")), (["RESULT clean"], 0))
 
     def test_ci_wait_reports_once_the_running_jobs_finish(self):
-        running, done = (github.Check("build", running=True),), (github.Check("build", passed=True),)
+        running, done = (github.Check("build", "pending"),), (github.Check("build", "pass"),)
         hub = github.Memory(checks={(FW.code.repo, 7): github.InTurn(running, done)})
         out, waits = io.StringIO(), []
         with mock.patch.object(github, "sleep", waits.append), contextlib.redirect_stdout(out):
@@ -402,6 +431,23 @@ class Checks(unittest.TestCase):
         hub.fail("job_log", FW.code.repo, "gh api repos/...: HTTP 404: Not Found")
         with self.assertRaisesRegex(swarms.GhError, "404"):
             swarms.ci_report(hub, FW.code.repo, 7)
+
+    def test_the_copies_check_reads_my_newest_100_open_prs_and_nobody_elses(self):
+        repo = FW.code.repo
+        added = lambda n: f"diff --git a/swarms/f{n}.py b/swarms/f{n}.py\n@@ -0,0 +1 @@\n+def _helper_{n}():\n"
+        mine = [github.PR(repo=repo, number=n, author=ME) for n in range(1, 102)]
+        hub = github.Memory(prs=[*mine, github.PR(repo=repo, number=200, author="other")],
+                            # no diff is stated for #1, the 101st of mine, nor for the other author's #200
+                            diffs={(repo, n): added(n) for n in range(2, 102)})
+        found = swarms.defs_in_open_prs(hub, FW, skip=50)
+        self.assertEqual(sorted(found), [n for n in range(2, 102) if n != 50])
+        self.assertEqual(found[101], {"_helper_101": {"swarms/f101.py"}})
+
+    def test_competition_reads_the_first_50_prs_a_term_finds(self):
+        repo = FW.code.repo
+        hub = github.Memory(searches={github.query(repo=repo, search="arun"): [
+            github.PR(repo=repo, number=n, author="other") for n in range(60, 0, -1)]})
+        self.assertEqual([r["number"] for r in swarms.competition(hub, repo, ["arun"], None, set())], list(range(60, 10, -1)))
 
     def test_competition_lists_what_each_term_finds_and_whether_it_removes_the_same_lines(self):
         repo = FW.code.repo

@@ -96,9 +96,10 @@ def venv_python(t: Target) -> Path:
 # ---------------------------------------------------------------- gh
 
 
-# The publish path and every read of a PR's facts reach GitHub through github.py, as the `hub` main() passes
-# down. gh(), gh_pages() and raw_file() below serve the commands that haven't moved there yet: prune, the
-# Ledger sync, the rules watch, the picks and doctor.
+# The publish path, status, the standup, ci, competition, copies and models reach GitHub through github.py, as
+# the `hub` main() passes down, and judge its named values. The one record that stays gh's is hub.view()'s,
+# which prs-today and checkout write to the standup's facts files as it is. gh(), gh_pages() and raw_file()
+# below serve what hasn't moved there yet: prune, the Ledger sync, the rules watch, the picks and doctor.
 TRANSIENT = github.TRANSIENT
 
 
@@ -473,26 +474,14 @@ def noise_checks(repo: str) -> frozenset[str]:
     return side.noise_checks if side else frozenset()
 
 
-def check_results(rollup: list[dict] | None, repo: str) -> list[dict]:
-    """Normalize statusCheckRollup into name/result pairs: pass, fail, pending, skip or noise."""
+def check_results(checks, repo: str) -> list[dict]:
+    """A PR's checks as name/result pairs: pass, fail, pending, skip or noise."""
     results: dict[str, str] = {}
-    for item in rollup or []:
-        if item.get("__typename") == "StatusContext" or "context" in item:
-            name = item.get("context", "")
-            state = (item.get("state") or "").upper()
-            result = {"SUCCESS": "pass", "PENDING": "pending", "EXPECTED": "pending"}.get(state, "fail")
-        else:
-            name = item.get("name", "")
-            if (item.get("status") or "").upper() != "COMPLETED":
-                result = "pending"
-            else:
-                conclusion = (item.get("conclusion") or "").upper()
-                result = {"SUCCESS": "pass", "NEUTRAL": "pass", "SKIPPED": "skip"}.get(conclusion, "fail")
-        if name in noise_checks(repo):
-            result = "noise"
+    for check in checks:
+        result = "noise" if check.name in noise_checks(repo) else check.outcome
         # A rerun shows up twice; any pass among them wins over an older failure.
-        if results.get(name) != "pass":
-            results[name] = result
+        if results.get(check.name) != "pass":
+            results[check.name] = result
     return [{"name": n, "result": r} for n, r in sorted(results.items())]
 
 
@@ -665,7 +654,7 @@ def superseded(hub: github.GitHub, repo: str, number: int, base: str) -> str | N
 class StatusFacts:
     """What GitHub holds about one open PR, fetched once.
 
-    `record` is the PR as github's view() gives it, with its activity. `inline` is the comments on lines of its
+    `seen` is the PR with where it stands and its activity. `inline` is the comments on lines of its
     diff, `compared` its head against its base and `since` what the base gained after the branch point, None
     when it gained nothing. `base_checks` is default_branch_checks' answer, None when no counted check fails.
     `waits` is each code PR a docs PR's body names, by number, without the numbers that are issues. `gone` is
@@ -673,7 +662,7 @@ class StatusFacts:
     """
 
     url: str
-    record: dict
+    seen: github.Activity
     now: dt.datetime
     inline: tuple[github.Comment, ...] | Failed = ()
     compared: github.Comparison | Failed = github.Comparison()
@@ -704,40 +693,53 @@ def code_prs_named(owner: Target, body: str) -> list[str]:
 def status_facts(hub: github.GitHub, url: str, base_checks=None) -> StatusFacts:
     """Fetch one open PR's facts. `base_checks` answers default_branch_checks for a repo; a status run gives one
     that asks GitHub once per repo."""
-    record = hub.view(url, activity=True)
+    seen = hub.activity(url)
     repo = url_repo(url)
     owner, side = TARGETS.owning(repo)
-    n, base = record["number"], record["baseRefName"]
+    n, base = seen.pr.number, seen.pr.base
     inline = fetched(hub.review_comments, repo, n)
     on_base = None
-    if side and counted_checks(owner, check_results(record.get("statusCheckRollup"), repo), "fail"):
+    if side and counted_checks(owner, check_results(seen.checks, repo), "fail"):
         on_base = base_checks(repo) if base_checks else default_branch_checks(hub, repo)
-    compared = fetched(hub.compare, repo, base, record["headRefOid"])
+    compared = fetched(hub.compare, repo, base, seen.pr.sha)
     since = None
     if not isinstance(compared, Failed) and compared.behind:
         since = fetched(hub.compare, repo, compared.merge_base, base)
     waits = []
     if owner and side is owner.docs:  # a docs PR waits for the code PR it documents
-        for num in code_prs_named(owner, record.get("body") or ""):
+        for num in code_prs_named(owner, seen.pr.body):
             try:
                 waits.append((num, hub.pr(owner.code.repo, num)))
             except GhError as e:
                 if "Could not resolve to a PullRequest" in str(e):
                     continue  # an issue, such as the one the framework PR closes; nothing waits on it
                 waits.append((num, Failed(str(e))))
-    gone = fetched(superseded, hub, repo, n, base) if record.get("deletions", 0) >= 3 and side else None
-    return StatusFacts(url, record, now_utc(), inline, compared, since, on_base, tuple(waits), gone)
+    gone = fetched(superseded, hub, repo, n, base) if seen.pr.deletions >= 3 and side else None
+    return StatusFacts(url, seen, now_utc(), inline, compared, since, on_base, tuple(waits), gone)
 
 
 def status_row(f: StatusFacts) -> dict:
     """Judge the facts: everything the status skill needs about one open PR, plus mechanical signals and a
     verdict hint. It reads nothing."""
-    pr = dict(f.record)
+    seen, p = f.seen, f.seen.pr
     repo = url_repo(f.url)
     me = USER.lower()
     owner, side = TARGETS.owning(repo)
+    review_row = lambda r: {"author": {"login": r.author}, "state": r.state, "submittedAt": r.at, "body": r.body}
+    # The row is the status file's format. Its first keys are named and ordered as gh pr view printed them
+    # when the row was gh's own record, and the skills read them by those names.
+    pr = {
+        "additions": p.additions, "author": {"login": p.author}, "baseRefName": p.base,
+        "changedFiles": seen.changed_files, "closedAt": p.closed or None, "createdAt": p.created,
+        "deletions": p.deletions, "headRefName": p.branch, "headRefOid": p.sha,
+        "headRepositoryOwner": {"login": p.head_owner}, "isDraft": p.draft, "labels": [{"name": name} for name in p.labels],
+        "latestReviews": [review_row(r) for r in seen.latest_reviews], "mergeStateStatus": seen.merge_state,
+        "mergeable": seen.mergeable, "mergedAt": p.merged or None, "number": p.number,
+        "reviewDecision": seen.review_decision, "reviewRequests": [{"login": who} for who in seen.review_requests],
+        "state": p.state, "title": p.title, "updatedAt": p.updated, "url": p.url,
+    }
     pr["repo"], pr["target"] = repo, owner.name if owner else ""
-    pr["checks"] = check_results(pr.pop("statusCheckRollup", None), repo)
+    pr["checks"] = check_results(seen.checks, repo)
     signals: list[str] = []
     hint = "wait"
 
@@ -752,18 +754,13 @@ def status_row(f: StatusFacts) -> dict:
     pr["ci"] = {"failing_pr_caused": pr_caused, "failing_also_on_base": also_on_base, "pending": pending}
 
     # Activity: who said what, and whether the last word belongs to someone other than me.
-    events = []
-    for c in pr.get("comments") or []:
-        events.append(("comment", c["author"]["login"], c["createdAt"], c.get("body", "")))
-    for r in pr.get("reviews") or []:
-        events.append((f"review {r.get('state', '').lower()}", r["author"]["login"], r.get("submittedAt"), r.get("body", "")))
+    events = [("comment", c.author, c.at, c.body) for c in seen.comments]
+    events += [(f"review {r.state.lower()}", r.author, r.at, r.body) for r in seen.reviews]
     if isinstance(f.inline, Failed):
         signals.append(f"inline comments unread: {f.inline.error}")
     else:
         events += [("inline comment", c.author, c.at, c.body) for c in f.inline]
-    for c in pr.get("commits") or []:
-        authors = [a.get("login") or a.get("name") or "" for a in c.get("authors") or []]
-        events.append(("commit", authors[0] if authors else "", c.get("committedDate"), c.get("messageHeadline", "")))
+    events += [("commit", c.author, c.at, c.headline) for c in seen.commits]
     events = [e for e in events if e[2]]
     events.sort(key=lambda e: e[2])
     cutoff = f.now - dt.timedelta(hours=24)
@@ -777,14 +774,14 @@ def status_row(f: StatusFacts) -> dict:
     unanswered = [e for e in humans if e[1].lower() != me and e[2] > last_mine
                   and e[0] not in ("commit", "review approved") and (e[3] or "").strip()]
     pr["unanswered"] = [{"kind": k, "who": w, "at": local(parse_ts(t)), "text": (b or "")[:300]} for k, w, t, b in unanswered]
-    last = parse_ts(humans[-1][2]) if humans else parse_ts(pr["updatedAt"])
-    pr["age_days"] = round((f.now - parse_ts(pr["createdAt"])).total_seconds() / 86400, 1)
+    last = parse_ts(humans[-1][2]) if humans else parse_ts(p.updated)
+    pr["age_days"] = round((f.now - parse_ts(p.created)).total_seconds() / 86400, 1)
     pr["idle_days"] = round((f.now - last).total_seconds() / 86400, 1)
     ai_label = owner.ai_label if owner else ""  # empty when the repo has no AI label
-    pr["has_ai_label"] = any(label["name"] == ai_label for label in pr.get("labels") or []) if ai_label else None
+    pr["has_ai_label"] = ai_label in p.labels if ai_label else None
 
     # Drift: commits on the base since the branch point that touch this PR's files.
-    base = pr["baseRefName"]
+    base = p.base
     pr["behind_by"], pr["base_touched_files"] = None, []
     for cmp in (f.compared, f.since):
         if isinstance(cmp, Failed):
@@ -806,8 +803,8 @@ def status_row(f: StatusFacts) -> dict:
         pr["waits_on"].append({"pr": f"{code_repo}#{num}", "state": state})
 
     if owner and side is owner.code and owner.docs_linked:  # the target's rule asks a Docs: line of every PR
-        said = docs_line(pr.get("body") or "")
-        security = marks_security(pr.get("title") or "", [label["name"] for label in pr.get("labels") or []])
+        said = docs_line(p.body)
+        security = marks_security(p.title, list(p.labels))
         if security and owner.security_docs and not says_security_docs(owner, said):
             signals.append(f"security fix, which gets no docs PR, but its Docs: line says "
                            f"{'nothing' if said is None else repr(said[:100])} instead of '{owner.security_docs}'")
@@ -822,7 +819,7 @@ def status_row(f: StatusFacts) -> dict:
     else:
         gone = f.gone
 
-    conflicting = pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY"
+    conflicting = seen.mergeable == "CONFLICTING" or seen.merge_state == "DIRTY"
     if gone:
         hint, signals = "close", signals + [f"superseded: {gone}"]
     elif security_fixes:
@@ -831,9 +828,9 @@ def status_row(f: StatusFacts) -> dict:
         hint, signals = "close", signals + [f"closed without merging: {', '.join(w['pr'] for w in pr['waits_on'])}"]
     elif conflicting:
         hint, signals = "rebase", signals + ["conflicts with the base branch"]
-    elif pr.get("reviewDecision") == "CHANGES_REQUESTED" or pr["unanswered"]:
+    elif seen.review_decision == "CHANGES_REQUESTED" or pr["unanswered"]:
         hint = "rework"
-        if pr.get("reviewDecision") == "CHANGES_REQUESTED":
+        if seen.review_decision == "CHANGES_REQUESTED":
             signals.append("changes requested")
         for u in pr["unanswered"]:
             signals.append(f"unanswered {u['kind']} by {u['who']} at {u['at']}")
@@ -843,7 +840,7 @@ def status_row(f: StatusFacts) -> dict:
         hint, signals = "wait", signals + [f"waits on {', '.join(w['pr'] for w in pr['waits_on'])}"]
     elif pending:
         hint, signals = "wait", signals + [f"checks pending: {', '.join(pending)}"]
-    elif pr["idle_days"] >= 3 and not pr.get("isDraft"):
+    elif pr["idle_days"] >= 3 and not p.draft:
         hint, signals = "nudge", signals + [f"no human activity for {pr['idle_days']} days"]
     if pr["base_touched_files"]:
         # Master moves daily, so this alone isn't a rebase; GitHub's mergeable state decides that.
@@ -851,15 +848,13 @@ def status_row(f: StatusFacts) -> dict:
     if owner and side is owner.code and pr["has_ai_label"] is False:
         signals.append(f"missing the {ai_label} label")
     pr["ready"] = (
-        not pr.get("isDraft") and pr.get("mergeable") == "MERGEABLE"
-        and pr.get("mergeStateStatus") not in ("BLOCKED", "DIRTY")
-        and pr.get("reviewDecision") not in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
+        not p.draft and seen.mergeable == "MERGEABLE"
+        and seen.merge_state not in ("BLOCKED", "DIRTY")
+        and seen.review_decision not in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
         and not pending and not pr_caused and not pr["unanswered"] and not gone
         and not any(w["state"] != "MERGED" for w in pr["waits_on"])
     )
     pr["hint"], pr["signals"] = hint, signals
-    for key in ("comments", "reviews", "commits", "body"):
-        pr.pop(key, None)
     return pr
 
 
@@ -2317,7 +2312,7 @@ def cmd_models(a):
         return scan_open_models(a.hub)
     if a.number:
         repo = t.repo_for(a.repo).repo
-        pr = a.hub.pr(repo, a.number, rest=True)
+        pr = a.hub.pr_over_rest(repo, a.number)
         commits, body, where = credits(a.hub.pr_commits(repo, a.number)), pr.body, pr.url
     elif a.tree:
         tree = Path(a.tree).resolve()

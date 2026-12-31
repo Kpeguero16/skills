@@ -68,12 +68,12 @@ def load(task: Path, t) -> dict:
 
 
 def prs(m: dict) -> list[dict]:
-    """The manifest's PR entries, in the order they post."""
+    """publish.json's PR entries, in the order they post."""
     return m["prs"]
 
 
 def security(m: dict) -> bool:
-    """Whether the manifest marks the item a security fix."""
+    """Whether publish.json marks the item a security fix."""
     return bool(m.get("security"))
 
 

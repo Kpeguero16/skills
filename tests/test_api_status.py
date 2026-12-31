@@ -2,6 +2,8 @@
 is faked for the ledger and doctor, which haven't moved to one."""
 from __future__ import annotations
 
+import dataclasses
+import datetime as dt
 import subprocess
 import io
 import os
@@ -18,64 +20,66 @@ github = swarms.github
 NOW = swarms.now_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def record(number=7, **fields):
-    """A PR as view() gives it: mergeable, clean, opened just now, with no activity."""
-    return {"number": number, "title": "", "body": "", "baseRefName": "main", "headRefOid": "a" * 40, "createdAt": NOW,
-            "updatedAt": NOW, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
-            "isDraft": False, "labels": [], "comments": [], "reviews": [], "commits": [], "statusCheckRollup": [],
-            "deletions": 0, **fields}
+def seen(repo, number=7, body="", title="", labels=(), **fields):
+    """A PR as status reads it: mergeable, clean, opened just now, with no activity."""
+    return github.Activity(pr=github.PR(repo=repo, number=number, url=github.pr_url(repo, number), title=title, body=body,
+                                        labels=tuple(labels), base="main", sha="a" * 40, created=NOW, updated=NOW),
+                           **{**dict(mergeable="MERGEABLE", merge_state="CLEAN"), **fields})
 
 
-def hub_with(repo, seen, **state):
-    """GitHub holding one PR's record, with its head level with its base."""
-    level = {(repo, "main", "a" * 40): github.Comparison()}
-    return github.Memory(views={(repo, seen["number"]): seen}, comparisons=level, **state)
+def hub_with(*activities, **state):
+    """GitHub holding these PRs' activity, each with its head level with its base."""
+    level = {(a.pr.repo, "main", "a" * 40): github.Comparison() for a in activities}
+    return github.Memory(activities={(a.pr.repo, a.pr.number): a for a in activities}, comparisons=level, **state)
+
+
+def week_ago():
+    return (dt.date.today() - dt.timedelta(days=swarms.MIX_DAYS)).isoformat()
+
+
+def a_day_ago(bound):
+    """Whether a search's bound is `>=` the second 24 hours before now, give or take a minute."""
+    since = swarms.parse_ts(bound.removeprefix(">="))
+    return bound.startswith(">=") and abs((swarms.now_utc() - since).total_seconds() - 86400) < 60
 
 
 def searches(mine=(), theirs=(), merged=(), week=()):
-    """What the four searches of a status run find."""
+    """What the four searches of a status run find: my open PRs, others' on my repos, mine merged in the last
+    24 hours, and mine opened in the last 7 days."""
     return {github.query(author="@me", state="open"): list(mine), github.query(owner=swarms.USER, state="open"): list(theirs),
-            github.query(author="@me", merged=...): list(merged), github.query(author="@me", created=...): list(week)}
+            github.query(author="@me", merged=a_day_ago): list(merged),
+            github.query(author="@me", created=f">={week_ago()}"): list(week)}
 
 
 class ApiStatus(unittest.TestCase):
     def test_ci_and_the_missing_ai_label_count_for_nothing_on_an_api_pr(self):
-        rollup = [{"__typename": "CheckRun", "name": "tests", "status": "COMPLETED", "conclusion": "STARTUP_FAILURE"},
-                  {"__typename": "CheckRun", "name": "lint", "status": "QUEUED", "conclusion": ""}]
-        seen = record(body="## Docs\nDocs: checked, no update needed\n", labels=[{"name": "bug"}], statusCheckRollup=rollup)
-        facts = swarms.pr_facts(hub_with(API, seen), f"https://github.com/{API}/pull/7")
+        checks = (github.Check("tests", "fail"), github.Check("lint", "pending"))
+        pr = seen(API, body="## Docs\nDocs: checked, no update needed\n", labels=["bug"], checks=checks)
+        facts = swarms.pr_facts(hub_with(pr), pr.pr.url)
         self.assertEqual((facts["target"], facts["hint"], facts["signals"], facts["ready"]),
                          ("api", "wait", ["Docs: checked, no update needed"], True))
 
     def test_status_asks_again_when_mergeability_is_unknown(self):
-        urls = [f"https://github.com/{API}/pull/{n}" for n in (7, 8)]
-        unknown = lambda n: record(n, url=urls[n - 7], mergeable="UNKNOWN", body="Docs: checked, no update needed\n")
-        hub = github.Memory(
-            searches=searches(mine=[github.PR(repo=API, number=n, url=u) for n, u in zip((7, 8), urls)]),
-            comparisons={(API, "main", "a" * 40): github.Comparison()},
-            # GitHub has worked out #7 by the second time it is asked, and never works out #8
-            views={(API, 7): github.InTurn(unknown(7), {**unknown(7), "mergeable": "CONFLICTING"}), (API, 8): unknown(8)})
+        unknown = lambda n: seen(API, n, mergeable="UNKNOWN", body="Docs: checked, no update needed\n")
+        hub = hub_with(unknown(7), unknown(8), searches=searches(mine=[unknown(7).pr, unknown(8).pr]))
+        # GitHub has worked out #7 by the second time it is asked, and never works out #8
+        hub.activities[API, 7] = github.InTurn(unknown(7), dataclasses.replace(unknown(7), mergeable="CONFLICTING"))
         data = swarms.collect_status(hub)
         self.assertEqual([(p["number"], p["hint"], p["whose"]) for p in data["prs"]], [(7, "rebase", "mine"), (8, "wait", "mine")])
         self.assertEqual(data["errors"], [f"GitHub hasn't worked out whether these conflict: {API}#8"])
 
     def test_a_status_run_lists_others_prs_on_my_repos_and_what_merged_and_reports_a_search_that_failed(self):
-        mine = github.PR(repo=API, number=7, url=f"https://github.com/{API}/pull/7")
-        theirs = github.PR(repo="Kpeguero16/skills", number=3, url="https://github.com/Kpeguero16/skills/pull/3")
-        done = github.PR(repo=API, number=5, url=f"https://github.com/{API}/pull/5", title="[FIX][a][b]", state="MERGED")
-        skills = record(3, url=theirs.url, title="A fix")
-        hub = github.Memory(searches=searches(mine=[mine], theirs=[mine, theirs], merged=[done]),
-                            views={(API, 7): record(7, url=mine.url), ("Kpeguero16/skills", 3): skills},
-                            comparisons={(API, "main", "a" * 40): github.Comparison(),
-                                         ("Kpeguero16/skills", "main", "a" * 40): github.Comparison()})
+        mine, theirs = seen(API, 7), seen("Kpeguero16/skills", 3, title="A fix")
+        done = github.PR(repo=API, number=5, url=github.pr_url(API, 5), title="[FIX][a][b]", state="MERGED")
+        hub = hub_with(mine, theirs, searches=searches(mine=[mine.pr], theirs=[mine.pr, theirs.pr], merged=[done]))
         data = swarms.collect_status(hub)
         self.assertEqual([(p["repo"], p["number"], p["whose"]) for p in data["prs"]],
                          [(API, 7, "mine"), ("Kpeguero16/skills", 3, "theirs")])  # mine isn't listed again as theirs
         self.assertEqual(data["merged_24h"], [{"pr": f"{API}#5", "title": "[FIX][a][b]", "url": done.url}])
         self.assertEqual((data["counts"], data["errors"]), ({"open": 2, "repos": 2}, []))
-        hub.fail("view", mine.url, "HTTP 502")  # one PR that can't be read is an error line, and the rest are reported
+        hub.fail("activity", mine.pr.url, "HTTP 502")  # one PR that can't be read is an error line, and the rest are reported
         partly = swarms.collect_status(hub)
-        self.assertEqual(([p["number"] for p in partly["prs"]], partly["errors"]), ([3], [f"{mine.url}: HTTP 502"]))
+        self.assertEqual(([p["number"] for p in partly["prs"]], partly["errors"]), ([3], [f"{mine.pr.url}: HTTP 502"]))
         hub.fail("search", None, "gh search prs --author=@me --state=open ...: HTTP 502")
         empty = swarms.collect_status(hub)
         self.assertEqual(empty, {"errors": ["listing your open PRs failed, so this report is empty: "
@@ -87,8 +91,8 @@ class ApiStatus(unittest.TestCase):
         def facts(repo, body, title="", labels=(), code=None):
             prs = [github.PR(repo=API, number=6, state="CLOSED")]  # an older attempt, closed
             prs += [github.PR(repo=API, number=7, state=code[0], title=code[1])] if code else []
-            seen = record(9, title=title, body=body, labels=[{"name": name} for name in labels])
-            return swarms.pr_facts(hub_with(repo, seen, prs=prs), f"https://github.com/{repo}/pull/9")
+            pr = seen(repo, 9, body, title, labels)
+            return swarms.pr_facts(hub_with(pr, prs=prs), pr.pr.url)
 
         self.assertEqual(facts(API, f"Closes #1\n\nDocs: https://github.com/{docs}/pull/20\n")["signals"],
                          [f"Docs: https://github.com/{docs}/pull/20"])
@@ -142,7 +146,9 @@ class Mix(unittest.TestCase):
     def test_status_reports_the_7_day_share_of_code_prs_per_target_without_docs_prs(self):
         repos = ["kyegomez/swarms"] * 3 + [API, "The-Swarm-Corporation/swarms-framework-docs",
                                            "The-Swarm-Corporation/swarms-api-docs", "Kpeguero16/skills"]
+        # the week's search is stated with its bound: asked with any other, Memory has no answer for it
         hub = github.Memory(searches=searches(week=[github.PR(repo=r, number=i) for i, r in enumerate(repos)]))
+        self.assertIn(github.query(author="@me", created=f">={dt.date.today() - dt.timedelta(days=7)}"), hub.searches)
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(out):
             swarms.main(["status", "--out", str(Path(tmp) / "s.json"), "--target", "framework"], hub=hub)

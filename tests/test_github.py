@@ -243,14 +243,54 @@ class GhAdapter(unittest.TestCase):
             self.hub.search(author="@me", state="open")
         self.assertEqual(str(stop.exception), "gh search prs --author=@me --state=open ...: HTTP 401: Bad credentials")
 
-    def test_a_view_is_ghs_own_record_with_the_activity_only_when_asked(self):
+    def test_a_view_is_ghs_own_record_for_the_facts_files(self):
         record = {"number": 7, "author": {"login": "Kpeguero16", "is_bot": False}, "statusCheckRollup": []}
-        self.replies(record, record)
-        url = f"https://github.com/{REPO}/pull/7"
+        self.replies(record)
         self.assertEqual(self.hub.view(REPO, 7), record)
-        self.assertEqual(self.hub.view(url, activity=True), record)
-        self.assertEqual(self.ran(), [f"pr view 7 --repo {REPO} --json {github.VIEW_FIELDS}",
-                                      f"pr view {url} --json {github.VIEW_FIELDS},{github.ACTIVITY_FIELDS}"])
+        self.assertEqual(self.ran(), [f"pr view 7 --repo {REPO} --json {github.VIEW_FIELDS}"])
+
+    def test_a_prs_activity_is_one_call_read_into_named_values(self):
+        url = f"https://github.com/{REPO}/pull/7"
+        self.replies({
+            "number": 7, "url": url, "state": "OPEN", "title": "[FIX][a][b]", "body": "Closes #1.",
+            "author": {"login": "Kpeguero16", "is_bot": False}, "isDraft": False, "labels": [{"name": "bug", "color": "d73a4a"}],
+            "headRepositoryOwner": {"login": "Kpeguero16"}, "headRefName": "fix", "headRefOid": "a" * 40, "baseRefName": "master",
+            "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-03T00:00:00Z", "mergedAt": None, "closedAt": None,
+            "additions": 5, "deletions": 3, "changedFiles": 2, "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY",
+            "reviewDecision": "CHANGES_REQUESTED",
+            "statusCheckRollup": [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+            "comments": [{"author": {"login": "kyegomez"}, "createdAt": "2026-12-02T00:00:00Z", "body": "why?"}],
+            "reviews": [{"author": {"login": "kyegomez"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-12-02T01:00:00Z", "body": "no"},
+                        {"author": None, "state": "PENDING", "submittedAt": None, "body": ""}],
+            "latestReviews": [{"author": {"login": "kyegomez"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-12-02T01:00:00Z", "body": "no"}],
+            "reviewRequests": [{"__typename": "User", "login": "other"}, {"__typename": "Team", "name": "Core", "slug": "core"}],
+            "commits": [{"oid": "a" * 40, "messageHeadline": "Fix it", "committedDate": "2026-12-01T00:00:00Z",
+                         "authors": [{"login": "", "name": "Khalil"}, {"login": "claude"}]},
+                        {"oid": "b" * 40, "messageHeadline": "More", "committedDate": "2026-12-01T01:00:00Z", "authors": []}]})
+        review = github.Review("kyegomez", "CHANGES_REQUESTED", "2026-12-02T01:00:00Z", "no")
+        self.assertEqual(self.hub.activity(url), github.Activity(
+            pr=github.PR(repo=REPO, number=7, url=url, title="[FIX][a][b]", body="Closes #1.", author="Kpeguero16",
+                         labels=("bug",), head_owner="Kpeguero16", branch="fix", sha="a" * 40, base="master",
+                         created="2026-12-01T00:00:00Z", updated="2026-12-03T00:00:00Z", additions=5, deletions=3),
+            mergeable="CONFLICTING", merge_state="DIRTY", review_decision="CHANGES_REQUESTED", changed_files=2,
+            checks=(github.Check("test", "pass"),), comments=(github.Comment("kyegomez", "2026-12-02T00:00:00Z", "why?"),),
+            reviews=(review, github.Review("", "PENDING")), latest_reviews=(review,), review_requests=("other", "core"),
+            commits=(github.Push("Khalil", "2026-12-01T00:00:00Z", "Fix it"), github.Push("", "2026-12-01T01:00:00Z", "More"))))
+        # the same one call status has always made, so its cost and a failure's first words are what they were
+        self.assertEqual(self.ran(), [f"pr view {url} --json {github.VIEW_FIELDS},{github.ACTIVITY_FIELDS}"])
+        self.assertEqual(f"{github.VIEW_FIELDS},{github.ACTIVITY_FIELDS}", (
+            "number,title,url,state,author,isDraft,createdAt,updatedAt,mergedAt,closedAt,mergeable,mergeStateStatus,"
+            "reviewDecision,additions,deletions,changedFiles,headRefOid,headRefName,baseRefName,labels,statusCheckRollup,"
+            "body,reviews,comments,commits,latestReviews,reviewRequests,headRepositoryOwner"))
+
+    def test_a_date_bound_becomes_a_search_flag_as_it_was_written(self):
+        self.replies([], [], [])
+        self.hub.search(author="@me", created=">=2026-12-24")
+        self.hub.search(author="@me", merged=">=2026-12-30T08:00:00Z")
+        self.hub.search(author="@me", repo=REPO, created="2026-12-07T00:00:00-05:00..2026-12-07T23:59:59-05:00")
+        self.assertEqual([ran.split(" --limit")[0] for ran in self.ran()], [
+            "search prs --author=@me --created=>=2026-12-24", "search prs --author=@me --merged-at=>=2026-12-30T08:00:00Z",
+            f"search prs --author=@me --repo {REPO} --created=2026-12-07T00:00:00-05:00..2026-12-07T23:59:59-05:00"])
 
     def test_a_diff_is_the_text_gh_prints(self):
         self.replies("diff --git a/a.py b/a.py\n")
@@ -264,12 +304,18 @@ class GhAdapter(unittest.TestCase):
             {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED"},
             {"__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS", "conclusion": ""},
             {"__typename": "StatusContext", "context": "Bounty guard", "state": "PENDING", "targetUrl": "https://x"},
-            {"__typename": "StatusContext", "context": "netlify", "state": "SUCCESS"}]}, {"statusCheckRollup": None})
+            {"__typename": "StatusContext", "context": "netlify", "state": "SUCCESS"},
+            {"__typename": "CheckRun", "name": "docs", "status": "COMPLETED", "conclusion": "NEUTRAL"},
+            {"__typename": "StatusContext", "context": "vercel", "state": "ERROR"}]}, {"statusCheckRollup": None})
         Check = github.Check
-        self.assertEqual(self.hub.checks(REPO, 7), (
-            Check("test", job="11"), Check("lint", passed=True), Check("build", running=True),
-            Check("Bounty guard", context=True),  # a pending status isn't a run, so nothing waits for it
-            Check("netlify", passed=True, context=True)))
+        checks = self.hub.checks(REPO, 7)
+        self.assertEqual(checks, (
+            Check("test", "fail", job="11"), Check("lint", "skip"), Check("build", "pending"),
+            Check("Bounty guard", "pending", context=True), Check("netlify", "pass", context=True),
+            Check("docs", "pass"), Check("vercel", "fail", context=True)))
+        # a pending status isn't a run, so nothing waits for it, and a skipped run didn't fail
+        self.assertEqual(([c.name for c in checks if c.running], [c.name for c in checks if c.passed]),
+                         (["build"], ["lint", "netlify", "docs"]))
         self.assertEqual(self.hub.checks(REPO, 8), ())
         self.assertEqual(self.ran()[0], f"pr view 7 --repo {REPO} --json statusCheckRollup")
 
@@ -312,7 +358,7 @@ class GhAdapter(unittest.TestCase):
                 "user": {"login": "Kpeguero16"}, "draft": False, "labels": [{"name": "bug"}], "merged_at": "2026-12-02T00:00:00Z",
                 "head": {"ref": "fix", "sha": "a" * 40, "repo": None}, "base": {"ref": "master"}}
         self.replies(pull, [{**pull, "state": "open", "merged_at": None, "head": {**pull["head"], "repo": {"owner": {"login": "Kpeguero16"}}}}], [])
-        merged = self.hub.pr(REPO, 7, rest=True)
+        merged = self.hub.pr_over_rest(REPO, 7)
         self.assertEqual((merged.state, merged.body, merged.url, merged.labels, merged.head_owner, merged.branch, merged.base),
                          ("MERGED", "", pull["html_url"], ("bug",), "", "fix", "master"))
         found = self.hub.open_pr_from(REPO, "Kpeguero16:fix/a b")
@@ -361,6 +407,10 @@ class InMemory(unittest.TestCase):
                                                     github.query(repo=REPO, search="arun"): [eight, seven]})
         self.assertEqual(hub.search(author="@me", state="open"), [seven])
         self.assertEqual(hub.search(author="@me", created=">=2026-12-24"), [seven, eight])  # ... stands for any date
+        hub.searches[github.query(author="@me", merged=lambda bound: bound.startswith(">="))] = [eight]
+        self.assertEqual(hub.search(author="@me", merged=">=2026-12-30T08:00:00Z"), [eight])  # a function judges the value
+        with self.assertRaises(github.Unseeded):
+            hub.search(author="@me", merged="<=2026-12-30T08:00:00Z")
         self.assertEqual(hub.prs(REPO, state="all", search="arun"), [eight, seven])
         self.assertEqual(hub.prs(REPO, state="all", search="arun", limit=1), [eight])
         self.assertEqual(hub.prs(REPO, search="arun"), [seven])  # the state still narrows what the search found
@@ -378,12 +428,12 @@ class InMemory(unittest.TestCase):
         self.assertIsNone(hub.open_pr_from(REPO, "nobody:fix"))
 
     def test_answers_in_turn_change_between_reads_and_a_view_is_the_readers_own_copy(self):
-        running, done = (github.Check("build", running=True),), (github.Check("build", passed=True),)
+        running, done = (github.Check("build", "pending"),), (github.Check("build", "pass"),)
         hub = github.Memory(checks={(REPO, 7): github.InTurn(running, done)},
                             views={(REPO, 7): {"number": 7, "labels": []}})
         self.assertEqual([hub.checks(REPO, 7) for _ in range(3)], [running, done, done])
         hub.view(REPO, 7)["labels"].append("changed by the reader")
-        self.assertEqual(hub.view(f"https://github.com/{REPO}/pull/7"), {"number": 7, "labels": []})
+        self.assertEqual(hub.view(REPO, "7"), {"number": 7, "labels": []})
 
     def test_my_open_prs_come_with_the_commits_stated_for_each(self):
         commit = github.Commit("a" * 40, "one")
@@ -393,6 +443,16 @@ class InMemory(unittest.TestCase):
                             commits={(REPO, 7): (commit,)})
         self.assertEqual(hub.open_pr_commits(REPO, "Kpeguero16"), [github.PRCommits(hub.pr(REPO, 7), (commit,), 1)])
         self.assertEqual(hub.pr_commits(REPO, 7), (commit,))
+        hub.cut_off[REPO, 7] = 120  # GitHub gave the first of its 120 commits
+        self.assertEqual(hub.open_pr_commits(REPO, "Kpeguero16")[0].total, 120)
+
+    def test_a_pr_over_rest_is_the_same_pr_and_fails_on_its_own(self):
+        hub = github.Memory(prs=[github.PR(repo=REPO, number=7)])
+        hub.fail("pr", REPO, "GraphQL: API rate limit exceeded")
+        self.assertEqual(hub.pr_over_rest(REPO, 7).number, 7)  # REST has its own budget
+        hub.fail("pr_over_rest", REPO, "HTTP 502")
+        with self.assertRaisesRegex(github.GhError, "HTTP 502"):
+            hub.pr_over_rest(REPO, 7)
 
     def test_a_pr_fact_nobody_stated_is_an_error_except_where_none_is_an_answer(self):
         hub = github.Memory(history={(REPO, "master"): (github.Commit("f" * 40), github.Commit("e" * 40))},
@@ -400,7 +460,8 @@ class InMemory(unittest.TestCase):
         self.assertEqual((hub.review_comments(REPO, 7), hub.check_runs(REPO, "f" * 40)), ((), ()))
         self.assertEqual(([c.sha[0] for c in hub.commits(REPO, "master", limit=1)], hub.job_log(REPO, "11")),
                          (["f"], "FAILED tests/a.py::test_x"))
-        for read in (lambda: hub.view(REPO, 7), lambda: hub.diff(REPO, 7), lambda: hub.checks(REPO, 7),
+        for read in (lambda: hub.view(REPO, 7), lambda: hub.activity(f"https://github.com/{REPO}/pull/7"),
+                     lambda: hub.diff(REPO, 7), lambda: hub.checks(REPO, 7),
                      lambda: hub.pr_commits(REPO, 7), lambda: hub.commits(REPO, "main"), lambda: hub.job_log(REPO, 12)):
             with self.assertRaises(github.Unseeded):
                 read()

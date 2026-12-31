@@ -124,6 +124,19 @@ class Command(unittest.TestCase):
             self.assertIn("credits Claude Sonnet 5.5", out)
             self.assertIn("leaves out Claude Sonnet 5.5", out)
         self.assertIn("RESULT 2 of 2 open PRs name", out)  # the scan read every target's repos
+        hub.fail("pr", "kyegomez/swarms", "GraphQL: API rate limit exceeded")  # a PR by number is read over REST
+        self.assertEqual(self.run_models("4261", "--target", "framework", hub=hub)[0], 1)
+
+    def test_the_open_scan_says_when_github_cut_a_prs_commits_short(self):
+        repo = "kyegomez/swarms"
+        made = (github.Commit("a" * 40, "x\n\n" + OPUS.replace("5.5", "5.6")),)
+        hub = github.Memory(prs=[github.PR(repo=repo, number=7, url="https://x/7", author=swarms.USER,
+                                           body=LINE + "(Claude Opus 5.6)")],
+                            commits={(repo, 7): made}, cut_off={(repo, 7): 120})
+        code, out = self.run_models("--open", hub=hub)
+        self.assertEqual((code, out.splitlines()[0]), (1, "FAIL https://x/7 only 1 of its 120 commits were read"))
+        hub.cut_off.clear()
+        self.assertEqual(self.run_models("--open", hub=hub)[0], 0)
 
     def test_a_branch_is_checked_with_its_open_prs_body(self):
         with tempfile.TemporaryDirectory() as tmp:

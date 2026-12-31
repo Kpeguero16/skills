@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import io
 import json
 import tempfile
@@ -30,9 +31,11 @@ def opened(repo, count):
                       url=f"https://github.com/{repo}/pull/{4100 + i}") for i in range(count)]
 
 
-def day_hub(counts=DAY, change=lambda repo, prs: prs, **state):
-    """GitHub where a search for the PRs I opened on a day finds `counts` of them per repo."""
-    return github.Memory(searches={github.query(author="@me", repo=repo, created=...): change(repo, opened(repo, counts.get(repo, 0)))
+def day_hub(counts=DAY, change=lambda repo, prs: prs, day=dt.date(2026, 12, 7), **state):
+    """GitHub where a search for the PRs I opened on `day`, from its first second to its last here, finds
+    `counts` of them per repo. A search for any other range has no answer."""
+    created = "..".join(swarms.day_range(day))
+    return github.Memory(searches={github.query(author="@me", repo=repo, created=created): change(repo, opened(repo, counts.get(repo, 0)))
                                    for repo in REPOS}, **state)
 
 
@@ -113,7 +116,7 @@ class DiscordList(unittest.TestCase):
             discord("--date", "2026-12-07", "--out", out, hub=day_hub({**DAY, SWARMS: 8, DOCS: 8}))
             (Path(tmp) / "notes.md").write_text("mine", encoding="utf-8")
             (Path(tmp) / "list[dec]-management.md").write_text("an earlier day's security PR", encoding="utf-8")
-            discord("--date", "2026-12-08", "--out", out, hub=day_hub({SWARMS: 1}))
+            discord("--date", "2026-12-08", "--out", out, hub=day_hub({SWARMS: 1}, day=dt.date(2026, 12, 8)))
             self.assertEqual(sorted(f.name for f in Path(tmp).iterdir()), ["list[dec]-framework.md", "notes.md"])
 
     def test_a_line_longer_than_the_limit_is_flagged(self):
