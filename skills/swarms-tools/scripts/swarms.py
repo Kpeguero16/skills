@@ -26,7 +26,6 @@ import sys
 import tempfile
 import time
 import tokenize
-import urllib.parse
 import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,10 +95,10 @@ def venv_python(t: Target) -> Path:
 # ---------------------------------------------------------------- gh
 
 
-# The publish path, status, the standup, ci, competition, copies and models reach GitHub through github.py, as
-# the `hub` main() passes down, and judge its named values. The one record that stays gh's is hub.view()'s,
+# The publish path, status, the standup, ci, competition, copies, models and prune reach GitHub through github.py,
+# as the `hub` main() passes down, and judge its named values. The one record that stays gh's is hub.view()'s,
 # which prs-today and checkout write to the standup's facts files as it is. gh(), gh_pages() and raw_file()
-# below serve what hasn't moved there yet: prune, the Ledger sync, the rules watch, the picks and doctor.
+# below serve what hasn't moved there yet: the Ledger sync, the rules watch, the picks and doctor.
 TRANSIENT = github.TRANSIENT
 
 
@@ -1537,8 +1536,8 @@ def cleanup(run: Path) -> list[str]:
 # ---------------------------------------------------------------- prune
 
 # prune plans which merged branches and worktrees go, on the forks and on this machine. PRs are squash-merged on
-# the targets, so it decides by PR head SHAs, never by `git branch --merged`. The classifiers take facts (dicts
-# from gh, a clone on disk) and return rows; cmd_prune gathers the facts and prints the rows.
+# the targets, so it decides by PR head SHAs, never by `git branch --merged`. The classifiers take facts (a
+# RepoFacts from GitHub, a clone on disk) and return rows; cmd_prune gathers the facts and prints the rows.
 
 IGNORABLE = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store", "node_modules"})
 ROW_KEYS = ("action", "scope", "repo", "name", "sha", "rule", "pr", "path", "reason", "kind", "size_bytes")
@@ -1610,37 +1609,44 @@ def prune_line(r: dict) -> str:
     return f"{text}: {r['reason']}" if r["reason"] else text
 
 
-def owner(p: dict) -> str:
-    """The login of the account the PR's head branch lives on, as GitHub spells it."""
-    return (p.get("headRepositoryOwner") or {}).get("login") or ""
+@dataclass(frozen=True)
+class RepoFacts:
+    """What GitHub says of one repo prune covers: my PRs in every state, everyone's open PRs, the fork's
+    branches with the SHA each is at, the upstream repo's when F2 applies, and the fork's default branch."""
+
+    mine: tuple[github.PR, ...] = ()
+    open: tuple[github.PR, ...] = ()
+    fork_branches: dict[str, str] = dataclasses.field(default_factory=dict)
+    upstream_branches: dict[str, str] = dataclasses.field(default_factory=dict)
+    default: str = ""
 
 
-def is_mine(p: dict) -> bool:
+def is_mine(p: github.PR) -> bool:
     """Whether the PR's head branch lives on my fork."""
-    return owner(p).lower() == USER.lower()
+    return p.head_owner.lower() == USER.lower()
 
 
-def closed_unmerged(named: list[dict]) -> bool:
+def closed_unmerged(named: list[github.PR]) -> bool:
     """Whether a branch's PRs (all with its name) include a closed one and no merged one."""
-    return any(p["state"] == "CLOSED" for p in named) and not any(p["state"] == "MERGED" for p in named)
+    return any(p.state == "CLOSED" for p in named) and not any(p.state == "MERGED" for p in named)
 
 
-def fork_rows(r: PruneRepo, facts: dict, protect: Protect, keep: dict[str, str] | None = None) -> list[dict]:
+def fork_rows(r: PruneRepo, facts: RepoFacts, protect: Protect, keep: dict[str, str] | None = None) -> list[dict]:
     """The fork's branches by the remote-branch rules. keep names branches to keep, with the reason."""
     keep = keep or {}
-    mine, open_prs = facts["mine"], facts["open"]
+    mine, open_prs = facts.mine, facts.open
     out = []
-    for name, tip in sorted(facts["fork_branches"].items()):
-        if name == facts["default"]:
+    for name, tip in sorted(facts.fork_branches.items()):
+        if name == facts.default:
             continue
-        if any((p["headRefName"] == name and is_mine(p)) or p["baseRefName"] == name for p in open_prs):
+        if any((p.branch == name and is_mine(p)) or p.base == name for p in open_prs):
             continue  # an open PR's branch is silent
-        named = [p for p in mine if p["headRefName"] == name]
-        merged = next((p for p in named if p["state"] == "MERGED" and p["headRefOid"] == tip and is_mine(p)), None)
-        up = facts["upstream_branches"].get(name)
+        named = [p for p in mine if p.branch == name]
+        merged = next((p for p in named if p.state == "MERGED" and p.sha == tip and is_mine(p)), None)
+        up = facts.upstream_branches.get(name)
         rule = pr_n = None
         if merged:
-            rule, pr_n = "F1", merged["number"]
+            rule, pr_n = "F1", merged.number
         elif r.is_target and not named and up == tip:
             rule = "F2"
         base = dict(scope="fork", repo=r.fork, name=name, sha=tip, rule=rule, pr=pr_n)
@@ -1649,47 +1655,36 @@ def fork_rows(r: PruneRepo, facts: dict, protect: Protect, keep: dict[str, str] 
             out.append(row("KEEP", reason=why, kind="merged-kept", **base) if why else row("DELETE", **base))
             continue
         base.update(rule=None, pr=None)
-        landed = [p for p in named if p["state"] == "MERGED"]
+        landed = [p for p in named if p.state == "MERGED"]
         if closed_unmerged(named):
             out.append(row("REPORT", kind="closed-unmerged", **base))
-        elif elsewhere := next((p for p in landed if p["headRefOid"] == tip), None):  # same tip, not my fork
-            out.append(row("REPORT", kind="merged-kept", reason=f"#{elsewhere['number']} merged from "
-                                                                f"{owner(elsewhere)}:{name}, not this fork", **base))
+        elif elsewhere := next((p for p in landed if p.sha == tip), None):  # same tip, not my fork
+            out.append(row("REPORT", kind="merged-kept", reason=f"#{elsewhere.number} merged from "
+                                                                f"{elsewhere.head_owner}:{name}, not this fork", **base))
         elif landed:
-            last = max(landed, key=lambda p: p["number"])
-            out.append(row("REPORT", kind="merged-kept", reason=f"the tip moved after #{last['number']} merged", **base))
+            last = max(landed, key=lambda p: p.number)
+            out.append(row("REPORT", kind="merged-kept", reason=f"the tip moved after #{last.number} merged", **base))
         else:
             moved = f"upstream {name} is at {up[:8]}" if r.is_target and up and up != tip else None
             out.append(row("REPORT", kind="no-pr", reason=moved, **base))
     return out
 
 
-PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,headRepositoryOwner"
-PR_LIMIT = 1000
-
-
-def repo_facts(r: PruneRepo, fork_pass: bool) -> dict:
+def repo_facts(hub: github.GitHub, r: PruneRepo, fork_pass: bool) -> RepoFacts:
     """My PRs, open PRs, the fork's branches and, for the fork pass, its default branch and (on a target) the
-    upstream branches. Raises GhError when a query fails or comes back as long as its limit, so a cut-off list
-    never passes for a whole one."""
-    def prs(*args: str) -> list:
-        got = gh("pr", "list", "--repo", r.repo, *args, "--limit", PR_LIMIT, "--json", PR_FIELDS) or []
-        if len(got) >= PR_LIMIT:
-            raise GhError(f"gh pr list --repo {r.repo} {' '.join(args)} hit its limit of {PR_LIMIT}")
-        return got
-
-    branches = lambda repo: {b["name"]: b["commit"]["sha"] for b in gh_pages(f"repos/{repo}/branches")}
-    facts = {"mine": prs("--author", USER, "--state", "all"), "open": prs("--state", "open"),
-             "fork_branches": branches(r.fork), "upstream_branches": {}, "default": r.base}
+    upstream branches. Raises GhError when a query fails or a PR list comes back as long as its limit, so a
+    cut-off list never passes for a whole one."""
+    mine, open_prs = hub.every_pr(r.repo, author=USER, state="all"), hub.every_pr(r.repo, state="open")
+    fork_branches, upstream_branches, default = hub.branches(r.fork), {}, r.base
     if fork_pass:
-        facts["default"] = (gh("api", f"repos/{r.fork}") or {}).get("default_branch") or r.base
+        default = hub.default_branch(r.fork) or r.base
         if r.is_target:
-            facts["upstream_branches"] = branches(r.repo)
-    return facts
+            upstream_branches = hub.branches(r.repo)
+    return RepoFacts(tuple(mine), tuple(open_prs), fork_branches, upstream_branches, default)
 
 
-def plan_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool, days: int, here: Path,
-              mains: tuple, apply: bool = False) -> collections.abc.Iterator[dict]:
+def plan_repo(hub: github.GitHub, r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool, days: int,
+              here: Path, mains: tuple, apply: bool = False) -> collections.abc.Iterator[dict]:
     """One repo's rows, each yielded as soon as it's decided, or with apply as soon as it's carried out. The fork
     comes first, and its branches that go leave the fork's list before the local pass, so their tracking refs go
     in the same run. A failed gh query decides nothing in the repo: one WARN row."""
@@ -1699,13 +1694,13 @@ def plan_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool,
         yield no_clone
         return
     try:
-        facts = repo_facts(r, fork_pass)
+        facts = repo_facts(hub, r, fork_pass)
     except GhError as e:
         yield row("WARN", repo=r.repo, reason=f"{SKIPPED}: {e}")
         return
     if apply and local_pass and has_clone:
         yield from prune_worktree_entries(r, protect)
-    act = lambda x: apply_row(r, x, days) if apply and x["action"] == "DELETE" else [x]
+    act = lambda x: apply_row(hub, r, x, days) if apply and x["action"] == "DELETE" else [x]
     if fork_pass:
         keep = {}
         if not r.is_target and has_clone:  # the branch the skills clone works on stays
@@ -1713,11 +1708,11 @@ def plan_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool,
             keep = {current: f"checked out in {r.clone}"} if current else {}
         for x in (y for planned in fork_rows(r, facts, protect, keep) for y in act(planned)):
             if x["scope"] == "fork" and (x["action"] == "DELETE" or done_elsewhere(x)):
-                facts["fork_branches"].pop(x["name"], None)
+                facts.fork_branches.pop(x["name"], None)
             yield x
         if apply and r.is_target:
             try:
-                gh("repo", "sync", r.fork, "--source", r.repo, "--branch", r.base, json_out=False)
+                hub.sync_fork(r.fork, source=r.repo, branch=r.base)
                 yield row("INFO", repo=r.fork, reason=f"synced {r.base} with {r.repo}")
             except GhError as e:
                 yield row("WARN", repo=r.fork, reason=f"gh repo sync failed: {e}")
@@ -1839,7 +1834,7 @@ def dir_size(top: Path) -> int:
     return total
 
 
-def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here: Path | None = None,
+def local_rows(r: PruneRepo, facts: RepoFacts, protect: Protect, days: int = 3, here: Path | None = None,
                now: float | None = None, main_clones: tuple = ()) -> list[dict]:
     """The clone's branches, linked worktrees and tracking refs by the local rules. Fetches the base, and the
     head of any merged PR whose commits the clone lacks, from the upstream remote."""
@@ -1863,14 +1858,14 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
     # and no thread holding such a worktree.
     pruned = protect.complete and not prune_held(trees, protect)
     checked_out = {w["branch"]: w for w in trees if w["branch"] and not (w["prunable"] and pruned)}
-    mine, open_prs = facts["mine"], facts["open"]
-    merged = sorted((p for p in mine if p["state"] == "MERGED"), key=lambda p: -p["number"])
-    by_oid = {p["headRefOid"]: p for p in merged}
+    mine, open_prs = facts.mine, facts.open
+    merged = sorted((p for p in mine if p.state == "MERGED"), key=lambda p: -p.number)
+    by_oid = {p.sha: p for p in merged}
     out: list[dict] = []
 
     # B needs each candidate PR's head; fetch the ones the clone lacks in one go.
-    wanted = {p["number"]: p["headRefOid"] for name, tip in branches.items() if tip not in by_oid
-              for p in merged if p["headRefName"] == name}
+    wanted = {p.number: p.sha for name, tip in branches.items() if tip not in by_oid
+              for p in merged if p.branch == name}
     missing = [n for n, oid in wanted.items() if git(clone, "cat-file", "-e", f"{oid}^{{commit}}", check=False).returncode]
     if missing:
         p = git(clone, "fetch", "--quiet", remote, *(f"refs/pull/{n}/head" for n in missing), check=False)
@@ -1880,11 +1875,10 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
 
     def qualifies(name: str, tip: str) -> tuple[str, int | None] | None:
         if tip in by_oid:
-            return "A", by_oid[tip]["number"]
+            return "A", by_oid[tip].number
         for p in merged:
-            if p["headRefName"] == name and git(clone, "merge-base", "--is-ancestor", tip,
-                                                p["headRefOid"], check=False).returncode == 0:
-                return "B", p["number"]
+            if p.branch == name and git(clone, "merge-base", "--is-ancestor", tip, p.sha, check=False).returncode == 0:
+                return "B", p.number
         if name.startswith("t3/") and name in in_base and name not in checked_out:
             return "C", None
         return None
@@ -1911,17 +1905,17 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
     for name, tip in sorted(branches.items()):
         if name == base:
             continue
-        same_name = [p for p in open_prs if p["headRefName"] == name]
-        if same_name or any(p["headRefOid"] == tip for p in open_prs):
+        same_name = [p for p in open_prs if p.branch == name]
+        if same_name or any(p.sha == tip for p in open_prs):
             for p in same_name:
-                if p["headRefOid"] != tip:
+                if p.sha != tip:
                     out.append(row("REPORT", "branch", r.repo, name=name, sha=tip, kind="differs-from-open-pr",
-                                   reason=f"#{p['number']} is at {p['headRefOid'][:8]}"))
+                                   reason=f"#{p.number} is at {p.sha[:8]}"))
             continue
         q = qualifies(name, tip)
         w = checked_out.get(name)
         if not q:
-            named = [p for p in mine if p["headRefName"] == name]
+            named = [p for p in mine if p.branch == name]
             if closed_unmerged(named):
                 out.append(row("REPORT", "branch", r.repo, name=name, sha=tip, kind="closed-unmerged"))
             elif not named and name not in in_base:
@@ -1971,7 +1965,7 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
                         "--format=%(refname)%00%(objectname)%00%(symref)", check=False).stdout.splitlines():
             ref, oid, symref = line.split("\0")
             b = ref[len(prefix):]
-            if not symref and b not in ("HEAD", base) and b not in facts["fork_branches"]:  # an alias stays
+            if not symref and b not in ("HEAD", base) and b not in facts.fork_branches:  # an alias stays
                 out.append(row("DELETE", "ref", r.repo, name=f"{fork_remote}/{b}", sha=oid))
     return out
 
@@ -1981,47 +1975,22 @@ def local_rows(r: PruneRepo, facts: dict, protect: Protect, days: int = 3, here:
 # scope (someone else deleted it first, which counts as done) or WARN (it failed; the rest goes on).
 
 
-def gh_missing(e: GhError) -> bool:
-    """Whether gh said the ref isn't there: its HTTP status, not a 404 anywhere in the text, such as a branch
-    named fix/404."""
-    return re.search(r"\bHTTP 404\b", str(e)) is not None
-
-
-def apply_fork(r: PruneRepo, x: dict) -> dict:
-    """Delete one fork branch after reading its SHA again (and, for F2, the upstream branch's)."""
+def apply_fork(hub: github.GitHub, r: PruneRepo, x: dict) -> dict:
+    """Delete one fork branch, only while it is where the plan saw it (and, for F2, the upstream branch too).
+    The reads and the delete are hub.drop_branch()'s; this turns how it ended into the row."""
     b = x["name"]
-    ref = urllib.parse.quote(b, safe="/")  # a # or ? in a name would cut the path short at another branch
-
-    def tip(repo: str) -> str | None:
-        try:
-            return ((gh("api", f"repos/{repo}/git/ref/heads/{ref}") or {}).get("object") or {}).get("sha")
-        except GhError as e:
-            if gh_missing(e):
-                return None
-            raise
-    gone = dict(x, action="INFO", reason=f"{b} was already gone")
-    moved = lambda now: dict(x, action="KEEP", kind="merged-kept", reason=f"the tip moved to {now[:8]} after the plan")
-    try:
-        if x["rule"] == "F2" and (up := tip(r.repo)) != x["sha"]:  # upstream first, so the fork read is the latest
-            went = f"moved to {up[:8]}" if up else "is gone"
-            return dict(x, action="KEEP", kind="merged-kept", reason=f"upstream {b} {went} after the plan")
-        now = tip(r.fork)
-        if now is None:
-            return gone
-        if now != x["sha"]:
-            return moved(now)
-    except GhError as e:
-        return row("WARN", repo=r.fork, reason=f"couldn't read {b}: {e}")
-    try:
-        gh("api", "-X", "DELETE", f"repos/{r.fork}/git/refs/heads/{ref}", json_out=False, tries=1)
-    except GhError as e:  # it may have gone through anyway: what the branch is now decides
-        try:
-            now = tip(r.fork)
-        except GhError:
-            now = x["sha"]
-        if now is not None:
-            return moved(now) if now != x["sha"] else row("WARN", repo=r.fork, reason=f"couldn't delete {b}: {e}")
-    return x
+    done = hub.drop_branch(r.fork, b, x["sha"], source=r.repo if x["rule"] == "F2" else "")
+    if done.outcome == github.DROPPED:
+        return x
+    if done.outcome == github.GONE:
+        return dict(x, action="INFO", reason=f"{b} was already gone")
+    if done.outcome == github.MOVED:
+        return dict(x, action="KEEP", kind="merged-kept", reason=f"the tip moved to {done.now[:8]} after the plan")
+    if done.outcome == github.SOURCE_MOVED:
+        went = f"moved to {done.now[:8]}" if done.now else "is gone"
+        return dict(x, action="KEEP", kind="merged-kept", reason=f"upstream {b} {went} after the plan")
+    what = "read" if done.outcome == github.UNREAD else "delete"
+    return row("WARN", repo=r.fork, reason=f"couldn't {what} {b}: {done.error}")
 
 
 def apply_local(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
@@ -2069,8 +2038,8 @@ def apply_local(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
     return done + [failed(f"git branch -D {name}", p)] if p.returncode else [x]
 
 
-def apply_row(r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
-    return [apply_fork(r, x)] if x["scope"] == "fork" else apply_local(r, x, days)
+def apply_row(hub: github.GitHub, r: PruneRepo, x: dict, days: int = 3) -> list[dict]:
+    return [apply_fork(hub, r, x)] if x["scope"] == "fork" else apply_local(r, x, days)
 
 
 def prune_held(trees: list[dict], protect: Protect) -> bool:
@@ -2098,10 +2067,10 @@ def prune_worktree_entries(r: PruneRepo, protect: Protect) -> list[dict]:
     return []
 
 
-def apply_repo(r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool, days: int, here: Path,
-               mains: tuple) -> collections.abc.Iterator[dict]:
+def apply_repo(hub: github.GitHub, r: PruneRepo, protect: Protect, fork_pass: bool, local_pass: bool, days: int,
+               here: Path, mains: tuple) -> collections.abc.Iterator[dict]:
     """One repo planned again and carried out. Its worktree entries are pruned once its gh queries succeed."""
-    yield from plan_repo(r, protect, fork_pass, local_pass, days, here, mains, apply=True)
+    yield from plan_repo(hub, r, protect, fork_pass, local_pass, days, here, mains, apply=True)
 
 
 RESTORE_NOTE = """\
@@ -3284,7 +3253,7 @@ def cmd_cleanup(a):
 
 def cmd_prune(a):
     protect = load_protect(a.protect)
-    login = (gh("api", "user", "--jq", ".login", json_out=False) or "").strip()
+    login = a.hub.login()
     if login.lower() != USER.lower():
         print(f"FAIL gh is logged in as {login or 'nobody'}, not {USER}; run gh auth switch -u {USER}")
         return 1
@@ -3296,7 +3265,7 @@ def cmd_prune(a):
     step = apply_repo if a.apply else plan_repo
     try:
         for r in repos:
-            for x in step(r, protect, fork_pass, local_pass, a.days, here, mains):
+            for x in step(a.hub, r, protect, fork_pass, local_pass, a.days, here, mains):
                 print(prune_line(x), file=shown, flush=True)
                 rows.append(x)
     finally:  # what was deleted is recorded even when a later repo raises
