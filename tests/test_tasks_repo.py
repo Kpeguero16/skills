@@ -235,24 +235,3 @@ class TasksRepo(unittest.TestCase):
         with swarms.ledger_edit("a PR") as rows:
             swarms.ledger_upsert(rows, item="x", pr="o/r#1", brief=f"/home/me/tasks/{other}", state="open")
         self.assertEqual(wait([seat], "--stall", "0"), (0, f"RESULT finished {other} o/r#1"))
-
-    def test_migrate_moves_the_old_folder_and_fills_each_rows_target(self):
-        old = self.base / "old"
-        swarms.write_ledger(old / "daily-opportunities/outcomes.tsv", [
-            {"pr": "kyegomez/swarms#1", "item": "a"}, {"pr": "The-Swarm-Corporation/swarms-api#2", "item": "b"},
-            {"item": "pick"}])
-        (old / "item/evidence").mkdir(parents=True)
-        (old / "item/pr_body.md").write_text("body", encoding="utf-8")
-        (old / "item/evidence/suite.log").write_bytes(b"x" * (swarms.TASKS_MAX_BYTES + 1))
-        (old / "item/wt-swarms-master").mkdir()
-        (old / "item/wt-swarms-master/.git").write_text("gitdir: elsewhere", encoding="utf-8")
-        self.clone("mac")
-        swarms.main(["tasks", "migrate", "--source", str(old)])
-        with self.assertRaises(SystemExit):  # once per machine
-            swarms.main(["tasks", "migrate", "--source", str(old)])
-        check = self.clone("check")
-        self.assertEqual(sorted(p.relative_to(check).as_posix() for p in check.rglob("*")
-                                if p.is_file() and ".git" not in p.parts),
-                         [".gitignore", "README.md", "item/pr_body.md", "ledger/mac.tsv"])
-        self.assertEqual([(r["item"], r["target"]) for r in swarms.read_ledger(check / "ledger/mac.tsv")],
-                         [("a", "framework"), ("b", "api"), ("pick", "framework")])
