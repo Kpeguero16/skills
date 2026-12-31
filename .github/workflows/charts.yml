@@ -1,0 +1,38 @@
+name: charts
+
+# Redraws the README's results charts and overwrites the `charts` branch with them. It never touches main.
+on:
+  schedule:
+    - cron: "23 11 * * 1" # Mondays, 11:23 UTC, once the last full week is over
+  workflow_dispatch:
+
+permissions:
+  contents: write # to push the charts branch
+
+concurrency:
+  group: charts
+  cancel-in-progress: false
+
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Draw the charts from public PR data
+        run: python scripts/readme_images.py charts --out "$RUNNER_TEMP/charts"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Replace the charts branch
+        run: |
+          cd "$RUNNER_TEMP/charts"
+          git init -q -b charts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -q -m "Redraw the README charts"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" charts
+        env:
+          GH_TOKEN: ${{ github.token }}

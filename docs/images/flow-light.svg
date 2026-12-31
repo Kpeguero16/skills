@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 564" width="840" height="564" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title id="t">How one item moves</title>
+<desc id="d">Find: Scan, issues, meetings, bugs, unused code, slow paths; Rank, by what merged before, one lead per item; I pick, the leads worth running today; Start, one thread per item, in its own worktree. Decide: Prove, reproduce the problem or drop the item; Spec, the exact change, its limits and its check; Council, four reviewers who don&#x27;t see each other&#x27;s verdicts; I settle, splits, escalations and new issues. Build: Code, the smallest change that meets the spec; Check, fails on the base, passes on the branch; Review, code and PR text, by GPT Sol, up to 3 rounds; I approve, the exact title and body of the PR. Ship: Post, only if the approved text still matches; Follow up, fix CI failures and real review findings; Merge, by the maintainer, never by an agent; Record, the outcome, which ranks the next picks.</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#57606a"/></marker></defs>
+<rect x="0.5" y="0.5" width="839" height="563" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<rect x="24" y="25" width="14" height="14" rx="3" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="45" y="37" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">Agents</text>
+<rect x="111" y="25" width="14" height="14" rx="3" fill="#257de0"/>
+<text x="132" y="37" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">My decision</text>
+<rect x="228" y="25" width="14" height="14" rx="3" fill="#ffffff" stroke="#191919"/>
+<text x="249" y="37" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">Maintainer</text>
+<text x="24" y="69" fill="#57606a" font-size="14" font-weight="600" text-anchor="start">Find</text>
+<rect x="24" y="78" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="37" y="104" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Scan</text>
+<text x="37" y="126" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">issues, meetings, bugs,</text>
+<text x="37" y="145" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">unused code, slow paths</text>
+<rect x="227" y="78" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="240" y="104" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Rank</text>
+<text x="240" y="126" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">by what merged before,</text>
+<text x="240" y="145" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">one lead per item</text>
+<path d="M209 120 L225 120" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="430" y="78" width="183" height="84" rx="8" fill="#257de0" stroke="#257de0"/>
+<text x="443" y="104" fill="#ffffff" font-size="17" font-weight="600" text-anchor="start">I pick</text>
+<text x="443" y="126" fill="#ffffff" font-size="14" font-weight="400" text-anchor="start">the leads worth</text>
+<text x="443" y="145" fill="#ffffff" font-size="14" font-weight="400" text-anchor="start">running today</text>
+<path d="M412 120 L428 120" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="633" y="78" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="646" y="104" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Start</text>
+<text x="646" y="126" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">one thread per item,</text>
+<text x="646" y="145" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">in its own worktree</text>
+<path d="M615 120 L631 120" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M724.5 164 L724.5 177 L115.5 177 L115.5 202" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="24" y="195" fill="#57606a" font-size="14" font-weight="600" text-anchor="start">Decide</text>
+<rect x="24" y="204" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="37" y="230" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Prove</text>
+<text x="37" y="252" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">reproduce the problem</text>
+<text x="37" y="271" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">or drop the item</text>
+<rect x="227" y="204" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="240" y="230" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Spec</text>
+<text x="240" y="252" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">the exact change,</text>
+<text x="240" y="271" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">its limits and its check</text>
+<path d="M209 246 L225 246" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="430" y="204" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="443" y="230" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Council</text>
+<text x="443" y="252" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">four reviewers who don&#x27;t</text>
+<text x="443" y="271" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">see each other&#x27;s verdicts</text>
+<path d="M412 246 L428 246" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="633" y="204" width="183" height="84" rx="8" fill="#257de0" stroke="#257de0"/>
+<text x="646" y="230" fill="#ffffff" font-size="17" font-weight="600" text-anchor="start">I settle</text>
+<text x="646" y="252" fill="#ffffff" font-size="14" font-weight="400" text-anchor="start">splits, escalations</text>
+<text x="646" y="271" fill="#ffffff" font-size="14" font-weight="400" text-anchor="start">and new issues</text>
+<path d="M615 246 L631 246" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M724.5 290 L724.5 303 L115.5 303 L115.5 328" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="24" y="321" fill="#57606a" font-size="14" font-weight="600" text-anchor="start">Build</text>
+<rect x="24" y="330" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="37" y="356" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Code</text>
+<text x="37" y="378" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">the smallest change</text>
+<text x="37" y="397" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">that meets the spec</text>
+<rect x="227" y="330" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="240" y="356" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Check</text>
+<text x="240" y="378" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">fails on the base,</text>
+<text x="240" y="397" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">passes on the branch</text>
+<path d="M209 372 L225 372" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="430" y="330" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="443" y="356" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Review</text>
+<text x="443" y="378" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">code and PR text, by</text>
+<text x="443" y="397" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">GPT Sol, up to 3 rounds</text>
+<path d="M412 372 L428 372" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="633" y="330" width="183" height="84" rx="8" fill="#257de0" stroke="#257de0"/>
+<text x="646" y="356" fill="#ffffff" font-size="17" font-weight="600" text-anchor="start">I approve</text>
+<text x="646" y="378" fill="#ffffff" font-size="14" font-weight="400" text-anchor="start">the exact title and</text>
+<text x="646" y="397" fill="#ffffff" font-size="14" font-weight="400" text-anchor="start">body of the PR</text>
+<path d="M615 372 L631 372" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M724.5 416 L724.5 429 L115.5 429 L115.5 454" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="24" y="447" fill="#57606a" font-size="14" font-weight="600" text-anchor="start">Ship</text>
+<rect x="24" y="456" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="37" y="482" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Post</text>
+<text x="37" y="504" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">only if the approved</text>
+<text x="37" y="523" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">text still matches</text>
+<rect x="227" y="456" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="240" y="482" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Follow up</text>
+<text x="240" y="504" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">fix CI failures and</text>
+<text x="240" y="523" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">real review findings</text>
+<path d="M209 498 L225 498" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="430" y="456" width="183" height="84" rx="8" fill="#ffffff" stroke="#191919"/>
+<text x="443" y="482" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Merge</text>
+<text x="443" y="504" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">by the maintainer,</text>
+<text x="443" y="523" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">never by an agent</text>
+<path d="M412 498 L428 498" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="633" y="456" width="183" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="646" y="482" fill="#191919" font-size="17" font-weight="600" text-anchor="start">Record</text>
+<text x="646" y="504" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">the outcome, which</text>
+<text x="646" y="523" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">ranks the next picks</text>
+<path d="M615 498 L631 498" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+</svg>
