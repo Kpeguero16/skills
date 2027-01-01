@@ -495,27 +495,6 @@ class Checks(unittest.TestCase):
 
 
 class KyeIssues(unittest.TestCase):
-    def test_lists_the_issues_no_pr_named_by_then(self):
-        repo = FW.code.repo
-
-        def issue(n, at, closed="", who="kyegomez"):
-            return github.Issue(repo=repo, number=n, title=f"[BUG][x][{n}]", url=f"u/{n}", author=who, created=at,
-                                closed=closed, state="CLOSED" if closed else "OPEN")
-
-        def pr(n, body, at, state="OPEN"):
-            return github.PR(repo=repo, number=n, title="[FIX][x][y]", body=body, created=at, state=state)
-
-        issues = [issue(1, "2026-11-22T22:06:00Z"), issue(2, "2026-11-22T22:06:00Z"), issue(3, "2026-11-22T22:06:00Z"),
-                  issue(4, "2026-11-22T22:06:00Z", closed="2026-11-22T22:30:00Z"), issue(5, "2026-11-23T02:00:00Z"),
-                  issue(6, "2026-11-22T22:06:00Z", closed="2026-11-23T01:00:00Z"), issue(7, "2026-11-22T22:06:00Z", who="x"),
-                  issue(8, "2026-11-22T19:00:00Z"), issue(14, "2026-11-22T22:06:00Z")]
-        prs = [pr(9, "Closes #2", "2026-11-22T23:00:00Z"), pr(10, "Closes #3", "2026-11-23T05:00:00Z"),
-               pr(11, "Part of #12", "2026-11-22T23:00:00Z"), pr(13, "Closes #14", "2026-11-22T23:00:00Z", "CLOSED")]
-        found = swarms.unclaimed_issues(github.Memory(issues=issues, prs=prs), FW, 4, swarms.parse_ts("2026-11-23T00:00:00Z"))
-        # 2 has a PR by then, 3's PR comes later, 4 was closed, 5 didn't exist yet, and #12 isn't #1. 6 closed only
-        # later, 7 isn't Kye's, 8 is older than the four hours, and the PR that named 14 counts though it is closed.
-        self.assertEqual([i.number for i in found], [1, 3, 6])
-
     def test_outside_claims_lists_issues_only_old_outside_prs_name(self):
         repo = FW.code.repo
         issues = [github.Issue(repo=repo, number=n, title="t", url="u", author="kyegomez" if n != 2 else "x",
@@ -550,15 +529,14 @@ class KyeIssues(unittest.TestCase):
 
 
     def test_each_list_the_picks_read_is_cut_where_it_always_was_and_nothing_says_so(self):
-        """200 of Kye's issues and 500 PRs for the two commands about his issues; 500 issues, 1,000 open PRs and
+        """200 of Kye's issues and 500 PRs for kye-open; 500 issues, 1,000 open PRs and
         5,000 merged ones for outside-claims. Each list takes the entry at its limit and never sees the next."""
-        repo, at, now = FW.code.repo, "2026-11-22T22:00:00Z", swarms.parse_ts("2026-11-23T00:00:00Z")
+        repo, at = FW.code.repo, "2026-11-22T22:00:00Z"
         issue = lambda n: github.Issue(repo=repo, number=n, author="kyegomez", created=at)
         pr = lambda n, names=0, who="out", state="OPEN": github.PR(
             repo=repo, number=n, body=f"Closes #{names}" if names else "", author=who, created=at, state=state)
         # Of 201 issues #1 is past the limit. Of 501 PRs #1000 is past it and names #3, and #1001, the last one in, names #4.
         hub = github.Memory(issues=map(issue, range(1, 202)), prs=[pr(1000, 3), pr(1001, 4), *map(pr, range(1002, 1501))])
-        self.assertEqual([i.number for i in swarms.unclaimed_issues(hub, FW, 4, now)], [2, 3, *range(5, 202)])
         found = swarms.open_kye_issues(hub, FW)
         self.assertEqual([n.issue.number for n in found], list(range(201, 1, -1)))
         self.assertEqual({n.issue.number: [p.number for p in n.prs] for n in found if n.issue.number in (3, 4)}, {3: [], 4: [1001]})

@@ -40,7 +40,7 @@ The same numbers are [in tables](https://github.com/Kpeguero16/skills/blob/chart
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/day-dark.svg">
-  <img alt="Timeline of a day: morning status at 7:45, picks at 8:00, issue watches at 13:30, 16:30, 19:30 and 21:30, and notes at the end of the day" src="docs/images/day-light.svg">
+  <img alt="Timeline of a day: morning status at 7:45, picks at 8:00, and notes at the end of the day" src="docs/images/day-light.svg">
 </picture>
 
 The Sunday retro reads the week's records and agent transcripts, then proposes changes to this repo. The ones I approve become pull requests here. [How a day runs](docs/daily-run.md) covers every job.

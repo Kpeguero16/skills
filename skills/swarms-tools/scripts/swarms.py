@@ -3547,28 +3547,6 @@ def issue_refs(pr: github.PR) -> set[int]:
     return {int(n) for n in re.findall(r"(?:#|/issues/)(\d+)\b", f"{pr.title} {pr.body}")}
 
 
-def unclaimed(issues: list[github.Issue], prs: list[github.PR], now: dt.datetime) -> list[github.Issue]:
-    """The issues that were open at `now` and that no PR opened by then names, oldest first. It reads nothing."""
-    named = set().union(*(issue_refs(p) for p in prs if parse_ts(p.created) <= now))
-    out = []
-    for issue in sorted(issues, key=lambda i: i.number):
-        closed = parse_ts(issue.closed)
-        if parse_ts(issue.created) > now or (closed and closed <= now):
-            continue
-        if issue.number not in named:
-            out.append(issue)
-    return out
-
-
-def unclaimed_issues(hub: github.GitHub, t: Target, hours: float, now: dt.datetime) -> list[github.Issue]:
-    """Kye's issues in target t's code repo, opened in the hours before now, that no PR, open or closed,
-    named by then."""
-    repo = t.code.repo
-    stamp = (now - dt.timedelta(hours=hours)).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return unclaimed(hub.lean_issues(repo, author=t.maintainer, state="all", since=stamp, limit=200),
-                     hub.pr_texts(repo, state="all", since=stamp, limit=500), now)
-
-
 REGULAR_DAYS = 5  # merges on this many days in the last 30 make a daily contributor; outsiders had 3 at most in Nov 2026
 
 
@@ -3657,18 +3635,6 @@ def cmd_slots(a):
         print(f"{name}: {n} slots")
     for note in notes:
         print(f"INFO {note}")
-
-
-def cmd_kye_issues(a):
-    now = parse_ts(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
-    if now.tzinfo is None:
-        now = now.astimezone()
-    found = [(t.code.repo, i) for t in TARGETS.values() for i in unclaimed_issues(a.hub, t, a.hours, now)]
-    print(f"# {len(found)} of Kye's issues from the last {a.hours:g} hours that no PR names yet, "
-          f"in {', '.join(t.code.repo for t in TARGETS.values())}")
-    for repo, i in found:
-        age = (now - parse_ts(i.created)).total_seconds() / 3600
-        print(f"{repo}#{i.number} {age:.1f} h old  {i.title}  <{i.url}>")
 
 
 def cmd_outside_claims(a):
@@ -4366,11 +4332,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", choices=["swarms", "docs"], default="swarms")
     p.add_argument("--type", nargs="+", help="only these title types, such as FIX PERF")
     p.set_defaults(func=cmd_merged)
-
-    p = sub.add_parser("kye-issues", help="Kye's issues from the last N hours that no PR names yet")
-    p.add_argument("--hours", type=float, default=4)
-    p.add_argument("--now", help="answer as of this ISO time instead, to replay a past day")
-    p.set_defaults(func=cmd_kye_issues)
 
     p = sub.add_parser("kye-open", help="Kye's open, unassigned issues in the target's code repo, with the PRs naming them")
     p.set_defaults(func=cmd_kye_open)

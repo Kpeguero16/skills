@@ -71,7 +71,7 @@ Mix, code PRs opened in the last 7 days: api 12 (16%), framework 64 (84%). The g
 ## Needs you
 - [swarms #3037](<url>) rework: Kye's Oct 31 comment asks <what>. Reply, or push <the change>.
 - [Swarms-API #1189](<url>) rebase: done and proven, not pushed. The body has to credit the model that rebased it. New text: <path>. Worktree: <path>.
-- Skipped: Issue watch 16:30 at 2026-12-01 16:30.
+- Skipped: Swarms retro at 2026-11-29 18:00.
 
 ## Rebases
 - [swarms #3148](<url>) pushed: kept both new tests, which conflicted since #<n> merged. Its test fails on master and passes on the branch.
