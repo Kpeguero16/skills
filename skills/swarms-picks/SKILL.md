@@ -130,16 +130,6 @@ Modules read for bugs, the architecture read for speed, and the area checked for
 Any source that failed, stated plainly. Always include: "Discord was not checked, so bounties or requests posted only there will not appear."
 ```
 
-## Issue watch
-
-Kye posts most of his issues between noon and 5 PM, and other contributors open PRs on them within hours. So the afternoon scheduled runs ask for the issue watch. It runs this skill on new issues only:
-
-1. `python3 $T kye-issues --hours 4`. It covers both code repos, and each line starts with the issue's repo. When it lists nothing, say so in one line and stop.
-2. For each issue it lists: step 1's snapshot of that issue's target, step 4's checks (including `competition`, since someone may have started without a PR), and a lead in `<tasks>/leads/<date>/`, numbered after the leads already there. Add one ledger row per lead with source `issue #N`, and `--target api` for a Swarms-API issue.
-3. Write `<tasks>/daily-opportunities/<date>-watch-<HHMM>.md`, with the leads in the step 6 format.
-4. Load `PushNotification` with ToolSearch, and send one notification: how many issues, and each title. If it can't be loaded, say so in the thread.
-5. Don't start any owner threads. I pick, as in step 7.
-
 ## 7. When I pick
 
 When I name the items to run, such as "run 1, 3 and 5", start one T3 thread per item, spread over my machines. If I name a machine, use that one.

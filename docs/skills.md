@@ -3,7 +3,7 @@
 | Skill | What it does | Requirements |
 | --- | --- | --- |
 | `swarms-status` | Shows what changed upstream, gives each of my open PRs a verdict (wait, nudge, rebase, rework or close), checks each API PR's `Docs:` line and its docs PR, and reports the ones that need me. In the morning run it also rebases and pushes the PRs with a mechanical conflict. | `gh`, local clones, each code clone's venv, T3 Code |
-| `swarms-picks` | Finds the day's PR opportunities, ranks them by what has merged before, and writes one lead per item. It writes no briefs and opens no issues. Its issue watch writes leads for Kye's new issues. When I pick items, it starts one owner thread per item. | `gh`, the Wispr Flow connector, T3 Code and Codex for the Sol review |
+| `swarms-picks` | Finds the day's PR opportunities, ranks them by what has merged before, and writes one lead per item. It writes no briefs and opens no issues. When I pick items, it starts one owner thread per item. | `gh`, the Wispr Flow connector, T3 Code and Codex for the Sol review |
 | `swarms-council` | Records independent reviews and checks direction. The owner reports who ran each seat and who answered each question on trust. | T3 Code |
 | `swarms-own` | Takes one lead or PR from proof to a PR that's ready for Kye. It runs the council before coding and asks me before publishing. | T3 Code, Codex for the review |
 | `verify-swarms` | Runs framework or API code offline and proves a change: a check that fails on the base and passes on the branch, or for a deletion, a search and matching test results. | Local clones, each code clone's venv, `uv` for the API |

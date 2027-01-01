@@ -26,8 +26,8 @@ API, FRAMEWORK = "The-Swarm-Corporation/Swarms-API", "kyegomez/swarms"
 github = swarms.github
 
 
-def issue(n, assignees=(), at="2026-12-06T15:00:00Z", repo=API, who="kyegomez", **more):
-    return github.Issue(repo=repo, number=n, title=f"[BUGF][x][{n}]", url=f"u/{n}", author=who, created=at,
+def issue(n, assignees=(), repo=API, who="kyegomez", **more):
+    return github.Issue(repo=repo, number=n, title=f"[BUGF][x][{n}]", url=f"u/{n}", author=who, created="2026-12-06T15:00:00Z",
                         assignees=tuple(assignees), **more)
 
 
@@ -51,28 +51,9 @@ class KyeIssues(unittest.TestCase):
         self.assertEqual(lines[2], "  named by #50 by out, opened 2026-12-06 (+4/-1)")
         self.assertRegex(lines[3], r"^#1 \d+ days old  \[BUGF\]\[x\]\[1\]  <u/1>$")
 
-    def test_the_watch_lists_new_issues_on_both_code_repos(self):
-        hub = github.Memory(issues=[issue(7, at="2026-12-06T18:00:00Z"), issue(8, at="2026-12-06T18:00:00Z", repo=FRAMEWORK)])
-        out = io.StringIO()
-        with redirect_stdout(out):
-            swarms.main(["kye-issues", "--now", "2026-12-06T20:00:00Z"], hub=hub)
-        self.assertIn("# 2 of Kye's issues", out.getvalue())
-        self.assertIn(f"{API}#7 2.0 h old  [BUGF][x][7]  <u/7>", out.getvalue())
-        self.assertIn("kyegomez/swarms#8 2.0 h old", out.getvalue())
-
 
 class Judged(unittest.TestCase):
     """What picks decides from the lists, with no GitHub at all."""
-
-    def test_an_issue_is_unclaimed_while_open_and_named_by_no_pr_opened_by_then(self):
-        at = lambda hour: f"2026-12-06T{hour:02}:00:00Z"
-        now = swarms.parse_ts(at(12))
-        issues = [github.Issue(number=1, created=at(9)), github.Issue(number=2, created=at(9)),
-                  github.Issue(number=3, created=at(9), closed=at(11)), github.Issue(number=4, created=at(13)),
-                  github.Issue(number=5, created=at(9))]
-        prs = [github.PR(number=50, title="[FIX][a][b]", body="Closes #2", created=at(10)),
-               github.PR(number=51, title="[FIX][a][b]", body="Closes #5", created=at(13))]  # opened after `now`
-        self.assertEqual([i.number for i in swarms.unclaimed(list(reversed(issues)), prs, now)], [1, 5])
 
     def test_a_daily_contributor_merged_on_enough_separate_days_and_has_a_login(self):
         on = lambda who, day: github.PR(author=who, merged=f"2026-12-{day:02}T10:00:00Z")

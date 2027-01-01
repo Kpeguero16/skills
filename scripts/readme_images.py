@@ -122,9 +122,6 @@ def flow(c: dict) -> str:
                          for phase, boxes in FLOW) + ".", body, c)
 
 
-WATCHES = ("13:30", "16:30", "19:30", "21:30")
-
-
 def day(c: dict) -> str:
     def at(clock: str) -> float:
         h, m = map(int, clock.split(":"))
@@ -145,17 +142,14 @@ def day(c: dict) -> str:
     event("7:45", "7:45 Morning status", "which open PRs need me", True)
     event("8:00", "8:00 Today's picks", "up to 13 ranked leads", False)
     event("12:00", "I pick, agents run", "one thread per item, all day", True, me=True)
-    for clock in WATCHES:
-        event(clock, clock, "", False)
-    body.append(text(at(WATCHES[0]) - 7, 227, "Issue watch: leads from the maintainer's new issues", c["soft"], 14))
     event("18:30", "End of day", "standup notes and PR lists", True, me=True)
     body.append(line([(24, 256), (816, 256)], c["grid"], 1))
     for x, when, what in ((24, "Sundays, 18:00", "Retro: up to three proposed changes to the skills"),
                           (430, "Mondays, from 10:00", "Cleanup: merged branches and old worktrees")):
         body += [text(x, 282, when, c["ink"], 15, 600), text(x, 301, what, c["soft"], 14)]
     return svg(322, "A day on the pipeline",
-               "7:45 morning status. 8:00 today's picks. Then I pick and agents run one thread per item. Issue watches at "
-               + ", ".join(WATCHES) + ". Standup notes and PR lists at the end of the day. A retro on Sundays at 18:00 "
+               "7:45 morning status. 8:00 today's picks. Then I pick and agents run one thread per item. "
+               "Standup notes and PR lists at the end of the day. A retro on Sundays at 18:00 "
                "and branch cleanup on Mondays from 10:00. All times are Eastern. I start the picks and the end-of-day notes by hand, at no fixed time.", body, c)
 
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 322" width="840" height="322" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
 <title id="t">A day on the pipeline</title>
-<desc id="d">7:45 morning status. 8:00 today&#x27;s picks. Then I pick and agents run one thread per item. Issue watches at 13:30, 16:30, 19:30, 21:30. Standup notes and PR lists at the end of the day. A retro on Sundays at 18:00 and branch cleanup on Mondays from 10:00. All times are Eastern. I start the picks and the end-of-day notes by hand, at no fixed time.</desc>
+<desc id="d">7:45 morning status. 8:00 today&#x27;s picks. Then I pick and agents run one thread per item. Standup notes and PR lists at the end of the day. A retro on Sundays at 18:00 and branch cleanup on Mondays from 10:00. All times are Eastern. I start the picks and the end-of-day notes by hand, at no fixed time.</desc>
 <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#57606a"/></marker></defs>
 <rect x="0.5" y="0.5" width="839" height="321" rx="10" fill="#ffffff" stroke="#d0d7de"/>
 <text x="816" y="38" fill="#57606a" font-size="14" font-weight="400" text-anchor="end">Eastern time</text>
@@ -21,23 +21,6 @@
 <circle cx="280" cy="154" r="7" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
 <text x="273" y="76" fill="#191919" font-size="15" font-weight="600" text-anchor="start">I pick, agents run</text>
 <text x="273" y="95" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">one thread per item, all day</text>
-<path d="M352 154 L352 190" fill="none" stroke="#c2c2c2" stroke-width="1.5" stroke-linejoin="round"/>
-<circle cx="352" cy="154" r="7" fill="#57606a" stroke="#ffffff" stroke-width="2"/>
-<text x="345" y="208" fill="#191919" font-size="15" font-weight="600" text-anchor="start">13:30</text>
-<text x="345" y="227" fill="#57606a" font-size="14" font-weight="400" text-anchor="start"></text>
-<path d="M496 154 L496 190" fill="none" stroke="#c2c2c2" stroke-width="1.5" stroke-linejoin="round"/>
-<circle cx="496" cy="154" r="7" fill="#57606a" stroke="#ffffff" stroke-width="2"/>
-<text x="489" y="208" fill="#191919" font-size="15" font-weight="600" text-anchor="start">16:30</text>
-<text x="489" y="227" fill="#57606a" font-size="14" font-weight="400" text-anchor="start"></text>
-<path d="M640 154 L640 190" fill="none" stroke="#c2c2c2" stroke-width="1.5" stroke-linejoin="round"/>
-<circle cx="640" cy="154" r="7" fill="#57606a" stroke="#ffffff" stroke-width="2"/>
-<text x="633" y="208" fill="#191919" font-size="15" font-weight="600" text-anchor="start">19:30</text>
-<text x="633" y="227" fill="#57606a" font-size="14" font-weight="400" text-anchor="start"></text>
-<path d="M736 154 L736 190" fill="none" stroke="#c2c2c2" stroke-width="1.5" stroke-linejoin="round"/>
-<circle cx="736" cy="154" r="7" fill="#57606a" stroke="#ffffff" stroke-width="2"/>
-<text x="729" y="208" fill="#191919" font-size="15" font-weight="600" text-anchor="start">21:30</text>
-<text x="729" y="227" fill="#57606a" font-size="14" font-weight="400" text-anchor="start"></text>
-<text x="345" y="227" fill="#57606a" font-size="14" font-weight="400" text-anchor="start">Issue watch: leads from the maintainer&#x27;s new issues</text>
 <path d="M592 154 L592 102" fill="none" stroke="#c2c2c2" stroke-width="1.5" stroke-linejoin="round"/>
 <circle cx="592" cy="154" r="7" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
 <text x="585" y="76" fill="#191919" font-size="15" font-weight="600" text-anchor="start">End of day</text>
